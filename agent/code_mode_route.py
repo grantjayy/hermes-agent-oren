@@ -120,27 +120,29 @@ class CellToolRoute:
     def _routed(self, kind: str, name: str, args: dict[str, Any], task_id: str, call_id: Optional[str], *,
                 direct: bool) -> RoutedCall | None:
         """The call through the session's own handler; a card tool also gets its desktop row."""
-        executor = self._executor(kind, name, task_id, call_id)
+        row = _CardRow(self.agent, name, call_id) if name in CARD_TOOLS else None
+        executor = self._executor(kind, name, task_id, call_id, row)
         if executor is None:
             return None
-        if name not in CARD_TOOLS:
+        if row is None:
             return RoutedCall(name, args, executor, direct=direct)
-        row = _CardRow(self.agent, name, call_id)
         return RoutedCall(name, args, row.around(executor), direct=direct, finish=row.finish)
 
-    def _executor(self, kind: str, name: str, task_id: str, call_id: Optional[str]) -> ToolExecutor | None:
+    def _executor(self, kind: str, name: str, task_id: str, call_id: Optional[str],
+                  row: Optional[_CardRow]) -> ToolExecutor | None:
         if kind == "inline":
-            return self._inline(name, task_id, call_id)
+            return self._inline(name, task_id, call_id, row)
         return self._context_engine(name) if kind == "context_engine" else self._memory_provider(name)
 
-    def _inline(self, name: str, task_id: str, call_id: Optional[str]) -> ToolExecutor | None:
+    def _inline(self, name: str, task_id: str, call_id: Optional[str], row: Optional[_CardRow]) -> ToolExecutor | None:
         """The agent's own inline executor (agent/inline_tool_executors.py), with the cell's task id, its
-        child call id and this batch's live messages."""
+        child call id, this batch's live messages and a card tool's row start at its card request."""
         from agent.inline_tool_executors import INLINE_TOOL_EXECUTORS, InlineToolContext  # health: allow PLC0415 -- agent-side table loads only on a routed call
         inline = INLINE_TOOL_EXECUTORS.get(name)
         if inline is None:
             return None
-        agent, context = self.agent, InlineToolContext(task_id, call_id, self.messages)
+        agent = self.agent
+        context = InlineToolContext(task_id, call_id, self.messages, before_card=row.start if row is not None else None)
         return lambda args: inline(agent, args, context)
 
     def _context_engine(self, name: str) -> ToolExecutor:
@@ -174,37 +176,41 @@ class CellToolRoute:
 CARD_TOOLS = frozenset({"set_theme", "setup_beat"})
 
 
-def _shows_a_card(name: str, args: dict[str, Any]) -> bool:
-    """set_theme shows a card only for a picker (values apply without one); setup_beat always may."""
-    return name == "setup_beat" or (name == "set_theme" and args.get("picker") is not None)
-
-
 class _CardRow:
     """The desktop row of one cell call to a card tool: the start and completion callbacks the top-level
-    executor fires (agent/tool_executor.py), under the call's child id and its display arguments. Started
-    when the session's handler runs on the final arguments (after the call's hooks, middleware and
-    approval, before the card is sent); completed once with the result the cell receives. A call that
-    never ran, such as a blocked one, draws no row."""
+    executor fires (agent/tool_executor.py), under the call's child id and its display arguments (the final
+    ones, after the call's hooks, middleware and approval). Started when the session's handler asks the user
+    through its card, before the card is sent: setup_beat at its card request (InlineToolContext.before_card),
+    after its own checks; set_theme for a picker, its only card. Completed once with the result the cell
+    receives. A call that asks nothing (a blocked call, a recorded, skipped or refused beat, applied theme
+    values) draws no row."""
 
     def __init__(self, agent: Any, name: str, call_id: Optional[str]) -> None:
         self.agent, self.name, self.call_id = agent, name, call_id
+        self.args: dict[str, Any] = {}
         self.shown: Optional[dict[str, Any]] = None
 
     def around(self, execute: ToolExecutor) -> ToolExecutor:
         def run(args: dict[str, Any]) -> Any:
-            if self.shown is None and _shows_a_card(self.name, args):
-                # health: allow PLC0415 -- agent-side helpers load only on a routed card call
-                from agent.display import redact_tool_args_for_display
-                from agent.tool_executor import _safe_callback
-                self.shown = dict(redact_tool_args_for_display(self.name, args) or args)
-                _safe_callback(getattr(self.agent, "tool_start_callback", None), "Tool start",
-                               self.call_id, self.name, self.shown)
+            self.args = args
+            if self.name == "set_theme" and args.get("picker") is not None:
+                self.start()
             return execute(args)
         return run
 
+    def start(self) -> None:
+        if self.shown is not None:
+            return
+        # health: allow PLC0415 -- agent-side helpers load only on a routed card call
+        from agent.display import redact_tool_args_for_display
+        from agent.tool_executor import _safe_callback
+        self.shown = dict(redact_tool_args_for_display(self.name, self.args) or self.args)
+        _safe_callback(getattr(self.agent, "tool_start_callback", None), "Tool start",
+                       self.call_id, self.name, self.shown)
+
     def finish(self, result: Any) -> None:
         if self.shown is not None:
-            from agent.tool_executor import _safe_callback  # health: allow PLC0415 -- see run()
+            from agent.tool_executor import _safe_callback  # health: allow PLC0415 -- see start()
             _safe_callback(getattr(self.agent, "tool_complete_callback", None), "Tool complete",
                            self.call_id, self.name, self.shown, result)
 

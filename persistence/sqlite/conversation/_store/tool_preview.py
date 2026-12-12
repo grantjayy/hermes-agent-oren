@@ -60,7 +60,17 @@ def _json_body_slice_expr(col: str, key: str, limit_expr: str) -> str:
 def _json_envelope_preview_sql(alias: str, limit_expr: str) -> str:
     """SQL expression that slices known JSON tool envelopes in-place while avoiding
     redundant JSON parses on generic/plain-text tool outputs."""
-    col = f"{alias}.content"
+# FORK-BEGIN code-mode-bridge-cell-preview
+    # A local execute_code cell whose tool_call fed external content to Python is stored as the model reads it:
+    # its JSON inside the external-data envelope (agent/code_mode_display.py). Slice that JSON, from the blank
+    # line ending the envelope's notice to the first raw newline (JSON text has none), so the preview keeps its
+    # status and exit code. Anything else, or a body that is not JSON, is sliced as stored.
+    raw, head = f"{alias}.content", '<untrusted_tool_result source="'
+    after_notice = f"substr({raw}, instr({raw}, char(10) || char(10)) + 2)"
+    cell = f"substr({after_notice}, 1, instr({after_notice}, char(10)) - 1)"
+    col = (f"CASE WHEN {alias}.tool_name = 'execute_code' AND substr({raw}, 1, {len(head)}) = '{head}' "
+           f"AND json_valid({cell}) THEN {cell} ELSE {raw} END")
+# FORK-END code-mode-bridge-cell-preview
     tname = f"COALESCE({alias}.tool_name, '')"
     branches = []
     for names, body_keys, scalar_keys in TOOL_PREVIEW_ENVELOPE_FAMILIES:
