@@ -124,10 +124,13 @@ def sandbox_bridge_kwargs(tool_name: str) -> dict[str, Any]:
 class RoutedCall:
     """A cell tool_call that the calling session's own handler runs (agent/code_mode_route.py): the
     resolved tool, its arguments, and the handler that replaces the registry dispatch at the end of
-    that tool's nested call (None: the registry handler itself)."""
+    that tool's nested call (None: the registry handler itself). ``direct``: the session lists the tool
+    directly. ``finish``, when set, receives once the result the cell gets."""
     name: str
     args: dict[str, Any]
     execute: Optional[Callable[[dict[str, Any]], Any]]
+    direct: bool = False
+    finish: Optional[Callable[[Any], None]] = None
 
 
 class SandboxSessionRoute(Protocol):

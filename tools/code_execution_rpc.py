@@ -79,6 +79,8 @@ def _dispatch_bridge_helper(tool_name: str, tool_args: dict, task_id: str, call_
         elif planned is not None:
             with tool_calls.bound_routed_call(planned, call_id):
                 result = tool_calls.handle_function_call(planned.name, planned.args, task_id=task_id, **call_kwargs)
+            if planned.finish is not None:
+                planned.finish(result)
         else:
             result = tool_calls.handle_function_call(tool_name, tool_args, task_id=task_id, **call_kwargs)
     if isinstance(result, str):
@@ -86,9 +88,18 @@ def _dispatch_bridge_helper(tool_name: str, tool_args: dict, task_id: str, call_
     # A registry handler may return the native multimodal envelope (an MCP image on an image-capable
     # route); the RPC wire carries only JSON text, and sending the dict killed the RPC thread, so the
     # cell timed out and lost its kernel. Refuse it explicitly instead; the kernel keeps its state.
-    return tool_error(f"{tool_name} got an image result (a native multimodal tool result), which "
-                      "execute_code cannot return to a script. Call that tool with the top-level "
-                      "tool_call instead of from Python.")
+    return tool_error(_image_refusal(tool_name, tool_args, planned))
+
+
+def _image_refusal(tool_name: str, tool_args: dict, planned: Any) -> str:
+    """Name the tool that returned the image and how to call it outside Python: by its own name when the
+    session lists it directly (the top-level tool_call refuses a direct tool), else the top-level tool_call."""
+    from tools.deferral import normalize_tool_call_entries  # health: allow PLC0415 -- keep deferral lazy on stub calls
+    entries, err = normalize_tool_call_entries(tool_args) if tool_name == "tool_call" else ([], None)
+    target = entries[0]["name"] if not err and len(entries) == 1 else tool_name
+    how = "by its own name" if getattr(planned, "direct", False) else "through the top-level tool_call"
+    return (f"{target} returned an image (a native multimodal tool result), which execute_code cannot return "
+            f"to a script. Call {target} {how}, outside Python.")
 
 
 def _restrict_cell_tool_call(tool_args: dict) -> tuple[dict, str | None]:

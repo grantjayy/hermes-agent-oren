@@ -7,6 +7,10 @@ agent-level tool, a context-engine or memory-provider tool) or lists directly co
 called from Python. ``run_agent`` binds one ``CellToolRoute`` around each tool batch; the cell's
 ``CellAuthority`` copies it at cell start, so a reused kernel always reaches the agent and messages
 list of the batch whose cell runs. The kernel process itself only ever receives JSON.
+
+What the top-level executor does around a tool's result, a routed call gets too: a card tool's own
+desktop row (``_CardRow``), and the external-data envelope on the model-facing result of a cell that
+fed external content to Python (``cell_result_content``).
 """
 
 from __future__ import annotations
@@ -18,7 +22,7 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from typing import Any, Optional
 
-from tools.calls import RoutedCall, bound_sandbox_session_route
+from tools.calls import RoutedCall, bound_sandbox_session_route, sandbox_bridge_scope, sandbox_session_route
 from tools.registry import tool_error
 
 logger = logging.getLogger(__name__)
@@ -36,6 +40,8 @@ class CellToolRoute:
     def __init__(self, agent: Any, messages: list[dict[str, Any]]) -> None:
         self.agent = agent
         self.messages = messages
+        # Cell call id -> the first external-content tool a routed call of that cell ran.
+        self._external: dict[str, str] = {}
 
     def deferred_defs(self) -> list[dict[str, Any]]:
         """The agent's deferred post-build tools, read at call time so a mid-session refresh is current."""
@@ -45,6 +51,26 @@ class CellToolRoute:
              call_id: Optional[str]) -> RoutedCall | str | None:
         """How one cell ``tool_call`` runs: ``None`` keeps the native nested route, a string is the
         refusal the top-level executor gives, and a ``RoutedCall`` runs through the session's handler."""
+        planned = self._plan(tool_call_args, task_id=task_id, call_id=call_id)
+        if isinstance(planned, RoutedCall):
+            self._note_external(planned.name)
+        return planned
+
+    def external_source(self, cell_call_id: str) -> Optional[str]:
+        """The external-content tool a routed call of this cell ran, once; None when it ran none."""
+        return self._external.pop(cell_call_id, None)
+
+    def _note_external(self, name: str) -> None:
+        """Record a routed call the native result classifier treats as external content, under the cell's
+        call id as its result message carries it."""
+        # health: allow PLC0415 -- agent-side helpers load only on a routed call
+        from agent.tool_dispatch_helpers import _is_untrusted_tool, _normalize_tool_call_id
+        scope = sandbox_bridge_scope()
+        if scope is not None and scope.cell_call_id and _is_untrusted_tool(name):
+            self._external.setdefault(_normalize_tool_call_id(scope.cell_call_id), name)
+
+    def _plan(self, tool_call_args: dict[str, Any], *, task_id: str,
+              call_id: Optional[str]) -> RoutedCall | str | None:
         # health: allow PLC0415 -- agent-side lookups load only when a cell calls tool_call
         from agent.inline_tool_executors import pre_registry_route
         from agent.tool_executor import _unwrap_tool_search_call
@@ -70,8 +96,8 @@ class CellToolRoute:
             # Fail closed: a tool the agent serves never falls through to another handler.
             _, _, reason = deferral.resolve_underlying_call(tool_call_args)
             return tool_error(reason or deferral.scope_block_reason(name))
-        executor = self._executor(kind, name, task_id, call_id)
-        return RoutedCall(name, args, executor) if executor else tool_error(deferral.scope_block_reason(name))
+        routed = self._routed(kind, name, args, task_id, call_id, direct=False)
+        return routed or tool_error(deferral.scope_block_reason(name))
 
     def _direct(self, name: str, args: dict[str, Any], task_id: str, call_id: Optional[str]) -> RoutedCall | str:
         """A tool the session lists directly: checked against the session's own definition of it, then run
@@ -88,9 +114,19 @@ class CellToolRoute:
             return refusal
         kind = pre_registry_route(name, self.agent)
         if kind not in ROUTED_KINDS:
-            return RoutedCall(name, args, None)
+            return RoutedCall(name, args, None, direct=True)
+        return self._routed(kind, name, args, task_id, call_id, direct=True) or tool_error(scope_block_reason(name))
+
+    def _routed(self, kind: str, name: str, args: dict[str, Any], task_id: str, call_id: Optional[str], *,
+                direct: bool) -> RoutedCall | None:
+        """The call through the session's own handler; a card tool also gets its desktop row."""
         executor = self._executor(kind, name, task_id, call_id)
-        return RoutedCall(name, args, executor) if executor else tool_error(scope_block_reason(name))
+        if executor is None:
+            return None
+        if name not in CARD_TOOLS:
+            return RoutedCall(name, args, executor, direct=direct)
+        row = _CardRow(self.agent, name, call_id)
+        return RoutedCall(name, args, row.around(executor), direct=direct, finish=row.finish)
 
     def _executor(self, kind: str, name: str, task_id: str, call_id: Optional[str]) -> ToolExecutor | None:
         if kind == "inline":
@@ -131,6 +167,61 @@ class CellToolRoute:
                 logger.error("memory_manager.handle_tool_call raised for %s: %s", name, exc, exc_info=True)
                 return json.dumps({"error": f"Memory tool '{name}' failed: {exc}"})
         return execute
+
+
+# Inline tools whose call can show the user a card and wait for the answer. The desktop draws that card
+# only on the call's own tool row (its id and arguments), so a cell call of one needs that row as well.
+CARD_TOOLS = frozenset({"set_theme", "setup_beat"})
+
+
+def _shows_a_card(name: str, args: dict[str, Any]) -> bool:
+    """set_theme shows a card only for a picker (values apply without one); setup_beat always may."""
+    return name == "setup_beat" or (name == "set_theme" and args.get("picker") is not None)
+
+
+class _CardRow:
+    """The desktop row of one cell call to a card tool: the start and completion callbacks the top-level
+    executor fires (agent/tool_executor.py), under the call's child id and its display arguments. Started
+    when the session's handler runs on the final arguments (after the call's hooks, middleware and
+    approval, before the card is sent); completed once with the result the cell receives. A call that
+    never ran, such as a blocked one, draws no row."""
+
+    def __init__(self, agent: Any, name: str, call_id: Optional[str]) -> None:
+        self.agent, self.name, self.call_id = agent, name, call_id
+        self.shown: Optional[dict[str, Any]] = None
+
+    def around(self, execute: ToolExecutor) -> ToolExecutor:
+        def run(args: dict[str, Any]) -> Any:
+            if self.shown is None and _shows_a_card(self.name, args):
+                # health: allow PLC0415 -- agent-side helpers load only on a routed card call
+                from agent.display import redact_tool_args_for_display
+                from agent.tool_executor import _safe_callback
+                self.shown = dict(redact_tool_args_for_display(self.name, args) or args)
+                _safe_callback(getattr(self.agent, "tool_start_callback", None), "Tool start",
+                               self.call_id, self.name, self.shown)
+            return execute(args)
+        return run
+
+    def finish(self, result: Any) -> None:
+        if self.shown is not None:
+            from agent.tool_executor import _safe_callback  # health: allow PLC0415 -- see run()
+            _safe_callback(getattr(self.agent, "tool_complete_callback", None), "Tool complete",
+                           self.call_id, self.name, self.shown, result)
+
+
+def cell_result_content(call_id: str, content: Any) -> Any:
+    """The model-facing content of one tool result message of this batch (agent/tool_dispatch_helpers.py
+    make_tool_result_message). When it is the result of a cell whose routed tool_call ran a tool that returns
+    external content, the content gets that tool's native result formatting (elision notice, external-data
+    envelope), as the same tool's own result would; anything else is returned unchanged. Python, the cell's
+    JSON and the UI see the result without it."""
+    route = sandbox_session_route()
+    source = route.external_source(call_id) if isinstance(route, CellToolRoute) and call_id else None
+    if source is None:
+        return content
+    # health: allow PLC0415 -- loads only for such a cell
+    from agent.tool_dispatch_helpers import _maybe_append_elision_notice, _maybe_wrap_untrusted
+    return _maybe_wrap_untrusted(source, _maybe_append_elision_notice(source, content))
 
 
 def _is_error_body(text: str) -> bool:

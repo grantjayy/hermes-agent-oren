@@ -550,7 +550,8 @@
         "tools/deferral.py#code-mode-bridge-post-build",
         "tools/calls.py#code-mode-bridge-route",
         "tools/calls.py#code-mode-bridge-agent-loop",
-        "run_agent.py#code-mode-bridge-route-bind"
+        "run_agent.py#code-mode-bridge-route-bind",
+        "agent/tool_dispatch_helpers.py#code-mode-bridge-cell-result"
       ]
     }
   ],
@@ -1166,6 +1167,7 @@
     "tools/deferral.py#code-mode-bridge-post-build": "code-mode-bridge",
     "tools/calls.py#code-mode-bridge-route": "code-mode-bridge",
     "tools/calls.py#code-mode-bridge-agent-loop": "code-mode-bridge",
-    "run_agent.py#code-mode-bridge-route-bind": "code-mode-bridge"
+    "run_agent.py#code-mode-bridge-route-bind": "code-mode-bridge",
+    "agent/tool_dispatch_helpers.py#code-mode-bridge-cell-result": "code-mode-bridge"
   }
 }
