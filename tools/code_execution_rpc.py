@@ -15,7 +15,10 @@ import socket
 import threading
 import time
 # FORK-BEGIN code-mode-bridge-helper-import
+from dataclasses import asdict
 from typing import Any
+
+from tools.context import CallIds
 # FORK-END code-mode-bridge-helper-import
 
 from agent.session_worktrees import note_nested_tool_call
@@ -53,9 +56,31 @@ def _dispatch_bridge_helper(tool_name: str, tool_args: dict, task_id: str, call_
     The turn's tool-loop guard sees the cell as one execute_code call, as for the seven stock tools and
     upstream PR 162401; calls inside a cell are bounded by the cell's max_tool_calls budget (counted in
     _handle_rpc_request) and pass the real tool's hooks, middleware and approvals in
-    handle_function_call. So a script can repeat a call more times than the guard allows directly."""
+    handle_function_call. So a script can repeat a call more times than the guard allows directly.
+
+    A tool_call whose target the calling session serves itself (agent/code_mode_route.py) runs the
+    same nested lifecycle under the target's name and ends in that session's handler; a refusal the
+    route makes is reported once under the child id, as a refused registry tool_call is."""
+    planned = None
+    if tool_name == "tool_call":
+        tool_args, planned = _restrict_cell_tool_call(tool_args)
+    route = tool_calls.sandbox_session_route() if (
+        planned is None and tool_name == "tool_call" and tool_calls.sandbox_bridge_scope() is not None) else None
+    call_id = call_kwargs.get("tool_call_id")
+    if route is not None:
+        planned = route.plan(tool_args, task_id=task_id, call_id=call_id)
     with tool_calls.suppress_post_tool_call_hook(False):
-        result = tool_calls.handle_function_call(tool_name, tool_args, task_id=task_id, **call_kwargs)
+        if isinstance(planned, str):
+            result = planned
+            ids = CallIds(task_id, call_kwargs.get("session_id"), call_id, call_kwargs.get("turn_id"),
+                          call_kwargs.get("api_request_id"), call_kwargs.get("conversation_id"))
+            tool_calls._emit_post_tool_call_hook(function_name=tool_name, function_args=tool_args, result=result,
+                                                 **asdict(ids), middleware_trace=[])
+        elif planned is not None:
+            with tool_calls.bound_routed_call(planned, call_id):
+                result = tool_calls.handle_function_call(planned.name, planned.args, task_id=task_id, **call_kwargs)
+        else:
+            result = tool_calls.handle_function_call(tool_name, tool_args, task_id=task_id, **call_kwargs)
     if isinstance(result, str):
         return result
     # A registry handler may return the native multimodal envelope (an MCP image on an image-capable
@@ -64,6 +89,24 @@ def _dispatch_bridge_helper(tool_name: str, tool_args: dict, task_id: str, call_
     return tool_error(f"{tool_name} got an image result (a native multimodal tool result), which "
                       "execute_code cannot return to a script. Call that tool with the top-level "
                       "tool_call instead of from Python.")
+
+
+def _restrict_cell_tool_call(tool_args: dict) -> tuple[dict, str | None]:
+    """The sandbox limits for a cell's tool_call target, whichever route then runs it: a nested
+    execute_code is refused (it would wait on the kernel the running cell holds), and a terminal call
+    loses the same parameters the terminal stub strips. Returns ``(tool_call args, refusal or None)``."""
+    from tools.deferral import normalize_tool_call_entries  # health: allow PLC0415 -- keep deferral lazy on stub calls
+    entries, err = normalize_tool_call_entries(tool_args)
+    if err or len(entries) != 1:
+        return tool_args, None  # the native bridge refuses it with its own message
+    name, arguments = entries[0]["name"], entries[0]["arguments"]
+    canonical = tool_calls._LEGACY_TOOL_ALIASES.get(name, name)
+    if canonical == "execute_code":
+        return tool_args, tool_error("execute_code cannot run inside an execute_code cell; call it at the top level.")
+    if canonical == "terminal" and isinstance(arguments, dict):
+        allowed = {key: value for key, value in arguments.items() if key not in _TERMINAL_BLOCKED_PARAMS}
+        return {"calls": [{"name": name, "arguments": allowed}]}, None
+    return tool_args, None
 # FORK-END code-mode-bridge-helper
 
 

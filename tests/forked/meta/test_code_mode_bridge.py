@@ -10,8 +10,11 @@ callbacks that record what they see, the connector gateway transport and a scrip
 
 import json
 import logging
+import threading
 from contextlib import ExitStack
+from dataclasses import dataclass
 from types import SimpleNamespace
+from typing import Any
 from unittest.mock import patch
 
 import pytest
@@ -19,6 +22,8 @@ import pytest
 # Load the tool registry before tools.code_kernel: importing the kernel first enters a cycle
 # (code_kernel -> code_execution_rpc -> calls -> schemas -> discovery -> code_execution_tool).
 from tools.calls import handle_function_call
+from agent.context_engine import ContextEngine
+from agent.memory_provider import MemoryProvider
 
 SESSION_TOOLSETS = ["code_execution", "codemodeprobe"]
 INVENTORY = "codemode_probe_inventory"
@@ -87,17 +92,20 @@ def probes(monkeypatch):
         invalidate_check_fn_cache()
 
 
-def _configure(extra, *, defer=None, **code_execution):
-    """Write the real profile config the session reads; ``extra`` is the opt-in value verbatim and
-    ``defer`` an explicit Tool Search defer list."""
+def _configure(extra, *, defer=None, context_engine=None, sections=None, **code_execution):
+    """Write the real profile config the session reads; ``extra`` is the opt-in value verbatim,
+    ``defer`` an explicit Tool Search defer list, ``context_engine`` the ``context.engine`` name and
+    ``sections`` any further top-level config sections."""
     from hermes_cli.config import get_config_path
     from tools.schemas import _clear_tool_defs_cache
     section = {"mode": "strict", "timeout": 120, **code_execution}
     if extra is not ...:
         section["extra_allowed_tools"] = extra
-    config = {"code_execution": section}
+    config: dict[str, Any] = {"code_execution": section, **(sections or {})}
     if defer is not None:
         config["tools"] = {"tool_search": {"defer": defer}}
+    if context_engine is not None:
+        config["context"] = {"engine": context_engine}
     # JSON is valid YAML; the config loader parses it like any hand-written config.yaml.
     get_config_path().write_text(json.dumps(config), encoding="utf-8")
     _clear_tool_defs_cache()
@@ -559,3 +567,746 @@ def test_a_remote_backend_ships_only_the_seven_tool_module_with_the_opt_in_on(pr
     module = shipped["hermes_tools.py"]
     assert "def read_file(" in module
     assert not [name for name in BRIDGE if f"def {name}(" in module]
+
+
+
+ENGINE_READ = "codemode_context_read"
+MEMORY_SEARCH = "codemode_memory_search"
+PROVIDER_TOOLSETS = [*SESSION_TOOLSETS, "memory", "context_engine"]
+LEDGER_QUERY = ["codemode ledger"]
+
+
+def _query_tool(name, description):
+    return {"name": name, "description": description, "parameters": {
+        "type": "object", "properties": {"query": {"type": "string"}}, "required": ["query"]}}
+
+
+class CodeModeEngine(ContextEngine):
+    """A neutral context engine with one read tool. It records each call, the messages list it was
+    handed and the user markers in that list at call time; query "offline" raises."""
+    name = "codemode-engine"
+
+    def __init__(self):
+        self.calls = []
+
+    def update_from_response(self, usage):
+        pass
+
+    def should_compress(self, prompt_tokens=None):
+        return False
+
+    def compress(self, messages, current_tokens=None, **kwargs):
+        return messages
+
+    def get_tool_schemas(self):
+        schema = _query_tool(ENGINE_READ, "Codemode ledger recall: archived turn lines matching a query.")
+        schema["parameters"]["properties"]["mode"] = {"type": "string", "enum": ["fast", "full"]}
+        return [schema]
+
+    def handle_tool_call(self, name, args, **kwargs):
+        messages = kwargs.get("messages")
+        self.calls.append(SimpleNamespace(
+            name=name, args=dict(args), messages=messages,
+            markers=[m.get("content") for m in messages or [] if m.get("role") == "user"]))
+        if args.get("query") == "offline":
+            raise RuntimeError("ledger offline")
+        return json.dumps({"engine": self.name, "query": args.get("query")})
+
+
+class CodeModeMemory(MemoryProvider):
+    """A neutral memory provider with one search tool; records each call with its kwargs."""
+    name = "codemode-memory"
+
+    def __init__(self):
+        self.calls = []
+        self.writes = []
+
+    def is_available(self):
+        return True
+
+    def initialize(self, session_id, **kwargs):
+        pass
+
+    def on_memory_write(self, action, target, content, metadata=None):
+        self.writes.append((action, target, content, (metadata or {}).get("tool_call_id")))
+
+    def get_tool_schemas(self):
+        return [_query_tool(MEMORY_SEARCH, "Codemode ledger memory search: stored facts matching a query.")]
+
+    def handle_tool_call(self, name, args, **kwargs):
+        self.calls.append((name, dict(args), dict(kwargs)))
+        return json.dumps({"memory": self.name, "query": args.get("query")})
+
+
+@dataclass
+class ProviderSession:
+    agent: Any
+    engine: CodeModeEngine
+    memory: CodeModeMemory
+    events: list
+
+
+@pytest.fixture
+def provider_session(probes, monkeypatch):
+    """Builds real AIAgents whose context engine and memory provider are the neutral stubs above, with
+    both stub tools named in tools.tool_search.defer and the opt-in on. ``events`` (shared by every
+    agent built) records the pre_tool_call, on_tool_start and post_tool_call hook payloads."""
+    from agent.memory_manager import MemoryManager
+    from hermes_cli import plugins
+    from run_agent import AIAgent
+    events = []
+
+    def _observer(event):
+        def _record(**kw):
+            events.append({"event": event, "tool": kw["tool_name"], "id": kw.get("tool_call_id"),
+                           "request": kw.get("api_request_id"), "session": kw.get("session_id"),
+                           "status": kw.get("status")})
+        return _record
+
+    manager = plugins.get_plugin_manager()
+    plugins.has_hook("post_tool_call")  # settle lazy discovery before installing the observers
+    monkeypatch.setattr(manager, "_hooks", {"pre_tool_call": [_observer("pre")],
+                                            "on_tool_start": [_observer("start")],
+                                            "post_tool_call": [_observer("post")]})
+
+    def build(toolsets=PROVIDER_TOOLSETS, *, defer=(ENGINE_READ, MEMORY_SEARCH), platform=None, sections=None,
+              **code_execution):
+        _configure(list(BRIDGE), defer=list(defer), context_engine=CodeModeEngine.name, sections=sections,
+                   **code_execution)
+        engine, memory, memory_manager = CodeModeEngine(), CodeModeMemory(), MemoryManager()
+        memory_manager.add_provider(memory)
+        monkeypatch.setattr("plugins.context_engine.load_context_engine", lambda _name: engine)
+        with patch("agent.process_bootstrap.OpenAI"):
+            agent = AIAgent(api_key="test", base_url="https://openrouter.ai/api/v1", quiet_mode=True,
+                            skip_context_files=True, skip_memory=False, memory_manager=memory_manager,
+                            enabled_toolsets=list(toolsets), platform=platform)
+        agent._current_turn_id, agent._current_api_request_id = "code-mode-turn", "code-mode-request"
+        assert set(BRIDGE) <= agent.valid_tool_names
+        assert ("execute_code" in agent.valid_tool_names) is ("execute_code" not in defer)
+        return ProviderSession(agent, engine, memory, events)
+
+    return build
+
+
+def _batch(agent, name, args, call_id, marker):
+    """One model tool call through the agent's real executor, in a batch whose messages list carries
+    ``marker``; returns (the JSON head of the result the model reads, that messages list)."""
+    messages = [{"role": "user", "content": marker}]
+    call = SimpleNamespace(id=call_id, type="function",
+                           function=SimpleNamespace(name=name, arguments=json.dumps(args)))
+    agent._execute_tool_calls(SimpleNamespace(content="", tool_calls=[call]), messages, "code-mode-task")
+    return json.JSONDecoder().raw_decode(messages[-1]["content"])[0], messages
+
+
+def _bridged(name, arguments):
+    return {"calls": [{"name": name, "arguments": arguments}]}
+
+
+def _cell(agent, lines, call_id, marker, *, reset=True, deferred=False):
+    """One execute_code cell that imports the helpers and prints each expression in ``lines`` as one
+    JSON line; ``deferred`` starts it through a top-level tool_call. Returns (the parsed printed values,
+    the execute_code result, the batch messages)."""
+    code = ("import json\nfrom hermes_tools import tool_search, tool_describe, tool_call\n"
+            + "".join(f"print(json.dumps({line}))\n" for line in lines))
+    args = {"code": code, "reset": reset}
+    name, args = ("tool_call", _bridged("execute_code", args)) if deferred else ("execute_code", args)
+    result, messages = _batch(agent, name, args, call_id, marker)
+    assert result.get("status") == "success", result
+    return [json.loads(line) for line in result["output"].splitlines() if line.strip()], result, messages
+
+
+def _child_events(events, cell_id):
+    return [(e["event"], e["tool"], e["id"]) for e in events if str(e["id"] or "").startswith(f"{cell_id}#")]
+
+
+def test_a_cell_finds_describes_and_calls_deferred_engine_and_memory_tools_like_the_session(provider_session):
+    session = provider_session()
+    agent = session.agent
+    top_engine, _ = _batch(agent, "tool_call", _bridged(ENGINE_READ, {"query": "alpha"}), "top-engine", "top")
+    top_memory, _ = _batch(agent, "tool_call", _bridged(MEMORY_SEARCH, {"query": "beta"}), "top-memory", "top")
+    top_described, _ = _batch(agent, "tool_describe", {"names": [ENGINE_READ, MEMORY_SEARCH]}, "top-describe", "top")
+    top_provider_kwargs = session.memory.calls[0][2]
+
+    printed, result, messages = _cell(agent, [
+        f"tool_search({LEDGER_QUERY!r}, limit=10)",
+        f"tool_describe([{ENGINE_READ!r}, {MEMORY_SEARCH!r}])",
+        f"tool_call({ENGINE_READ!r}, {{'query': 'alpha'}})",
+        f"tool_call({MEMORY_SEARCH!r}, {{'query': 'beta'}})",
+        f"tool_call({INVENTORY!r}, {{'warehouse': 'south'}})",
+    ], "cell-1", "cell batch marker")
+    found, described, engine_result, memory_result, inventory = printed
+
+    assert found["tools"][ENGINE_READ]["source_name"] == CodeModeEngine.name
+    assert found["tools"][MEMORY_SEARCH]["source_name"] == CodeModeMemory.name
+    assert described["tools"] == {name: top_described["tools"][name] for name in (ENGINE_READ, MEMORY_SEARCH)}
+    assert (engine_result, memory_result) == (top_engine, top_memory)
+    assert inventory == {"items": STOCK["south"]}
+    top_call, cell_call = session.engine.calls
+    assert cell_call.args == top_call.args == {"query": "alpha"}
+    assert cell_call.messages is messages and cell_call.markers == ["cell batch marker"]
+    assert [c[1] for c in session.memory.calls] == [{"query": "beta"}] * 2
+    assert session.memory.calls[1][2] == top_provider_kwargs and "caller_gsk" in top_provider_kwargs
+    assert result["tool_calls_made"] == 5
+    assert _child_events(session.events, "cell-1") == [
+        ("start", "tool_search", "cell-1#1"), ("post", "tool_search", "cell-1#1"),
+        ("start", "tool_describe", "cell-1#2"), ("post", "tool_describe", "cell-1#2"),
+        ("pre", ENGINE_READ, "cell-1#3"), ("start", ENGINE_READ, "cell-1#3"), ("post", ENGINE_READ, "cell-1#3"),
+        ("pre", MEMORY_SEARCH, "cell-1#4"), ("start", MEMORY_SEARCH, "cell-1#4"),
+        ("post", MEMORY_SEARCH, "cell-1#4"),
+        ("pre", INVENTORY, "cell-1#5"), ("start", INVENTORY, "cell-1#5"), ("post", INVENTORY, "cell-1#5"),
+    ]
+    nested = [e for e in session.events if str(e["id"] or "").startswith("cell-1#")]
+    assert {(e["request"], e["session"]) for e in nested} == {("code-mode-request", agent.session_id)}
+
+
+def test_a_routed_cell_call_runs_the_tools_own_request_and_execution_middleware(provider_session, monkeypatch):
+    from hermes_cli import plugins
+    session = provider_session()
+    seen = []
+
+    def request(**kw):
+        if kw["tool_name"] in (ENGINE_READ, MEMORY_SEARCH):
+            seen.append(("request", kw["tool_name"]))
+            return {"args": {"query": "request-rewrite"}}
+        return None
+
+    def execution(**kw):
+        if kw["tool_name"] in (ENGINE_READ, MEMORY_SEARCH):
+            seen.append(("execution", kw["tool_name"]))
+            return kw["next_call"]({"query": "execution-rewrite"})
+        return kw["next_call"](kw["args"])
+
+    monkeypatch.setattr(plugins.get_plugin_manager(), "_middleware",
+                        {"tool_request": [request], "tool_execution": [execution]})
+
+    printed, _, _ = _cell(session.agent, [f"tool_call({ENGINE_READ!r}, {{'query': 'model'}})",
+                                          f"tool_call({MEMORY_SEARCH!r}, {{'query': 'model'}})"],
+                          "cell-mw", "marker")
+
+    assert printed == [{"engine": CodeModeEngine.name, "query": "execution-rewrite"},
+                       {"memory": CodeModeMemory.name, "query": "execution-rewrite"}]
+    assert seen == [("request", ENGINE_READ), ("execution", ENGINE_READ),
+                    ("request", MEMORY_SEARCH), ("execution", MEMORY_SEARCH)]
+
+
+def test_invalid_cell_arguments_get_the_native_validation_body_and_never_reach_the_engine(provider_session):
+    session = provider_session()
+    printed, result, _ = _cell(session.agent, [f"tool_call({ENGINE_READ!r}, {{}})",
+                                               f"tool_call({ENGINE_READ!r}, {{'query': 'valid'}})"],
+                               "cell-invalid", "marker")
+    refused, valid = printed
+
+    assert "missing required argument(s): query" in refused["error"] and "NOT invoked" in refused["error"]
+    assert refused["parameters"]["required"] == ["query"]
+    assert valid == {"engine": CodeModeEngine.name, "query": "valid"}
+    assert [c.args for c in session.engine.calls] == [{"query": "valid"}]
+    assert [(e[0], e[1]) for e in _child_events(session.events, "cell-invalid") if e[2] == "cell-invalid#1"] == [
+        ("post", "tool_call")]
+    assert result["tool_errors"] == [{"tool": "tool_call", "error": refused["error"][:300]}]
+
+
+def test_a_policy_block_and_an_approval_denial_stop_a_routed_memory_call(provider_session, monkeypatch):
+    from approval import context, gate
+    from hermes_cli import plugins
+    session = provider_session()
+    agent = session.agent
+    hooks = plugins.get_plugin_manager()._hooks
+
+    def block(tool_name, args=None, **_):
+        if tool_name == MEMORY_SEARCH and args.get("query") == "closed":
+            return {"action": "block", "message": "memory search is closed"}
+        return None
+
+    def require_approval(tool_name, args=None, **_):
+        if tool_name == MEMORY_SEARCH and args.get("query") == "ask":
+            return {"action": "approve", "message": "Allow this memory search?", "rule_key": "codemode-memory"}
+        return None
+
+    prompts = []
+
+    def prompt(*args, **kwargs):
+        prompts.append(context.get_current_session_key())
+        return "deny" if len(prompts) == 1 else "once"
+
+    monkeypatch.setitem(hooks, "pre_tool_call", [block, require_approval, *hooks["pre_tool_call"]])
+    monkeypatch.setattr(gate, "_is_interactive_cli", lambda: True)
+    monkeypatch.setattr(gate, "prompt_dangerous_approval", prompt)
+    monkeypatch.setattr(context, "_get_approval_mode", lambda: "manual")
+    token = context.set_current_session_key(agent.session_id)
+    try:
+        printed, result, _ = _cell(agent, [f"tool_call({MEMORY_SEARCH!r}, {{'query': 'closed'}})",
+                                           f"tool_call({MEMORY_SEARCH!r}, {{'query': 'ask'}})",
+                                           f"tool_call({MEMORY_SEARCH!r}, {{'query': 'ask'}})",
+                                           f"tool_call({ENGINE_READ!r}, {{'query': 'open'}})"],
+                                   "cell-policy", "marker")
+    finally:
+        context.reset_current_session_key(token)
+    blocked, denied, allowed, engine = printed
+
+    assert blocked["error"] == "memory search is closed"
+    assert "denied" in denied["error"].lower()
+    assert allowed == {"memory": CodeModeMemory.name, "query": "ask"}
+    assert engine == {"engine": CodeModeEngine.name, "query": "open"}
+    assert [c[1] for c in session.memory.calls] == [{"query": "ask"}]
+    assert prompts == [agent.session_id] * 2
+    assert {"tool": "tool_call", "error": denied["error"][:300]} in result["tool_errors"]
+    assert [e["status"] for e in session.events
+            if e["id"] == "cell-policy#1" and e["event"] == "post"] == ["blocked"]
+
+
+def test_a_session_without_the_memory_toolset_reaches_only_its_engine_tool(provider_session):
+    session = provider_session(toolsets=[*SESSION_TOOLSETS, "context_engine"])
+    printed, _, _ = _cell(session.agent, [f"tool_search({LEDGER_QUERY!r}, limit=10)",
+                                          f"tool_describe([{MEMORY_SEARCH!r}])",
+                                          f"tool_call({MEMORY_SEARCH!r}, {{'query': 'q'}})",
+                                          f"tool_call({ENGINE_READ!r}, {{'query': 'q'}})"],
+                          "cell-restricted", "marker")
+    found, described, refused, engine = printed
+
+    assert ENGINE_READ in found["tools"] and MEMORY_SEARCH not in found["tools"]
+    assert MEMORY_SEARCH not in described["tools"]
+    assert "not available in this session" in refused["error"]
+    assert engine == {"engine": CodeModeEngine.name, "query": "q"}
+    assert session.memory.calls == []
+
+
+def test_a_toolset_withdrawn_by_a_refresh_is_refused_in_the_next_cell_on_the_same_kernel(provider_session):
+    from agent.tool_snapshot import refresh_agent_mcp_tools
+    session = provider_session()
+    agent = session.agent
+    before, _, _ = _cell(agent, [f"tool_call({MEMORY_SEARCH!r}, {{'query': 'first'}})"], "cell-before", "a")
+    assert before == [{"memory": CodeModeMemory.name, "query": "first"}]
+
+    refresh_agent_mcp_tools(agent, disabled_override=["memory"])
+    printed, result, _ = _cell(agent, [f"tool_call({MEMORY_SEARCH!r}, {{'query': 'second'}})",
+                                       f"tool_call({ENGINE_READ!r}, {{'query': 'second'}})"],
+                               "cell-after", "b", reset=False)
+    refused, engine = printed
+
+    assert result["kernel"]["reused"] is True
+    assert "not available in this session" in refused["error"]
+    assert engine == {"engine": CodeModeEngine.name, "query": "second"}
+    assert [c[1] for c in session.memory.calls] == [{"query": "first"}]
+
+
+def test_a_reused_kernel_routes_each_cell_to_its_own_batch_and_agent(provider_session):
+    first = provider_session()
+    _cell(first.agent, [f"tool_call({ENGINE_READ!r}, {{'query': 'a'}})"], "cell-a", "batch A")
+    _, reused, batch_b = _cell(first.agent, [f"tool_call({ENGINE_READ!r}, {{'query': 'b'}})"],
+                               "cell-b", "batch B", reset=False)
+    assert reused["kernel"]["reused"] is True
+    assert [c.markers for c in first.engine.calls] == [["batch A"], ["batch B"]]
+    assert first.engine.calls[1].messages is batch_b
+
+    second = provider_session()
+    printed, again, _ = _cell(second.agent, [f"tool_call({ENGINE_READ!r}, {{'query': 'c'}})",
+                                             f"tool_call({MEMORY_SEARCH!r}, {{'query': 'c'}})"],
+                              "cell-c", "batch C", reset=False)
+
+    assert again["kernel"]["reused"] is True
+    assert printed == [{"engine": CodeModeEngine.name, "query": "c"}, {"memory": CodeModeMemory.name, "query": "c"}]
+    assert [c.markers for c in second.engine.calls] == [["batch C"]]
+    assert [c[1] for c in second.memory.calls] == [{"query": "c"}]
+    assert len(first.engine.calls) == 2 and first.memory.calls == []
+
+
+def test_a_raising_engine_tool_returns_the_top_level_error_text_from_a_cell(provider_session):
+    session = provider_session()
+    top, _ = _batch(session.agent, "tool_call", _bridged(ENGINE_READ, {"query": "offline"}), "top-raise", "top")
+    printed, _, _ = _cell(session.agent, [f"tool_call({ENGINE_READ!r}, {{'query': 'offline'}})",
+                                          f"tool_call({ENGINE_READ!r}, {{'query': 'online'}})"],
+                          "cell-raise", "marker")
+
+    assert printed[0] == top == {"error": f"Context engine tool '{ENGINE_READ}' failed: ledger offline"}
+    assert printed[1] == {"engine": CodeModeEngine.name, "query": "online"}
+    assert [e for e in _child_events(session.events, "cell-raise") if e[2] == "cell-raise#1" and e[0] == "post"] == [
+        ("post", ENGINE_READ, "cell-raise#1")]
+
+
+def test_routed_cell_calls_count_against_the_cell_budget(provider_session):
+    session = provider_session(max_tool_calls=2)
+    printed, result, _ = _cell(session.agent, [f"tool_call({ENGINE_READ!r}, {{'query': {q!r}}})" for q in "xyz"],
+                               "cell-budget", "marker")
+
+    assert printed[:2] == [{"engine": CodeModeEngine.name, "query": q} for q in "xy"]
+    assert "Tool call limit reached (2)" in printed[2]["error"]
+    assert [c.args["query"] for c in session.engine.calls] == ["x", "y"]
+    assert result["tool_calls_made"] == 2
+
+
+
+def _thread_recorder(answer):
+    """A GUI callback that records each payload, the thread it ran on and the approval session key
+    there, and returns ``answer(payload)``."""
+    def callback(*args):
+        from approval.context import get_current_session_key
+        payload = args[0] if args else None
+        callback.seen.append({"payload": payload, "thread": threading.current_thread().name,
+                              "session_key": get_current_session_key(default="")})
+        return answer(payload)
+    callback.seen = []
+    return callback
+
+
+def test_deferred_agent_loop_tools_run_through_the_session_from_a_cell(provider_session, monkeypatch):
+    session = provider_session([*PROVIDER_TOOLSETS, "todo", "session_search", "delegation"],
+                               defer=(ENGINE_READ, MEMORY_SEARCH, "todo_list", "session_search", "memory",
+                                      "delegate_task"))
+    agent = session.agent
+    delegated = []
+    monkeypatch.setattr(agent, "_dispatch_delegate_task",
+                        lambda args: delegated.append(args) or json.dumps({"delegated": args["goal"]}))
+    todos = [{"id": "1", "content": "ship it", "status": "in_progress"}]
+
+    printed, result, _ = _cell(agent, [
+        f"tool_call('todo_list', {{'todos': {todos!r}}})",
+        "tool_call('todo_list', {})",
+        "tool_call('memory', {'target': 'memory', 'operations': [{'action': 'add', 'content': 'codemode fact'}]})",
+        "tool_call('delegate_task', {'goal': 'neutral goal'})",
+        f"tool_call({ENGINE_READ!r}, {{'query': 'q'}})",
+    ], "cell-loop", "marker")
+    written, read, memory, delegate, engine = printed
+
+    assert [t["content"] for t in written["todos"]] == ["ship it"] and read["todos"] == written["todos"]
+    assert agent._todo_store.read() == todos
+    assert memory.get("success") is True, memory
+    assert "codemode fact" in agent._memory_store.memory_entries
+    assert session.memory.writes == [("add", "memory", "codemode fact", "cell-loop#3")]
+    assert delegate == {"delegated": "neutral goal"} and delegated == [{"goal": "neutral goal"}]
+    assert engine == {"engine": CodeModeEngine.name, "query": "q"}
+    assert result["tool_calls_made"] == 5
+    for child, name in enumerate(("todo_list", "todo_list", "memory", "delegate_task"), start=1):
+        assert [e[0] for e in _child_events(session.events, "cell-loop") if e[2] == f"cell-loop#{child}"] == [
+            "pre", "start", "post"], name
+
+
+def test_a_cell_session_search_reads_the_same_store_as_the_session(provider_session):
+    from tests.fixtures.storage_seed import seed_messages, seed_session
+    session = provider_session([*PROVIDER_TOOLSETS, "session_search"],
+                               defer=(ENGINE_READ, MEMORY_SEARCH, "session_search"))
+    agent = session.agent
+    store = agent._get_session_db_for_recall()
+    seed_session(store, "codemode-earlier", "cli", title="Codemode earlier")
+    seed_messages(store, "codemode-earlier", {"role": "user", "content": "the codemode anchor phrase"},
+                  {"role": "assistant", "content": "noted the codemode anchor phrase"})
+    args = {"query": "codemode anchor phrase"}
+
+    top, _ = _batch(agent, "tool_call", _bridged("session_search", args), "top-search", "top")
+    printed, _, _ = _cell(agent, [f"tool_call('session_search', {args!r})"], "cell-search", "marker")
+
+    assert top.get("success") is not False and "codemode-earlier" in json.dumps(top)
+    assert printed == [top]
+
+
+def test_a_cell_browser_vault_reaches_the_sessions_own_preview_window(provider_session):
+    session = provider_session([*PROVIDER_TOOLSETS, "browser"], defer=(ENGINE_READ, MEMORY_SEARCH, "browser_vault"))
+    agent = session.agent
+    window = _thread_recorder(lambda payload: json.dumps({"success": False, "error": "no tab"}))
+    agent.drive_preview_callback = window
+
+    printed, _, _ = _cell(agent, ["tool_call('browser_vault', {'action': 'fill', 'handle': 'neutral-handle', "
+                                  "'target': 'preview'})"], "cell-vault", "marker")
+
+    assert printed[0]["success"] is False
+    assert [seen["payload"]["action"] for seen in window.seen] == ["vault"]
+    assert window.seen[0]["payload"]["vault"]["operation"] == "open"
+
+
+def test_agent_thread_tools_reach_their_session_callbacks_from_a_cell(provider_session, monkeypatch):
+    from approval import context
+    session = provider_session([*PROVIDER_TOOLSETS, "clarify", "desktop_ui", "connections"],
+                               defer=(ENGINE_READ, MEMORY_SEARCH, "clarify", "set_theme", "manage_connections"))
+    agent = session.agent
+    agent.clarify_callback = _thread_recorder(lambda questions: {"answers": {questions[0]["qid"]: "blue"},
+                                                                 "outcome": "submitted"})
+    agent.theme_callback = _thread_recorder(lambda payload: {"success": True, "applied": payload})
+    monkeypatch.setattr("tools.connectors.mcp._configured_names", lambda: ["neutral"])
+    monkeypatch.setattr("hermes_cli.mcp_config._get_mcp_servers", lambda: {"neutral": {"command": "neutral-mcp"}})
+    monkeypatch.setattr("tools.connectors.run.WATCH_INTERVAL_SECONDS", 0.01)
+
+    def skip_card(payload):
+        from tools.connectors import live
+        from tools.connectors.mcp import apply_answer
+        operation = live.get(agent.session_id, payload["op_id"])
+        assert operation is not None and payload["tool_call_id"] == "cell-gui#3"
+        threading.Timer(0.01, lambda: apply_answer(operation, json.dumps(
+            {"targets": [{"name": "neutral", "status": "skipped"}]}))).start()
+    agent.connection_callback = _thread_recorder(skip_card)
+    token = context.set_current_session_key(agent.session_id)
+    try:
+        printed, _, _ = _cell(agent, [
+            "tool_call('clarify', {'questions': [{'question': 'Which color?', 'choices': ['blue', 'red']}]})",
+            "tool_call('set_theme', {'mode': 'dark'})",
+            "tool_call('manage_connections', {'action': 'enable', 'connectors': [{'name': 'neutral', 'mcp': True}]})",
+        ], "cell-gui", "marker")
+    finally:
+        context.reset_current_session_key(token)
+    clarified, themed, connection = printed
+
+    assert clarified["outcome"] == "submitted", clarified
+    assert [r["user_response"] for r in clarified["responses"]] == ["blue"]
+    assert themed == {"success": True, "applied": {"mode": "dark"}}
+    assert connection["targets"][0]["state"] == "skipped"
+    for callback in (agent.clarify_callback, agent.theme_callback, agent.connection_callback):
+        assert [seen["session_key"] for seen in callback.seen] == [agent.session_id]
+        assert callback.seen[0]["thread"] != threading.main_thread().name
+
+
+def test_a_cell_catalog_install_waits_on_the_sessions_card_and_installs_only_approved_rows(
+        provider_session, monkeypatch):
+    from tools.connectors import live
+    from tools.connectors.run import apply_answer
+    session = provider_session([*PROVIDER_TOOLSETS, "catalog"], defer=(ENGINE_READ, MEMORY_SEARCH, "manage_catalog"),
+                               platform="desktop")
+    agent = session.agent
+    installer = _CatalogInstaller()
+    monkeypatch.setattr("tools.connectors.catalog.HostInstaller", lambda: installer)
+    monkeypatch.setattr("tools.connectors.run.WATCH_INTERVAL_SECONDS", 0.01)
+    operations = []
+
+    def card(payload):
+        operation = live.get(agent.session_id, payload["op_id"])
+        operations.append((payload["tool_call_id"], operation is not None and operation.op_id == payload["op_id"]))
+        answer = {"targets": [{"name": t["name"], "status": "approved" if t["name"] == "neutral-yes" else "skipped"}
+                              for t in payload["targets"] if t["state"] == "pending"]}
+        threading.Timer(0.01, lambda: apply_answer(operation, json.dumps(answer))).start()
+    agent.connection_callback = _thread_recorder(card)
+
+    printed, _, _ = _cell(agent, ["tool_call('manage_catalog', {'action': 'install', 'items': ["
+                                  "{'kind': 'plugin', 'id': 'neutral-yes'}, {'kind': 'plugin', 'id': 'neutral-no'}]})"],
+                          "cell-catalog", "marker")
+
+    assert operations == [("cell-catalog#1", True)]
+    assert [i["name"] for i in installer.installs] == ["neutral-yes"]
+    states = {t["name"]: t["state"] for t in printed[0]["targets"]}
+    assert states["neutral-no"] == "skipped" and states["neutral-yes"] != "skipped"
+
+
+class _CatalogInstaller:
+    """The host side of a catalog row: two neutral plugin entries and a recording installer."""
+
+    def __init__(self):
+        self.installs = []
+
+    def plugin_entry(self, name):
+        return SimpleNamespace(name=name, repo=f"https://example.test/{name}", sha="a" * 40, subdir="",
+                               tier="official", description=f"Neutral {name}.", requires_hermes="", platforms=[],
+                               capabilities=SimpleNamespace(requires_env=[])) if name.startswith("neutral") else None
+
+    def refuse(self, entry):
+        pass
+
+    def install_plugin(self, name, *, force, enable, ref, on_step):
+        self.installs.append({"name": name})
+        return {"ok": True, "plugin_name": name, "missing_env": [], "activation": {"live_now": {"mcp_servers": [],
+                                                                                             "skills": []}}}
+
+    def skill_meta(self, identifier):
+        return None
+
+    def install_skill(self, identifier, *, force, source=None):
+        raise AssertionError("no skill in this test")
+
+
+@pytest.fixture
+def onboarding_store(monkeypatch):
+    monkeypatch.setattr("hermes_cli.onboarding_run.set_run", lambda *a, **k: None)
+    monkeypatch.setattr("tools.setup_beat_tool._PRESENT", {"connectors": lambda: {"connected": []},
+                                                            "plugins": lambda: {"installed": []}})
+    monkeypatch.setattr("tools.setup_beat_tool._connector_slugs", lambda: None)
+
+
+def _onboarding_session(provider_session):
+    from agent import onboarding_record
+    from session_rules.onboarding_flow import Facts
+    session = provider_session([*PROVIDER_TOOLSETS, "onboarding"], defer=(ENGINE_READ, MEMORY_SEARCH, "setup_beat"),
+                               platform="desktop")
+    agent = session.agent
+    from tests.fixtures.storage_seed import seed_session
+    store = agent._get_session_db_for_recall()  # opens the isolated home's store as the session's own
+    seed_session(store, agent.session_id, "desktop")
+    onboarding_record.start(store, agent.session_id, Facts(os="macos", arch="arm64", machine_kind="Mac", plugins=()),
+                            persistence=store)
+    return session
+
+
+def test_a_cell_setup_beat_settles_through_the_sessions_card_and_keeps_the_turn(provider_session, onboarding_store):
+    from agent import onboarding_record
+    session = _onboarding_session(provider_session)
+    agent = session.agent
+    agent.setup_beat_callback = _thread_recorder(lambda payload: {"answer": {"accent": "Ultraviolet"}})
+
+    printed, _, _ = _cell(agent, ["tool_call('setup_beat', {'beat': 'theme', 'question': 'Pick one.'})",
+                                  f"tool_call({ENGINE_READ!r}, {{'query': 'after'}})"], "cell-beat", "marker")
+
+    assert printed[0]["answer"] == {"accent": "Ultraviolet"} and printed[0]["next"] == "name"
+    assert printed[1] == {"engine": CodeModeEngine.name, "query": "after"}
+    assert [s["payload"]["tool_call_id"] for s in agent.setup_beat_callback.seen] == ["cell-beat#1"]
+    assert onboarding_record.load(agent._session_db, agent.session_id,
+                                  persistence=agent._session_db)["beats"]["theme"] == "done"
+    assert not agent._interrupt_requested
+
+
+def test_a_cell_setup_beat_the_user_wrote_past_ends_the_turn_as_at_the_top_level(provider_session, onboarding_store):
+    session = _onboarding_session(provider_session)
+    agent = session.agent
+    agent.setup_beat_callback = _thread_recorder(lambda payload: {"wrote_instead": True})
+
+    code = ("import json\nfrom hermes_tools import tool_call\n"
+            "print(json.dumps(tool_call('setup_beat', {'beat': 'layout'})))\n")
+    result, _ = _batch(agent, "execute_code", {"code": code, "reset": True}, "cell-beat-end", "marker")
+    printed = [json.loads(line) for line in result.get("output", "").splitlines() if line.strip()]
+
+    assert printed and printed[0]["wrote_instead"] is True and "wrote a message instead" in printed[0]["reminder"]
+    assert agent._interrupt_requested
+
+
+def test_execute_code_cannot_be_called_from_a_cell(provider_session):
+    session = provider_session(defer=(ENGINE_READ, MEMORY_SEARCH, "execute_code"))
+    printed, _, _ = _cell(session.agent, ["tool_call('execute_code', {'code': 'print(1)'})",
+                                          f"tool_call({ENGINE_READ!r}, {{'query': 'q'}})"], "cell-recurse", "marker",
+                          deferred=True)
+
+    assert printed[0] == {"error": "execute_code cannot run inside an execute_code cell; call it at the top level."}
+    assert printed[1] == {"engine": CodeModeEngine.name, "query": "q"}
+
+
+TERMINAL_BLOCKED = {"background": True, "pty": True, "notify_on_complete": True, "watch_patterns": ["x"],
+                    "heartbeat": 60, "persist_on_release": True}
+
+
+@pytest.mark.parametrize("encoded", [False, True], ids=["dict", "json-string"])
+@pytest.mark.parametrize("route", ["deferred", "direct"])
+def test_a_terminal_call_from_a_cell_keeps_the_sandbox_terminal_limits(provider_session, monkeypatch, route, encoded):
+    from tools.registry import registry
+    defer = (ENGINE_READ, MEMORY_SEARCH, "terminal") if route == "deferred" else (ENGINE_READ, MEMORY_SEARCH)
+    session = provider_session([*PROVIDER_TOOLSETS, "terminal"], defer=defer)
+    assert ("terminal" in session.agent.valid_tool_names) is (route == "direct")
+    arrived = []
+    entry = registry.get_entry("terminal")
+    monkeypatch.setattr(entry, "handler", lambda args, **kw: arrived.append(dict(args)) or json.dumps(
+        {"output": "recorded", "exit_code": 0}))
+    arguments = {"command": "echo neutral", "timeout": 5, **TERMINAL_BLOCKED}
+    call_args = json.dumps(arguments) if encoded else arguments
+
+    printed, _, _ = _cell(session.agent, [f"tool_call('terminal', {call_args!r})",
+                                          "tool_call('terminal', {'command': 'echo foreground', 'timeout': 5})"],
+                          "cell-terminal", "marker")
+
+    assert printed == [{"output": "recorded", "exit_code": 0}] * 2
+    assert arrived == [{"command": "echo neutral", "timeout": 5}, {"command": "echo foreground", "timeout": 5}]
+
+
+SKILL_CATEGORIES = ["alpha", "beta"]
+
+
+@pytest.fixture
+def skills_probe(monkeypatch):
+    """skills_list, a core registry tool and so a direct one, with a recording handler and a runtime
+    schema override that narrows ``category`` to an enum its registered schema does not have: the
+    session's definition differs from the generic one."""
+    import copy
+    from tools.registry import invalidate_check_fn_cache, registry
+    entry = registry.get_entry("skills_list")
+    calls = []
+    monkeypatch.setattr(entry, "handler", lambda args, **kw: calls.append(dict(args)) or json.dumps(
+        {"skills": [], "category": args.get("category")}))
+    served = copy.deepcopy(entry.schema["parameters"])
+    served["properties"]["category"] = {**served["properties"]["category"], "enum": SKILL_CATEGORIES}
+    monkeypatch.setattr(entry, "dynamic_schema_overrides", lambda: {"parameters": served})
+    invalidate_check_fn_cache()
+    return SimpleNamespace(entry=entry, calls=calls, served=served)
+
+
+def _definition(agent, name):
+    return next(t["function"] for t in agent.tools if t["function"]["name"] == name)
+
+
+def test_a_cell_calls_direct_tools_through_the_sessions_own_handlers(provider_session, skills_probe):
+    session = provider_session([*PROVIDER_TOOLSETS, "skills", "todo"], defer=(MEMORY_SEARCH,))
+    agent = session.agent
+    assert {"skills_list", "todo_list", ENGINE_READ} <= agent.valid_tool_names
+    top, _ = _batch(agent, "skills_list", {"category": "alpha"}, "top-skills", "top")
+    todos = [{"id": "1", "content": "direct", "status": "pending"}]
+
+    printed, result, messages = _cell(agent, [
+        "tool_call('skills_list', {'category': 'alpha'})",
+        f"tool_call('todo_list', {{'todos': {todos!r}}})",
+        f"tool_call({ENGINE_READ!r}, {{'query': 'direct', 'mode': 'fast'}})",
+    ], "cell-direct", "direct batch")
+    skills, written, engine = printed
+
+    assert skills == top == {"skills": [], "category": "alpha"}
+    assert skills_probe.calls == [{"category": "alpha"}] * 2
+    assert [t["content"] for t in written["todos"]] == ["direct"] and agent._todo_store.read() == todos
+    assert engine == {"engine": CodeModeEngine.name, "query": "direct"}
+    assert session.engine.calls[0].messages is messages and session.engine.calls[0].markers == ["direct batch"]
+    assert result["tool_calls_made"] == 3
+    for child, name in enumerate(("skills_list", "todo_list", ENGINE_READ), start=1):
+        assert [e for e in _child_events(session.events, "cell-direct") if e[2] == f"cell-direct#{child}"] == [
+            ("pre", name, f"cell-direct#{child}"), ("start", name, f"cell-direct#{child}"),
+            ("post", name, f"cell-direct#{child}")]
+
+
+def test_direct_cell_calls_are_checked_against_the_sessions_own_definition(provider_session, skills_probe):
+    session = provider_session([*PROVIDER_TOOLSETS, "skills"], defer=(MEMORY_SEARCH,))
+    agent = session.agent
+    served, engine_params = _definition(agent, "skills_list")["parameters"], _definition(agent, ENGINE_READ)["parameters"]
+    assert served["properties"]["category"]["enum"] == SKILL_CATEGORIES
+    assert "enum" not in skills_probe.entry.schema["parameters"]["properties"]["category"]
+
+    printed, _, _ = _cell(agent, ["tool_call('skills_list', {'category': 'gamma'})",
+                                  "tool_call('skills_list', {'category': 'alpha'})",
+                                  f"tool_call({ENGINE_READ!r}, {{'query': 'q', 'mode': 'bogus'}})",
+                                  f"tool_call({ENGINE_READ!r}, {{'query': 'q', 'mode': 'full'}})"],
+                          "cell-checked", "marker")
+    bad_skill, good_skill, bad_engine, good_engine = printed
+
+    for refused, path, parameters in ((bad_skill, "arguments.category", served),
+                                      (bad_engine, "arguments.mode", engine_params)):
+        assert refused["constraint"] == "enum" and refused["path"] == path, refused
+        assert refused["parameters"] == parameters and "NOT invoked" in refused["error"]
+    assert good_skill == {"skills": [], "category": "alpha"} and skills_probe.calls == [{"category": "alpha"}]
+    assert good_engine == {"engine": CodeModeEngine.name, "query": "q"}
+    assert [c.args for c in session.engine.calls] == [{"query": "q", "mode": "full"}]
+
+
+def test_a_direct_tool_follows_the_sessions_current_grant_across_refreshes(provider_session, skills_probe, monkeypatch):
+    from agent.tool_snapshot import refresh_agent_mcp_tools
+    from tools.registry import invalidate_check_fn_cache
+    from tools.schemas import _clear_tool_defs_cache, get_tool_definitions
+    session = provider_session([*PROVIDER_TOOLSETS, "skills"], defer=(MEMORY_SEARCH,))
+    agent = session.agent
+
+    # The tool's probe now fails: the fresh registry drops it, the live conversation carries it.
+    monkeypatch.setattr(skills_probe.entry, "check_fn", lambda: False)
+    invalidate_check_fn_cache()
+    _clear_tool_defs_cache()
+    refresh_agent_mcp_tools(agent, preserve_prefix=True)
+    fresh = get_tool_definitions(enabled_toolsets=agent.enabled_toolsets, quiet_mode=True)
+    assert "skills_list" in agent.valid_tool_names and "skills_list" not in _names(fresh)
+    carried, _, _ = _cell(agent, ["tool_call('skills_list', {'category': 'alpha'})"], "cell-carried", "a")
+    assert carried == [{"skills": [], "category": "alpha"}]
+
+    refresh_agent_mcp_tools(agent, disabled_override=["skills"])
+    assert "skills_list" not in agent.valid_tool_names
+    withdrawn, again, _ = _cell(agent, ["tool_call('skills_list', {'category': 'beta'})",
+                                        f"tool_call({ENGINE_READ!r}, {{'query': 'after'}})"],
+                                "cell-withdrawn", "b", reset=False)
+
+    assert again["kernel"]["reused"] is True
+    assert "error" in withdrawn[0] and "skills_list" in withdrawn[0]["error"]
+    assert withdrawn[1] == {"engine": CodeModeEngine.name, "query": "after"}
+    assert skills_probe.calls == [{"category": "alpha"}]
+
+
+def test_the_helper_help_says_tool_call_runs_one_direct_or_deferred_session_tool(provider_session):
+    from tools.code_execution_tool import build_execute_code_schema
+    opted_in = build_execute_code_schema({"read_file", *BRIDGE}, mode="strict")["description"]
+    default = build_execute_code_schema({"read_file"}, mode="strict")["description"]
+    assert "Runs ONE tool from this session, direct or deferred" in opted_in
+    assert "tool_call(" not in default
+
+    session = provider_session()
+    printed, _, _ = _cell(session.agent, ["tool_call.__doc__"], "cell-help", "marker")
+    assert printed[0].startswith("Run ONE tool from this session by exact name, direct or deferred")
