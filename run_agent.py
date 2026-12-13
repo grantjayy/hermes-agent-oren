@@ -1374,7 +1374,10 @@ class AIAgent(
         args = (assistant_message, messages, effective_task_id, api_call_count)
         self._executing_tools = True  # allow _vprint during tool execution even with stream consumers
         try:
-            with scoped_connection_surface(agent_connection_surface(self)):
+# FORK-BEGIN code-mode-bridge-route-bind
+            from agent.code_mode_route import bound_cell_tool_route
+            with scoped_connection_surface(agent_connection_surface(self)), bound_cell_tool_route(self, messages):
+# FORK-END code-mode-bridge-route-bind
                 if len(tool_calls) <= 1:
                     self._execute_tool_calls_sequential(*args)
                 else:

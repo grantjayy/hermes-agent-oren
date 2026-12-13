@@ -15,8 +15,9 @@ from contextvars import ContextVar
 from dataclasses import asdict
 # FORK-BEGIN code-mode-bridge-scope-import
 import itertools
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
+from typing import Protocol
 # FORK-END code-mode-bridge-scope-import
 from typing import Any, Optional
 
@@ -107,10 +108,81 @@ def sandbox_bridge_kwargs(tool_name: str) -> dict[str, Any]:
     if scope is None:
         return {"enabled_toolsets": []}
     child = next(scope.helper_calls)
-    return {"enabled_toolsets": list(scope.enabled_toolsets) if scope.enabled_toolsets is not None else None,
-            "disabled_toolsets": list(scope.disabled_toolsets) if scope.disabled_toolsets is not None else None,
-            "tool_call_id": f"{scope.cell_call_id}#{child}" if scope.cell_call_id else None,
-            "api_request_id": scope.api_request_id}
+    kwargs: dict[str, Any] = {
+        "enabled_toolsets": list(scope.enabled_toolsets) if scope.enabled_toolsets is not None else None,
+        "disabled_toolsets": list(scope.disabled_toolsets) if scope.disabled_toolsets is not None else None,
+        "tool_call_id": f"{scope.cell_call_id}#{child}" if scope.cell_call_id else None,
+        "api_request_id": scope.api_request_id}
+    if (route := _sandbox_session_route.get()) is not None:
+        # The session's own deferred post-build tools (memory provider, context engine), so a helper's
+        # search and describe see the catalog the session's own tool_search sees.
+        kwargs["extra_tool_defs"] = route.deferred_defs()
+    return kwargs
+
+
+@dataclass(frozen=True)
+class RoutedCall:
+    """A cell tool_call that the calling session's own handler runs (agent/code_mode_route.py): the
+    resolved tool, its arguments, and the handler that replaces the registry dispatch at the end of
+    that tool's nested call (None: the registry handler itself). ``direct``: the session lists the tool
+    directly. ``finish``, when set, receives once the result the cell gets."""
+    name: str
+    args: dict[str, Any]
+    execute: Optional[Callable[[dict[str, Any]], Any]]
+    direct: bool = False
+    finish: Optional[Callable[[Any], None]] = None
+
+
+class SandboxSessionRoute(Protocol):
+    """One tool batch's own handlers for the helper calls of a local cell (agent/code_mode_route.py)."""
+
+    def deferred_defs(self) -> list[dict[str, Any]]: ...
+
+    def plan(self, tool_call_args: dict[str, Any], *, task_id: str,
+             call_id: Optional[str]) -> "RoutedCall | str | None": ...
+
+
+# Bound by run_agent around each tool batch. Like the scope above, the session kernel's CellAuthority
+# copies it at cell start, so a reused kernel reaches only the agent and messages list of the batch
+# whose cell is running.
+_sandbox_session_route: ContextVar[Optional[SandboxSessionRoute]] = ContextVar("sandbox_session_route",
+                                                                                default=None)
+
+
+def sandbox_session_route() -> Optional[SandboxSessionRoute]:
+    return _sandbox_session_route.get()
+
+
+@contextmanager
+def bound_sandbox_session_route(route: SandboxSessionRoute) -> Iterator[None]:
+    token = _sandbox_session_route.set(route)
+    try:
+        yield
+    finally:
+        _sandbox_session_route.reset(token)
+
+
+# The routed call in flight: (tool name, child call id, call). _execute_tool runs it only for that exact
+# name and child id, so a top-level call, which never carries a cell's child id, cannot reach it.
+_routed_call: ContextVar[Optional[tuple[str, Optional[str], RoutedCall]]] = ContextVar("routed_call",
+                                                                                       default=None)
+
+
+@contextmanager
+def bound_routed_call(call: RoutedCall, call_id: Optional[str]) -> Iterator[None]:
+    token = _routed_call.set((call.name, call_id, call))
+    try:
+        yield
+    finally:
+        _routed_call.reset(token)
+
+
+def routed_executor(function_name: str, call_id: Optional[str]) -> Optional[Callable[[dict[str, Any]], Any]]:
+    """The session handler bound for exactly this nested call, else None (the registry runs it)."""
+    bound = _routed_call.get()
+    if bound is None or bound[0] != function_name or bound[1] != call_id:
+        return None
+    return bound[2].execute
 # FORK-END code-mode-bridge-scope
 
 
@@ -276,7 +348,7 @@ def _dispatch_bridge_tool(function_name: str, function_args: dict[str, Any],
 # FORK-END provider-tool-deferral-2
     args = function_args or {}
     from tools.managed_gateway_identity import CallRef
-    call = CallRef(turn_id=ids.turn_id, tool_call_id=ids.tool_call_id) if ids else None
+    call = CallRef(turn_id=ids.turn_id, tool_call_id=ids.tool_call_id, task_id=ids.task_id) if ids else None
     if function_name == ts.TOOL_SEARCH_NAME:
         return ts.dispatch_tool_search(args, current_tool_defs=current_defs, call=call), None
     if function_name == ts.TOOL_DESCRIBE_NAME:
@@ -401,6 +473,10 @@ def _execute_tool(function_name: str, function_args: dict[str, Any], original_ar
         dispatch_kwargs["turn_origin"] = turn_origin
 
     def _dispatch(next_args: dict[str, Any]) -> Any:
+# FORK-BEGIN code-mode-bridge-route
+        if (routed := routed_executor(function_name, ids.tool_call_id)) is not None:
+            return routed(next_args)
+# FORK-END code-mode-bridge-route
         from tools.connectors import dispatch_connector_call, is_connector_name
         if is_connector_name(function_name):
             return dispatch_connector_call(function_name, next_args, ids.tool_call_id, ids.turn_id, ids.task_id)
@@ -547,7 +623,9 @@ def handle_function_call(
         function_args, original_args, trace = _apply_request_middleware(function_name, function_args, ids, trace)
 
     try:
-        if function_name in _AGENT_LOOP_TOOLS:
+# FORK-BEGIN code-mode-bridge-agent-loop
+        if function_name in _AGENT_LOOP_TOOLS and routed_executor(function_name, ids.tool_call_id) is None:
+# FORK-END code-mode-bridge-agent-loop
             return tool_error(f"{function_name} must be handled by the agent loop")
 
         function_args, blocked = _pre_dispatch_guards(function_name, function_args, skip_pre_tool_call_hook, ids, trace)

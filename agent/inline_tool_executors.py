@@ -125,6 +125,23 @@ class InlineToolContext:
     effective_task_id: str
     tool_call_id: Optional[str] = None
     messages: Optional[list] = None
+# FORK-BEGIN code-mode-bridge-card-request
+    # Called right before the executor asks the user through a card. A local execute_code cell's tool_call
+    # draws that call's desktop row there (agent/code_mode_route.py), so a call that records, skips or
+    # refuses without asking draws none.
+    before_card: Optional[Callable[[], None]] = None
+
+    def card_callback(self, callback: Optional[Callable[[dict], Any]]) -> Optional[Callable[[dict], Any]]:
+        """The agent's card ``callback``, running ``before_card`` first when both are set."""
+        before = self.before_card
+        if callback is None or before is None:
+            return callback
+
+        def ask(payload: dict) -> Any:
+            before()
+            return callback(payload)
+        return ask
+# FORK-END code-mode-bridge-card-request
 
 
 InlineToolExecutor = Callable[[Any, dict, InlineToolContext], Any]
@@ -323,7 +340,9 @@ def _setup_beat(agent, args: dict, ctx: InlineToolContext) -> Any:
     return setup_beat_tool(
         args, db=getattr(agent, "_session_db", None), persistence=getattr(agent, "persistence", None),
         session_id=getattr(agent, "session_id", None) or "",
-        tool_call_id=ctx.tool_call_id or "", callback=getattr(agent, "setup_beat_callback", None),
+# FORK-BEGIN code-mode-bridge-card-callback
+        tool_call_id=ctx.tool_call_id or "", callback=ctx.card_callback(getattr(agent, "setup_beat_callback", None)),
+# FORK-END code-mode-bridge-card-callback
         end_turn=lambda: agent.interrupt(tool_reason=_REASON_NEW_MESSAGE),
     )
 

@@ -854,6 +854,10 @@ def _project_for_display(messages: list, *, home=None, inline_images: bool = Tru
     from agent.history_commentary import project_history_commentary
     from agent.prompt_builder import STEER_DISPLAY_KIND
     from agent.turn_failure_copy import CONTENT_REFUSED_DISPLAY_KIND, untyped_failed_turn_display_kind
+# FORK-BEGIN code-mode-bridge-cell-display
+    from agent.code_mode_display import cell_result_for_display
+    messages = [cell_result_for_display(message) for message in messages]
+# FORK-END code-mode-bridge-cell-display
 
     # inline_images=False (#116511): render content through the gateway's ``_coerce_message_text``
     # projection so a data-URI image part becomes ``[image]`` — the same branch session.resume's

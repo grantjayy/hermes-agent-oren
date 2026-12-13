@@ -547,7 +547,15 @@
         "tools/code_execution_rpc.py#code-mode-bridge-helper",
         "tools/code_execution_rpc.py#code-mode-bridge-helper-import",
         "tools/schemas.py#code-mode-bridge-cache",
-        "tools/deferral.py#code-mode-bridge-post-build"
+        "tools/deferral.py#code-mode-bridge-post-build",
+        "tools/calls.py#code-mode-bridge-route",
+        "tools/calls.py#code-mode-bridge-agent-loop",
+        "run_agent.py#code-mode-bridge-route-bind",
+        "agent/tool_dispatch_helpers.py#code-mode-bridge-cell-result",
+        "agent/inline_tool_executors.py#code-mode-bridge-card-request",
+        "agent/inline_tool_executors.py#code-mode-bridge-card-callback",
+        "hermes_cli/web_routers/sessions.py#code-mode-bridge-cell-display",
+        "persistence/sqlite/conversation/_store/tool_preview.py#code-mode-bridge-cell-preview"
       ]
     },
     {
@@ -619,6 +627,8 @@
     "tests/forked/meta/test_gateway_human_turn_unarchive.py": "gateway-human-turn-unarchive",
     "tests/forked/meta/test_skill_review_lesson_policy.py": "skill-review-lesson-policy",
     "tests/forked/meta/test_code_mode_bridge.py": "code-mode-bridge",
+    "agent/code_mode_route.py": "code-mode-bridge",
+    "agent/code_mode_display.py": "code-mode-bridge",
     "tests/forked/meta/test_compaction_live_wake_inflight.py": "compaction-live-wake-inflight"
   },
   "deletions": {},
@@ -1016,7 +1026,11 @@
     "tools/code_execution_tool.py#code-mode-bridge-schema": "    tool_lines = \"\\n\".join(doc for name, doc in _TOOL_DOC_LINES if name in enabled_sandbox_tools)\n",
     "tools/calls.py#code-mode-bridge-scope-bind": "    with _approval_observability(ids):\n",
     "tools/code_execution_rpc.py#code-mode-bridge-dispatch": "        result = tool_calls.handle_function_call(tool_name, tool_args, task_id=task_id, **identity)\n",
-    "tools/schemas.py#code-mode-bridge-cache": "    return list(cached)\n"
+    "tools/schemas.py#code-mode-bridge-cache": "    return list(cached)\n",
+    "run_agent.py#code-mode-bridge-route-bind": "            with scoped_connection_surface(agent_connection_surface(self)):\n",
+    "tools/calls.py#code-mode-bridge-agent-loop": "        if function_name in _AGENT_LOOP_TOOLS:\n",
+    "agent/inline_tool_executors.py#code-mode-bridge-card-callback": "        tool_call_id=ctx.tool_call_id or \"\", callback=getattr(agent, \"setup_beat_callback\", None),\n",
+    "persistence/sqlite/conversation/_store/tool_preview.py#code-mode-bridge-cell-preview": "def _json_envelope_preview_sql(alias: str, limit_expr: str) -> str:\n"
   },
   "bracket_owners": {
     "tests/gateway/test_session_hygiene.py#gateway-human-turn-unarchive-hygiene-reads": "gateway-human-turn-unarchive",
@@ -1170,6 +1184,14 @@
     "tools/code_execution_rpc.py#code-mode-bridge-helper-import": "code-mode-bridge",
     "tools/schemas.py#code-mode-bridge-cache": "code-mode-bridge",
     "tools/deferral.py#code-mode-bridge-post-build": "code-mode-bridge",
+    "tools/calls.py#code-mode-bridge-route": "code-mode-bridge",
+    "tools/calls.py#code-mode-bridge-agent-loop": "code-mode-bridge",
+    "run_agent.py#code-mode-bridge-route-bind": "code-mode-bridge",
+    "agent/tool_dispatch_helpers.py#code-mode-bridge-cell-result": "code-mode-bridge",
+    "agent/inline_tool_executors.py#code-mode-bridge-card-request": "code-mode-bridge",
+    "agent/inline_tool_executors.py#code-mode-bridge-card-callback": "code-mode-bridge",
+    "hermes_cli/web_routers/sessions.py#code-mode-bridge-cell-display": "code-mode-bridge",
+    "persistence/sqlite/conversation/_store/tool_preview.py#code-mode-bridge-cell-preview": "code-mode-bridge",
     "agent/context_compressor.py#compaction-live-wake-inflight-scan": "compaction-live-wake-inflight"
   }
 }

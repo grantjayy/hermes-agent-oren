@@ -168,7 +168,7 @@ _BRIDGE_STUBS = {
         '"""Load schemas for exact tool names. Returns dict with "tools" (name -> {"description", "parameters"}); unknown names come back in "not_found"."""',
         '{"names": names}'),
     "tool_call": ("name: str, arguments: dict = None",
-        '"""Run ONE deferred tool by exact name; approvals and hooks apply as usual. Returns that tool\'s own result, except a connector tool (connectors__*), which returns {"results": [{"index", "name", "response" | "error": {"code", "message"}}], "success_count", "error_count", "total_count"}. A refused call (out of scope, blocked by policy, over the cell\'s call budget, an image result) returns {"error": ...}."""',
+        '"""Run ONE tool from this session by exact name, direct or deferred (not execute_code or these helpers); permissions, approvals and hooks apply as usual. Returns that tool\'s own result, except a connector tool (connectors__*), which returns {"results": [{"index", "name", "response" | "error": {"code", "message"}}], "success_count", "error_count", "total_count"}. A refused call (out of scope, invalid arguments, blocked by policy, over the cell\'s call budget, an image result) returns {"error": ...}."""',
         '{"calls": [{"name": name, "arguments": arguments or {}}]}'),
 }
 # FORK-END code-mode-bridge-stubs
@@ -956,7 +956,8 @@ _BRIDGE_DOC_LINES = [
     ("tool_describe", "  tool_describe(names: list[str])\n"
      "    Returns {\"tools\": {name: {\"description\", \"parameters\"}}}; unknown names come back in \"not_found\""),
     ("tool_call", "  tool_call(name: str, arguments: dict = None)\n"
-     "    Runs ONE deferred tool (approvals and hooks apply; one tool call each) and returns that tool's own result.\n"
+     "    Runs ONE tool from this session, direct or deferred (not execute_code; approvals and hooks apply; one tool call each),\n"
+     "    and returns that tool's own result.\n"
      "    A connector tool (connectors__*) returns {\"results\": [{\"index\", \"name\", \"response\" | \"error\": "
      "{\"code\", \"message\"}}], \"success_count\", \"error_count\", \"total_count\"}. A refused call returns {\"error\": ...}"),
 ]
