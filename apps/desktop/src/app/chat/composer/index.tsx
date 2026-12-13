@@ -442,6 +442,7 @@ export function ChatBar({
   onRemoveAttachment,
   onSteer,
   onSteerHidden,
+  onStartVoiceChat,
   onSubmit: onSubmitProp,
   onTranscribeAudio
 }: ChatBarProps) {
@@ -559,6 +560,7 @@ export function ChatBar({
   // and threads it in so the draft↔queue coupling is an explicit dep, not a tangle.
   const {
     activeQueueSessionKeyRef,
+    attachEditor,
     clearDraft,
     draftScopeRef,
     draftRef,
@@ -1402,6 +1404,7 @@ export function ChatBar({
     onInterrupt: haltRun,
     onSteer,
     onSteerHidden,
+    onStartVoiceChat,
     onSubmit,
     onTranscribeAudio,
     // The dictation strip's ↑: the transcript lands in the draft and goes out as this turn. A
@@ -1543,7 +1546,7 @@ export function ChatBar({
         onKeyUp={handleEditorKeyUp}
         onMouseUp={refreshTrigger}
         onPaste={handlePaste}
-        ref={editorRef}
+        ref={attachEditor}
         role="textbox"
         suppressContentEditableWarning
       />

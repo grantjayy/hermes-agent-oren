@@ -934,13 +934,13 @@ export function ContribWiring({ children }: { children: ReactNode }) {
     (event: Parameters<typeof handleDesktopGatewayEvent>[0]) => {
       emitGatewayEvent(event)
 
-      if (routeWakeEvent(event, startFreshSessionDraft)) {
+      if (routeWakeEvent(event)) {
         return
       }
 
       handleDesktopGatewayEvent(event)
     },
-    [handleDesktopGatewayEvent, startFreshSessionDraft]
+    [handleDesktopGatewayEvent]
   )
 
   useGatewayBoot({
@@ -1177,6 +1177,7 @@ export function ContribWiring({ children }: { children: ReactNode }) {
     onResumeSession: openStoredSession,
     onRetryResume: sessionId => retryManualRouteResume(resumeSession, sessionId),
     onSteer: steerPrompt,
+    onStartVoiceChat: said => createBackendSessionForSend(said, { voiceChat: said }),
     onSteerHidden: injectHiddenPrompt,
     onSubmit: submitText,
     onThreadMessagesChange: handleThreadMessagesChange,
