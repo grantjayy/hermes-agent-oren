@@ -520,7 +520,7 @@ class TestUpdatePublication:
             "_get_usage": lambda agent: {}, "_hermes_home": tmp_path,
         }.items():
             monkeypatch.setattr(server, name, value)
-        monkeypatch.setattr(server.threading, "Thread", _InlineThread)
+        monkeypatch.setattr("agent.memory_provider.spawn_context_thread", _InlineThread)
         # Deterministic judge: the model-graded verdict is not under test, the ordering is.
         from hermes_cli.goals import GoalManager
 
