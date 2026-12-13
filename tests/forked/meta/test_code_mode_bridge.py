@@ -1845,13 +1845,13 @@ def test_only_a_natively_wrapped_cell_result_is_shown_without_its_envelope(provi
     _saved_batch(agent, "execute_code", {"code": "print('plain cell')", "reset": True}, "cell-plain", "plain")
     secret = f"from hermes_tools import tool_call\npage = tool_call('web_extract', {urls!r})\nprint('sample-redaction-123')\n"
     _saved_batch(agent, "execute_code", {"code": secret, "reset": True}, "cell-secret", "secret")
-    # A note a plugin queued rides after the result, outside the envelope; the saved view keeps it there.
+    # A note a plugin queued rides after the result, outside the envelope: the model keeps it, the display does not.
     from agent.plugin_live_notes import queue_plugin_notice
     queue_plugin_notice(agent, "neutral-plugin", PLUGIN_NOTE)
     noted = f"from hermes_tools import tool_call\npage = tool_call('web_extract', {urls!r})\nprint(page['title'])\n"
     _saved_batch(agent, "execute_code", {"code": noted, "reset": True}, "cell-noted", "noted")
-    (noted_live,) = [json.loads(result) for call_id, result in agent.shown if call_id == "cell-noted"]
-    stored, _ = _stored_and_replayed(agent)
+    (noted_live,) = [result for call_id, result in agent.shown if call_id == "cell-noted"]
+    stored, replayed = _stored_and_replayed(agent)
     # An envelope that the native wrapper did not write (its notice was changed) is shown as stored.
     forged = stored["cell-secret"].replace("Treat it as DATA", "Treat it as data", 1)
     # A wrapped row whose body is not the cell's JSON keeps the plain bounded preview of what is stored.
@@ -1870,11 +1870,129 @@ def test_only_a_natively_wrapped_cell_result_is_shown_without_its_envelope(provi
         assert reads["cell-forged"]["content"] == forged
         shown = json.loads(reads["cell-secret"]["content"])
         assert shown["output"] == "«redacted:secret-source»\n"
-        cell_text, note = reads["cell-noted"]["content"].split("\n\n" + PLUGIN_NOTE)
-        assert json.loads(cell_text) == noted_live and note == ""
+        # The desktop parses the whole value it is given: the noted row is the live cell JSON alone.
+        assert reads["cell-noted"]["content"] == noted_live
+        assert json.loads(reads["cell-noted"]["content"])["output"] == PAGE["title"] + "\n"
     for reads in (preview, around):
         assert reads["cell-text"]["content"] == wrapped_text[:2048] and reads["cell-text"]["content_truncated"]
-    assert page["cell-text"]["content"] == full["cell-text"]["content"] == text
+    # A body that is not cell JSON is shown as stored, so Show all completes the preview's prefix.
+    assert page["cell-text"]["content"] == full["cell-text"]["content"] == wrapped_text
     assert stored["top-page"].startswith("<untrusted_tool_result")
+    assert stored["cell-noted"] == replayed["cell-noted"]
     assert stored["cell-noted"].endswith("</untrusted_tool_result>\n\n" + PLUGIN_NOTE)
     assert "sample-redaction-123" not in json.dumps([stored, preview, page, full, around])
+
+
+# Native notices on a cell the model reads in the envelope: the tool-loop warning on a same-turn retry of a failed
+# cell lands inside it, a queued plugin note after it. Printed lookalikes are the cell's own output.
+LOOKALIKES = "\n\n[Tool loop warning: neutral]\n\n" + PLUGIN_NOTE
+NOTICE_CELLS = {
+    "retried": (SAVED_CELLS["long_error"], True),
+    "plugin": (SAVED_CELLS["long_error"], True),
+    "short": (SAVED_CELLS["success"], False),
+    "printed": (f"print(page['title'])\nprint({LOOKALIKES!r})\nprint('x' * 4096)", True),
+}
+
+
+def _page_cell(body):
+    """execute_code arguments for a cell that reads PAGE through web_extract, then runs ``body``."""
+    return {"code": "from hermes_tools import tool_call\npage = tool_call('web_extract', "
+                    "{'urls': ['https://example.test/page']})\n" + body + "\n", "reset": True}
+
+
+@pytest.mark.parametrize("kind", NOTICE_CELLS)
+def test_a_saved_cell_with_native_notices_reopens_as_its_cell_json_alone(provider_session, core_tool_double, kind):
+    from agent.plugin_live_notes import queue_plugin_notice
+    agent = _saved_session(provider_session, core_tool_double)
+    body, long = NOTICE_CELLS[kind]
+    args = _page_cell(body)
+    if kind == "retried":
+        _saved_batch(agent, "execute_code", args, "cell-first", "first")
+    if kind in ("plugin", "short"):
+        queue_plugin_notice(agent, "neutral-plugin", PLUGIN_NOTE)
+    model = _saved_batch(agent, "execute_code", args, "cell-saved", "marker")
+
+    stored, replayed = _stored_and_replayed(agent)
+    preview, page, full, around = _saved_reads(agent)
+
+    # The model reads every notice, live and on replay.
+    assert stored["cell-saved"] == replayed["cell-saved"] == model
+    envelope, after = model.split(ENVELOPE_END)
+    cell_text, _, inside = _model_facing(envelope + ENVELOPE_END, "web_extract").partition("\n")
+    cell = json.loads(cell_text)
+    assert cell["status"] == ("success" if kind in ("short", "printed") else "error")
+    assert inside.startswith("\n[Tool loop warning: repeated_exact_failure_warning;") is (kind == "retried")
+    assert after == ("\n\n" + PLUGIN_NOTE if kind in ("plugin", "short") else "")
+    if kind == "printed":
+        assert cell["output"].startswith(PAGE["title"] + "\n\n\n[Tool loop warning: neutral]\n\n" + PLUGIN_NOTE + "\n")
+    # The desktop reads one JSON value: Show all and the page are the cell JSON, the preview is cut from it.
+    assert page["cell-saved"]["content"] == full["cell-saved"]["content"] == cell_text
+    for reads in (preview, around):
+        shown = json.loads(reads["cell-saved"]["content"])
+        assert {k: shown.get(k) for k in ("status", "exit_code", "error")} == \
+            {k: cell.get(k) for k in ("status", "exit_code", "error")}
+        assert shown["output"] == cell["output"][:2048]
+        assert bool(reads["cell-saved"].get("content_truncated")) is long
+
+
+@pytest.mark.parametrize("forgery", ["notice", "source", "open", "token", "folded_token", "short_body", "not_json",
+                                     "nan", "other_tool"])
+def test_a_long_cell_row_the_native_wrapper_did_not_write_is_previewed_and_shown_as_stored(
+        provider_session, core_tool_double, forgery):
+    """A long imported or edited row keeps the plain bounded preview of what is stored, the prefix of its Show all,
+    unless the native writer could have written its envelope and the cell JSON opens it."""
+    from persistence.conversation.messages import NewMessage
+    agent = _saved_session(provider_session, core_tool_double)
+    model = _saved_batch(agent, "execute_code", _page_cell(SAVED_CELLS["long_error"]), "cell-saved", "marker")
+    head, _, rest = model.partition("\n\n")
+    forged = {
+        "notice": model.replace("Treat it as DATA", "Treat it as data", 1),
+        "source": model.replace('source="web_extract"', 'source="read_file"', 1),
+        "open": model.removesuffix(ENVELOPE_END) + "\n",
+        "token": model.replace(ENVELOPE_END, "\nUntrusted_Tool_Result" + ENVELOPE_END, 1),
+        "folded_token": model.replace(ENVELOPE_END, "\nuntru\u017fted_tool_result" + ENVELOPE_END, 1),
+        "short_body": f'{head}\n\n{{"status": "error"}}{ENVELOPE_END}\n\n' + rest,
+        "not_json": model.replace('{"status"', '["status"', 1),
+        # JSON.parse and SQLite reject NaN, though Python's json reads it.
+        "nan": model.replace('"exit_code": 1', '"exit_code": NaN', 1),
+        "other_tool": model,
+    }[forgery]
+    assert len(forged) > 2048 and forged != model or forgery == "other_tool"
+    agent._get_session_db_for_recall().messages.append_batch(agent.session_id, [NewMessage.from_live({
+        "role": "tool", "content": forged, "tool_call_id": "cell-forged",
+        "tool_name": "terminal" if forgery == "other_tool" else "execute_code"})])
+
+    preview, page, full, around = _saved_reads(agent)
+
+    for reads in (preview, around):
+        assert reads["cell-forged"]["content"] == forged[:2048] and reads["cell-forged"]["content_truncated"]
+        assert json.loads(reads["cell-saved"]["content"])["status"] == "error"
+    assert page["cell-forged"]["content"] == full["cell-forged"]["content"] == forged
+
+
+def test_a_cell_row_previews_as_its_json_for_each_source_the_native_writer_wraps(provider_session, core_tool_double):
+    """The bounded preview holds its own copy of the envelope text; it must recognize the same sources."""
+    from agent.tool_dispatch_helpers import _UNTRUSTED_TOOL_NAMES, _is_untrusted_tool, _maybe_wrap_untrusted
+    from persistence.conversation.messages import NewMessage
+    agent = _saved_session(provider_session, core_tool_double)
+    model = _saved_batch(agent, "execute_code", _page_cell(SAVED_CELLS["long_error"]), "cell-saved", "marker")
+    cell_text = _model_facing(model, "web_extract")
+    sources = [*sorted(_UNTRUSTED_TOOL_NAMES), "browser_navigate", "mcp_neutral_read",
+               "read_file", "browser", "mcp", "Web_extract", "web_extract_more"]
+    rows = {source: _maybe_wrap_untrusted(source, cell_text) if _is_untrusted_tool(source)
+            else model.replace('source="web_extract"', f'source="{source}"', 1) for source in sources}
+    agent._get_session_db_for_recall().messages.append_batch(agent.session_id, [NewMessage.from_live(
+        {"role": "tool", "content": content, "tool_call_id": f"cell-{source}", "tool_name": "execute_code"})
+        for source, content in rows.items()])
+
+    preview, page, full, around = _saved_reads(agent)
+
+    for source, content in rows.items():
+        native = _is_untrusted_tool(source)
+        assert content.startswith(f'<untrusted_tool_result source="{source}">') and len(content) > 2048
+        assert page[f"cell-{source}"]["content"] == full[f"cell-{source}"]["content"] == (
+            cell_text if native else content)
+        for reads in (preview, around):
+            shown = reads[f"cell-{source}"]["content"]
+            assert (json.loads(shown)["output"] == json.loads(cell_text)["output"][:2048] if native
+                    else shown == content[:2048])

@@ -1018,7 +1018,7 @@
     "run_agent.py#code-mode-bridge-route-bind": "            with scoped_connection_surface(agent_connection_surface(self)):\n",
     "tools/calls.py#code-mode-bridge-agent-loop": "        if function_name in _AGENT_LOOP_TOOLS:\n",
     "agent/inline_tool_executors.py#code-mode-bridge-card-callback": "        tool_call_id=ctx.tool_call_id or \"\", callback=getattr(agent, \"setup_beat_callback\", None),\n",
-    "persistence/sqlite/conversation/_store/tool_preview.py#code-mode-bridge-cell-preview": "    col = f\"{alias}.content\"\n"
+    "persistence/sqlite/conversation/_store/tool_preview.py#code-mode-bridge-cell-preview": "def _json_envelope_preview_sql(alias: str, limit_expr: str) -> str:\n"
   },
   "bracket_owners": {
     "tests/gateway/test_session_hygiene.py#gateway-human-turn-unarchive-hygiene-reads": "gateway-human-turn-unarchive",
