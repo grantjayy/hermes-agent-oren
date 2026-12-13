@@ -1159,7 +1159,14 @@ Built-in decomposition also inherits its root's durable session. Session lineage
 `session_id` does not replace existing subscriptions; use `notify-subscribe` and
 `notify-unsubscribe` to change where events are delivered.
 
-A chat-originated auto-subscribe is created in `notify+wake` mode: on a terminal event the destination agent both receives the passive message **and** takes a real turn, so it can read the board context and reply in its own voice. See [Delivery modes](#delivery-modes) below.
+<!-- FORK-BEGIN kanban-auto-subscribe-delivery-mode -->
+A chat-originated auto-subscribe from `kanban_create` or `/kanban create` uses the originating agent's `kanban.auto_subscribe_delivery_mode`, one value for every chat platform. The default `notify+wake` sends the passive message **and** gives the destination agent a real turn, so it can read the board context and reply in its own voice. `wake` gives the same turn with no passive message or automatic file upload, and `notify` sends the passive message without a turn. An unset or invalid value uses `notify+wake`. The setting does not change TUI subscriptions, existing subscriptions or inherited worker subscriptions. See [Delivery modes](#delivery-modes) below.
+
+```yaml
+kanban:
+  auto_subscribe_delivery_mode: wake
+```
+<!-- FORK-END kanban-auto-subscribe-delivery-mode -->
 
 To stop new tasks from automatically subscribing the current chat, set this in
 the originating agent's `config.yaml`:

@@ -21,6 +21,9 @@ from hermes_cli.goals import judge_goal
 from tools.registry import no_cache_check_fn, registry, tool_error
 from hermes_cli.config import cfg_get, load_config
 from hermes_cli.kanban_db_project_link import same_dir_workspace
+# FORK-BEGIN kanban-auto-subscribe-delivery-mode-import
+from hermes_cli.kanban_db_notify import auto_subscribe_delivery_mode
+# FORK-END kanban-auto-subscribe-delivery-mode-import
 from tools.kanban_tools_schemas import (
     KANBAN_ATTACH_SCHEMA,
     KANBAN_ATTACH_URL_SCHEMA, KANBAN_ATTACHMENTS_SCHEMA, KANBAN_BLOCK_SCHEMA, KANBAN_COMMENT_SCHEMA,
@@ -1263,7 +1266,9 @@ def _resolve_notify_target() -> Optional[dict[str, Any]]:
         user_id=env("HERMES_SESSION_USER_ID", "") or None,
         user_id_alt=env("HERMES_SESSION_USER_ID_ALT", "") or None,
         notifier_profile=notifier_profile,
-        delivery_mode="notify+wake" if platform != "tui" else None,
+# FORK-BEGIN kanban-auto-subscribe-delivery-mode
+        delivery_mode=auto_subscribe_delivery_mode() if platform != "tui" else None,
+# FORK-END kanban-auto-subscribe-delivery-mode
         delivery_metadata=delivery_metadata or None)
 
 
