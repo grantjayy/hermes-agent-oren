@@ -27,19 +27,20 @@ _NOTIFY_DELIVERY_MODES = ("notify", "notify+wake", "wake")
 # FORK-BEGIN kanban-auto-subscribe-delivery-mode
 
 
-def auto_subscribe_delivery_mode() -> str:
+def auto_subscribe_delivery_mode(cfg: dict[str, Any]) -> str:
     """Delivery mode for a new chat auto-subscription: ``kanban.auto_subscribe_delivery_mode``.
 
-    Read from the profile scope of the caller (the routed profile on both gateway create paths),
-    so one value applies on every chat platform. Unset or invalid keeps ``notify+wake``; an
-    invalid value is logged because a bad setting must not silently cost the creator its wake.
+    *cfg* is the config the creator already loaded in the originating profile's scope for its
+    ``auto_subscribe_on_create`` check, so the opt-out and the mode come from one read and one
+    value applies on every chat platform. Unset or invalid keeps ``notify+wake``; an invalid
+    value is logged because a bad setting must not silently cost the creator its wake.
     """
     import logging
 
-    from hermes_cli.config import cfg_get, load_config
+    from hermes_cli.config import cfg_get
 
     default = "notify+wake"
-    mode = cfg_get(load_config(), "kanban", "auto_subscribe_delivery_mode", default=default)
+    mode = cfg_get(cfg, "kanban", "auto_subscribe_delivery_mode", default=default)
     if mode in _NOTIFY_DELIVERY_MODES:
         return mode
     logging.getLogger(__name__).warning(

@@ -226,6 +226,21 @@ def test_opt_out_still_wins_over_the_mode(gateway, creator, platform):
     assert _subs(task) == []
 
 
+@pytest.mark.parametrize("platform", PLATFORMS)
+def test_tool_create_keeps_the_default_wake_when_the_config_is_unreadable(gateway, caplog, platform):
+    # A storage error, not malformed YAML: the config path is a symlink loop, so every read raises OSError.
+    config = _profile_home() / "config.yaml"
+    config.symlink_to(config.name)
+    with caplog.at_level(logging.WARNING):
+        task, subscribed = _create(gateway, "tool", platform, f"unreadable-{platform}")
+    assert subscribed
+    (sub,) = _subs(task)
+    source = SOURCES[platform]()
+    assert (sub["platform"], sub["chat_id"], sub["thread_id"], sub["notifier_profile"], sub["delivery_mode"]) == (
+        source.platform.value, source.chat_id, source.thread_id, PROFILE, "notify+wake")
+    assert "unreadable config" in caplog.text
+
+
 @pytest.mark.parametrize("creator", CREATORS)
 @pytest.mark.parametrize("platform", PLATFORMS)
 def test_retries_and_inherited_rows_keep_their_policy(gateway, creator, platform):

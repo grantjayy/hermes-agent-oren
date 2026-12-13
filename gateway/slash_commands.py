@@ -438,7 +438,10 @@ class GatewaySlashCommandsMixin(
 
             # Match kanban_create's opt-out. Read inside the worker so config
             # I/O stays off-loop; asyncio.to_thread carries the profile scope.
-            if not cfg_get(load_config(), "kanban", "auto_subscribe_on_create", default=True):
+# FORK-BEGIN kanban-auto-subscribe-delivery-mode-config
+            cfg = load_config()  # one read serves the opt-out and the delivery mode
+            if not cfg_get(cfg, "kanban", "auto_subscribe_on_create", default=True):
+# FORK-END kanban-auto-subscribe-delivery-mode-config
                 return False
             conn = _kbc.connect(board=requested_board)
             try:
@@ -463,7 +466,7 @@ class GatewaySlashCommandsMixin(
                     notifier_profile=_field("profile") or getattr(self, "_kanban_notifier_profile", None) or self._active_profile_name(),
 # FORK-BEGIN kanban-auto-subscribe-delivery-mode
                     # The originating profile's chat policy; this worker thread carries its scope.
-                    delivery_mode=_kbn.auto_subscribe_delivery_mode(), delivery_metadata=delivery_metadata)
+                    delivery_mode=_kbn.auto_subscribe_delivery_mode(cfg), delivery_metadata=delivery_metadata)
 # FORK-END kanban-auto-subscribe-delivery-mode
                 return True
             finally:

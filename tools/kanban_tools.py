@@ -1266,9 +1266,7 @@ def _resolve_notify_target() -> Optional[dict[str, Any]]:
         user_id=env("HERMES_SESSION_USER_ID", "") or None,
         user_id_alt=env("HERMES_SESSION_USER_ID_ALT", "") or None,
         notifier_profile=notifier_profile,
-# FORK-BEGIN kanban-auto-subscribe-delivery-mode
-        delivery_mode=auto_subscribe_delivery_mode() if platform != "tui" else None,
-# FORK-END kanban-auto-subscribe-delivery-mode
+        delivery_mode="notify+wake" if platform != "tui" else None,
         delivery_metadata=delivery_metadata or None)
 
 
@@ -1277,16 +1275,26 @@ def _maybe_auto_subscribe(conn: Any, task_id: str) -> bool:
     written (surfaced as ``subscribed`` so an orchestrator can fall back to explicit
     ``kanban_notify-subscribe``). Gated by ``kanban.auto_subscribe_on_create`` (default
     True). Failures are logged and swallowed: bookkeeping must never fail kanban_create."""
+# FORK-BEGIN kanban-auto-subscribe-delivery-mode-config
+    # One read serves the opt-out and the delivery mode. An unreadable config keeps the
+    # user-friendly defaults (subscribe, notify+wake), as the opt-out alone did before.
     try:
-        if not cfg_get(load_config(), "kanban", "auto_subscribe_on_create", default=True):
-            return False
-    except Exception:
-        pass  # unreadable config keeps the user-friendly default (True)
+        cfg = load_config()
+    except Exception as exc:  # health: allow BLE001 -- the task exists; any read error keeps the defaults, logged by type only so no config bytes reach the log
+        logger.warning("kanban_create auto-subscribe: unreadable config (%s); using the defaults", type(exc).__name__)
+        cfg = {}
+    if not cfg_get(cfg, "kanban", "auto_subscribe_on_create", default=True):
+        return False
+# FORK-END kanban-auto-subscribe-delivery-mode-config
     target = None
     try:
         target = _resolve_notify_target()
         if target is None:
             return False  # CLI / cron / test — no persistent channel
+# FORK-BEGIN kanban-auto-subscribe-delivery-mode
+        if target["platform"] != "tui":  # a TUI row keeps the TUI poller's own default
+            target["delivery_mode"] = auto_subscribe_delivery_mode(cfg)
+# FORK-END kanban-auto-subscribe-delivery-mode
         from hermes_cli import kanban_db_notify as _kbn
         # Inheritance and explicit subscriptions already encode the delivery policy.
         # Auto-subscribe must not turn a passive destination into an agent wake.
