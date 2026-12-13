@@ -449,6 +449,10 @@ def make_tool_result_message(
     # Elision notice is appended to the RAW content first, THEN wrapped, so it sits inside
     # the untrusted block next to the data it describes — once, at construction (cache-safe).
     content = _redact_secret_source_content(content)
+# FORK-BEGIN code-mode-bridge-cell-result
+    from agent.code_mode_route import cell_result_content  # health: allow PLC0415 -- the route imports tools.calls
+    content = cell_result_content(tool_call_id, content)
+# FORK-END code-mode-bridge-cell-result
     wrapped = _maybe_wrap_untrusted(name, _maybe_append_elision_notice(name, content))
     message = stamp_message_timestamp({
         "role": "tool",
