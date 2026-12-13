@@ -569,7 +569,12 @@
         "agent/context_compressor.py#compaction-live-wake-inflight-scan",
         "agent/context_compressor.py#compaction-live-wake-inflight-answer",
         "agent/context_compressor.py#compaction-live-wake-inflight-tail",
-        "agent/context_compressor.py#compaction-live-wake-inflight-health"
+        "agent/context_compressor.py#compaction-live-wake-inflight-health",
+        "agent/conversation_compression.py#compaction-live-wake-inflight-anchor",
+        "agent/conversation_compression.py#compaction-live-wake-inflight-anchor-scan",
+        "agent/conversation_compression.py#compaction-live-wake-inflight-fold-handoff",
+        "agent/conversation_compression.py#compaction-live-wake-inflight-fold-identity",
+        "agent/conversation_compression.py#compaction-live-wake-inflight-health-compression"
       ]
     }
   ],
@@ -1198,6 +1203,11 @@
     "agent/context_compressor.py#compaction-live-wake-inflight-scan": "compaction-live-wake-inflight",
     "agent/context_compressor.py#compaction-live-wake-inflight-answer": "compaction-live-wake-inflight",
     "agent/context_compressor.py#compaction-live-wake-inflight-tail": "compaction-live-wake-inflight",
-    "agent/context_compressor.py#compaction-live-wake-inflight-health": "compaction-live-wake-inflight"
+    "agent/context_compressor.py#compaction-live-wake-inflight-health": "compaction-live-wake-inflight",
+    "agent/conversation_compression.py#compaction-live-wake-inflight-anchor": "compaction-live-wake-inflight",
+    "agent/conversation_compression.py#compaction-live-wake-inflight-anchor-scan": "compaction-live-wake-inflight",
+    "agent/conversation_compression.py#compaction-live-wake-inflight-fold-handoff": "compaction-live-wake-inflight",
+    "agent/conversation_compression.py#compaction-live-wake-inflight-fold-identity": "compaction-live-wake-inflight",
+    "agent/conversation_compression.py#compaction-live-wake-inflight-health-compression": "compaction-live-wake-inflight"
   }
 }

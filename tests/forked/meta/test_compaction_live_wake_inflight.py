@@ -13,6 +13,9 @@ answered with a silent reply, so the live work was dropped.
 Adapted from upstream PR NousResearch/hermes-agent#154683.
 """
 
+import json
+import logging
+import time
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import MagicMock, patch
@@ -23,13 +26,26 @@ from agent.completion_notices.rendering import format_process_notification
 from agent.context_compressor import (
     _INFLIGHT_TASK_REPLAY_HEADER, _SUMMARY_END_MARKER, SUMMARY_PREFIX, ContextCompressor,
 )
-from agent.conversation_compression import _fold_todo_snapshot
+from agent.conversation_compression import (
+    _ensure_compressed_has_user_turn, _fold_todo_snapshot, finalize_context_engine_compression_notification,
+)
+from agent.conversation_compression_manual import compress_now, parse_compress_args
 from agent.message_metadata import stamp_message_timestamp, stamp_message_uid
+from agent.prompt_builder import steer_user_row
+from agent.turn_context import _preflight_request_tokens
+from agent.turn_context_compaction import run_turn_start_compaction
 from agent.turn_empty_response import _notification_turn_without_tool_round
+from agent.turn_iteration_prep import prepare_iteration
+from agent.turn_preflight import compress_after_tool_results
+from agent.turn_request_assembly import assemble_api_request
 from gateway.config import Platform
 from gateway.response_filters import display_kind_for_event
 from gateway.run_notifications import _mark_internal_notification, _watch_notification_metadata
-from tools.todo_tool import TodoStore
+from persistence.conversation.messages import NewMessage
+from tests.agent.test_in_place_preflight_rewind import _aux_llm
+from tests.fixtures.storage_read import conversation
+from tests.fixtures.storage_seed import seed_session
+from tools.todo_tool import TODO_INJECTION_HEADER, TodoStore
 
 HUMAN_ASK = "HUMAN_ASK_sentinel_please_study_all_lessons"
 OLD_WAKE = "[kanban] Task t_old completed. OLD_WAKE_sentinel"
@@ -297,3 +313,177 @@ def test_todo_snapshot_does_not_end_work_still_in_progress(reloaded):
     for messages in (work, [*work, *_tool_pairs(1, start=40)]):
         picked = ContextCompressor._find_inflight_user_task(messages)
         assert picked is not None and LIVE_WAKE in _text(picked)
+
+
+# The tests below drive the turn's own compaction callers (turn start, after tool results, manual) with the
+# default compressor in a 100k window, a live todo list and the summary fixture model, and read what the
+# model is sent next and what the session saved.
+
+@pytest.fixture
+def live_agent(tmp_path, monkeypatch):
+    from persistence_assembly import open_persistence, profile_scope
+    from run_agent import AIAgent
+
+    monkeypatch.setattr("agent.context_compressor.call_llm", _aux_llm)
+    monkeypatch.setattr("agent.title_generator.call_llm", _aux_llm)
+    monkeypatch.setattr("agent.context_compressor.get_model_context_length", lambda *_args, **_kwargs: 100_000)
+    monkeypatch.setattr("agent.process_bootstrap.OpenAI", MagicMock())
+    db = open_persistence(profile_scope(home=tmp_path))
+    seed_session(db, "sid", "test")
+    agent = AIAgent(persistence=db, session_id="sid", api_key="test-key", model="test/model",
+                    base_url="https://openrouter.ai/api/v1", quiet_mode=True, skip_context_files=True,
+                    skip_memory=True, enabled_toolsets=[])
+    agent._compression_feasibility_checked = True
+    agent.context_compressor = ContextCompressor(model="test", quiet_mode=True)
+    agent._todo_store = TodoStore()
+    agent._todo_store.write([{"id": "1", "content": "Follow up", "status": "in_progress"}])
+    agent._current_turn_timestamp = time.time()
+    yield db, agent
+    db.close()
+
+
+def _stamped(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    for row in rows:
+        stamp_message_timestamp(row)
+        stamp_message_uid(row)
+    return rows
+
+
+def _work(count: int, start: int) -> list[dict[str, Any]]:
+    """Tool rounds that fill the window: reads, or for a later turn (``start`` > 0) a dozen saved notes first."""
+    rounds = _tool_pairs(count, start)
+    for i, row in enumerate(rounds):
+        if row["role"] == "tool":
+            row["content"] = "Saved." if start and i < 24 else f"line {start + i} delta " * (2700 if start else 1000)
+        elif start and i < 24:
+            row["tool_calls"][0]["function"] = {
+                "name": "write_file", "arguments": json.dumps({"path": f"note-{i}.md", "content": "report text " * 410})}
+    return _stamped(rounds)
+
+
+def _report_usage(agent, rows: list[dict[str, Any]]) -> None:
+    agent.context_compressor.update_from_response(
+        {"prompt_tokens": _preflight_request_tokens(agent, rows, ""), "completion_tokens": 10})
+
+
+def _wake_turn(agent, db, history: list[dict[str, Any]], wake: dict[str, Any]):
+    """``wake`` opens a turn over the saved ``history``: compaction before its first model call, then more
+    tool work and compaction again. Returns both iterations' prepared requests."""
+    db.messages.compact("sid", [NewMessage.from_live(m) for m in history])
+    agent._persist_user_message_idx = len(history)
+    _report_usage(agent, history)
+    start = run_turn_start_compaction(
+        agent, messages=[*history, wake], system_message="", active_system_prompt="", conversation_history=history,
+        current_turn_user_idx=len(history), user_message=wake["content"], effective_task_id="sid")
+    first = prepare_iteration(agent, messages=start.messages, api_call_count=0, user_message=wake["content"],
+                              current_turn_user_idx=start.current_turn_user_idx)
+    rounds = _work(18, 200)
+    _report_usage(agent, [*first.messages, *rounds[:-2]])
+    after = compress_after_tool_results(
+        agent, messages=[*first.messages, *rounds], system_message="", user_message=wake["content"],
+        active_system_prompt="", conversation_history=start.conversation_history, compression_attempts=0,
+        max_compression_attempts=3, effective_task_id="sid", final_response=None, turn_exit_reason=None,
+        current_turn_user_idx=first.current_turn_user_idx)
+    assert start.compressed and after.compression_attempts == 1
+    return first, prepare_iteration(agent, messages=after.messages, api_call_count=1, user_message=wake["content"],
+                                    current_turn_user_idx=after.current_turn_user_idx)
+
+
+def _request(agent, ready, user_message: str) -> list[dict[str, Any]]:
+    return assemble_api_request(
+        agent, messages=ready.messages, current_turn_user_idx=ready.current_turn_user_idx, _ext_prefetch_cache="",
+        _plugin_user_context="", moa_config=None, active_system_prompt="", original_user_message=user_message,
+        pending_moa_prepared_request=None, request_logger=logging.getLogger(__name__)).api_messages
+
+
+def _after_handoff(rows: list[dict[str, Any]]) -> str:
+    """What the model reads after the last summary boundary."""
+    return "\n".join(_text(m) for m in rows).rsplit(_SUMMARY_END_MARKER, 1)[-1]
+
+
+def test_checklist_refresh_keeps_the_saved_handoff(live_agent):
+    """The checklist folded onto a surviving wake is quoted in the next summary. Refreshing it must not
+    cut from that quote through the boundary and the restated wake, in the saved session or the request."""
+    db, agent = live_agent
+    history = _stamped([{"role": "user", "content": HUMAN_ASK}, *_work(24, 0),
+                        {"role": "assistant", "content": PRIOR_ANSWER}])
+    _, ready = _wake_turn(agent, db, history, _stamped([_wake(LIVE_WAKE)])[0])
+
+    for rows in (_request(agent, ready, LIVE_WAKE), conversation(db, "sid")):
+        text = "\n".join(_text(m) for m in rows)
+        assert text.count(_SUMMARY_END_MARKER) == 1 and "Numbered steps." in text and "Early ones done." in text
+        live = _after_handoff(rows)
+        assert live.count(LIVE_WAKE) == 1 and live.count(TODO_INJECTION_HEADER) == 1
+
+
+@pytest.mark.parametrize("platform", [Platform.LOCAL, Platform.SLACK, Platform.DISCORD], ids=lambda p: p.value)
+def test_typed_completion_keeps_its_kind_through_the_checklist(live_agent, platform):
+    """A typed process completion after an answered wake gets the checklist at turn start. As a separate row
+    the pre-call repair merged it in and dropped the kind, so the next compaction restated the answered wake."""
+    db, agent = live_agent
+    completion = _stamped([_process_completion(platform)])[0]
+    history = _stamped([_wake(OLD_WAKE), *_work(24, 0), {"role": "assistant", "content": "[SILENT]"}])
+
+    first, ready = _wake_turn(agent, db, history, completion)
+
+    assert _notification_turn_without_tool_round(first.messages)
+    picked = ContextCompressor._find_inflight_user_task(ready.messages)
+    assert picked is not None and PROCESS_OUTPUT in _text(picked)
+    live = _after_handoff(_request(agent, ready, completion["content"]))
+    assert live.count(PROCESS_OUTPUT) == 1 and OLD_WAKE not in live
+
+
+@pytest.mark.parametrize("live_kind", ["local", "slack", "kanban"])
+def test_answered_notification_never_opens_the_next_question(live_agent, live_kind):
+    """A silently answered wake, then a newer notification worked through a compaction and answered. Two
+    compactions between turns, with the checklist active, must not restore the old wake as the user's
+    turn: it landed in the checklist after the answer and opened the next question."""
+    db, agent = live_agent
+    wake = (_wake(LIVE_WAKE) if live_kind == "kanban"
+            else _process_completion(Platform.LOCAL if live_kind == "local" else Platform.SLACK))
+    history = _stamped([_wake(OLD_WAKE), {"role": "assistant", "content": "[SILENT]"}])
+    db.messages.compact("sid", [NewMessage.from_live(m) for m in history])
+    agent._persist_user_message_idx = len(history)
+    rows = _stamped([*history, wake, *_tool_pairs(160)])
+    _report_usage(agent, rows[:-2])
+    worked = compress_after_tool_results(
+        agent, messages=rows, system_message="", user_message=wake["content"], active_system_prompt="",
+        conversation_history=history, compression_attempts=0, max_compression_attempts=3, effective_task_id="sid",
+        final_response=None, turn_exit_reason=None, current_turn_user_idx=len(history))
+    assert worked.compression_attempts == 1
+    ready = prepare_iteration(agent, messages=worked.messages, api_call_count=1, user_message=wake["content"],
+                              current_turn_user_idx=worked.current_turn_user_idx)
+    rows = [*ready.messages, {"role": "assistant", "content": "Done."}]
+    for _ in range(2):
+        result = compress_now(agent, _stamped(rows), parse_compress_args(""), system_message="",
+                              skip_without_window=True)
+        finalize_context_engine_compression_notification(agent, committed=result.committed)
+        assert result.committed
+        rows = result.after_messages
+
+    assert ContextCompressor._find_inflight_user_task(rows) is None
+    question = {"role": "user", "content": "NEW_QUESTION_sentinel"}
+    nxt = prepare_iteration(agent, messages=[*rows, question], api_call_count=0, user_message=question["content"],
+                            current_turn_user_idx=len(rows))
+    live = _after_handoff(_request(agent, nxt, question["content"]))
+    assert OLD_WAKE not in live and "NEW_QUESTION_sentinel" in live
+
+
+@pytest.mark.parametrize("intent", ["human", "steer", "answered-wake"])
+def test_between_turns_anchor_restores_human_intent_only(intent):
+    """Between turns only a summary, the answer and the checklist remain. A person's ask or steer is still
+    restored as before; a notification a reply already answered is not human intent."""
+    rows = {"human": [{"role": "user", "content": HUMAN_ASK}],
+            "steer": [{"role": "user", "content": "Start."}, *_tool_pairs(1), steer_user_row(HUMAN_ASK)],
+            "answered-wake": [_wake(OLD_WAKE)]}[intent]
+    original = [*rows, {"role": "assistant", "content": "Done."}]
+    carrier = {"role": "user", "content": f"{SUMMARY_PREFIX}\n## Goal\nWork.\n\n{_SUMMARY_END_MARKER}"}
+    compressed = _with_todo_snapshot([carrier, {"role": "assistant", "content": "Done."}], reloaded=False)
+
+    outcome = _ensure_compressed_has_user_turn(original, compressed)
+
+    restored = [m for m in compressed if HUMAN_ASK in _text(m) or OLD_WAKE in _text(m)]
+    if intent == "answered-wake":
+        assert (outcome, restored) == ("nothing_in_flight", [])
+    else:
+        assert outcome == "merged" and len(restored) == 1 and HUMAN_ASK in _text(restored[0])
