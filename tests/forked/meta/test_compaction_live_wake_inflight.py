@@ -13,14 +13,31 @@ answered with a silent reply, so the live work was dropped.
 Adapted from upstream PR NousResearch/hermes-agent#154683.
 """
 
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import MagicMock, patch
 
-from agent.context_compressor import _SUMMARY_END_MARKER, SUMMARY_PREFIX, ContextCompressor
+import pytest
+
+from agent.completion_notices.rendering import format_process_notification
+from agent.context_compressor import (
+    _INFLIGHT_TASK_REPLAY_HEADER, _SUMMARY_END_MARKER, SUMMARY_PREFIX, ContextCompressor,
+)
+from agent.conversation_compression import _fold_todo_snapshot
+from agent.message_metadata import stamp_message_timestamp, stamp_message_uid
+from agent.turn_empty_response import _notification_turn_without_tool_round
+from gateway.config import Platform
+from gateway.response_filters import display_kind_for_event
+from gateway.run_notifications import _mark_internal_notification, _watch_notification_metadata
+from tools.todo_tool import TodoStore
 
 HUMAN_ASK = "HUMAN_ASK_sentinel_please_study_all_lessons"
 OLD_WAKE = "[kanban] Task t_old completed. OLD_WAKE_sentinel"
 LIVE_WAKE = "[kanban] Task t_live completed. LIVE_WAKE_sentinel"
+PRIOR_ANSWER = "PRIOR_ANSWER_sentinel: the earlier work is finished."
+PROCESS_OUTPUT = "PROCESS_OUTPUT_sentinel"
+PROCESS_EVENT = {"type": "completion", "exit_code": 0, "session_id": "proc_example", "command": "make build",
+                 "output": PROCESS_OUTPUT}
 
 
 def _tool_pairs(count: int, start: int = 0) -> list[dict[str, Any]]:
@@ -163,3 +180,120 @@ def test_second_compaction_restates_the_live_wake_not_the_earlier_restatement():
     restated = _restated_after_handoff(_compress(compressor, second_turn))
     assert LIVE_WAKE in restated
     assert OLD_WAKE not in restated
+
+
+@pytest.mark.parametrize("with_uid", [True, False], ids=["uid", "no-uid"])
+def test_wake_surviving_after_the_summary_stays_after_the_prior_answer(with_uid):
+    """A wake opens the next turn and compaction runs before its first model call: the wake survives in
+    the tail, after the previous turn's answer. It is already the live request there. Restating it moved
+    it in front of that answer (uid-stamped rows) or showed it twice (rows without a uid), and the turn
+    lost the quiet exit an unanswered notification gets."""
+    rows = [{"role": "user", "content": HUMAN_ASK}, *_tool_pairs(40),
+            {"role": "assistant", "content": PRIOR_ANSWER}, _wake(LIVE_WAKE)]
+    for row in rows:
+        stamp_message_timestamp(row)
+        if with_uid:
+            stamp_message_uid(row)
+
+    compressed = _compress(_compressor(), [{"role": "system", "content": "You are Hermes."}, *rows])
+
+    assert [i for i, m in enumerate(compressed) if LIVE_WAKE in _text(m)] == [len(compressed) - 1]
+    assert _text(compressed[-2]) == PRIOR_ANSWER
+    assert compressed[-1].get("message_uid") == rows[-1].get("message_uid")
+    assert ContextCompressor._find_inflight_user_task(compressed) is compressed[-1]
+    assert _notification_turn_without_tool_round(compressed)
+
+
+def _process_text() -> str:
+    text = format_process_notification(PROCESS_EVENT)
+    assert text is not None
+    return text
+
+
+def _process_completion(platform: Platform) -> dict[str, Any]:
+    """A single background-process completion as the gateway delivers it on *platform*."""
+    metadata = _watch_notification_metadata(PROCESS_EVENT, SimpleNamespace(platform=platform))
+    return {"role": "user", "content": _mark_internal_notification(_process_text()),
+            "display_kind": display_kind_for_event(SimpleNamespace(metadata=metadata, internal=True))}
+
+
+@pytest.mark.parametrize(("platform", "kind"), [
+    (Platform.LOCAL, "process_complete"),
+    (Platform.SLACK, "internal_notification"),
+], ids=["local", "messaging"])
+def test_typed_process_completion_after_an_answered_wake_is_the_live_task(platform, kind):
+    """A typed single completion opens with the same process prefix as untyped process scaffolding.
+    Skipping it reached the older, already answered wake and restated that one as the active request."""
+    completion = _process_completion(platform)
+    assert completion["display_kind"] == kind
+    messages = [
+        {"role": "system", "content": "You are Hermes."},
+        _wake(OLD_WAKE),
+        {"role": "assistant", "content": "[SILENT]"},
+        completion,
+        *_tool_pairs(40),
+    ]
+
+    assert ContextCompressor._find_inflight_user_task(messages) is completion
+
+    compressed = _compress(_compressor(), messages)
+    restated = _restated_after_handoff(compressed)
+    assert PROCESS_OUTPUT in restated and OLD_WAKE not in restated
+    assert sum(PROCESS_OUTPUT in _text(m) for m in compressed) == 1
+
+
+def test_untyped_process_row_inside_the_wake_turn_stays_transparent():
+    """The finite-turn stop gate appends an untyped completion in the middle of the wake's own turn. It is
+    not a newer task: the wake behind it stays live."""
+    messages = [
+        *_transcript(),
+        {"role": "assistant", "content": "Interim answer while the build runs."},
+        {"role": "user", "content": _process_text()},
+        *_tool_pairs(2, start=40),
+    ]
+    picked = ContextCompressor._find_inflight_user_task(messages)
+    assert picked is not None and LIVE_WAKE in _text(picked)
+
+
+def _with_todo_snapshot(messages: list[dict[str, Any]], reloaded: bool) -> list[dict[str, Any]]:
+    """*messages* with the live todo list folded in as compaction does; *reloaded* drops the runtime flag
+    the store does not keep."""
+    store = TodoStore()
+    store.write([{"id": "1", "content": "Follow up", "status": "in_progress"}])
+    _fold_todo_snapshot(SimpleNamespace(_todo_store=store, _repair_message_sequence=lambda _m: None), messages)
+    assert messages[-1]["role"] == "user" and messages[-1].get("_todo_snapshot_synthetic")
+    if reloaded:
+        return [{k: v for k, v in m.items() if k != "_todo_snapshot_synthetic"} for m in messages]
+    return messages
+
+
+@pytest.mark.parametrize("reloaded", [False, True], ids=["flagged", "reloaded-text-only"])
+def test_todo_snapshot_after_the_final_answer_does_not_reopen_the_wake(reloaded):
+    """The wake turn ends with a text answer and a todo list stays active. The first compaction keeps
+    the wake and its answer in the tail and leaves the snapshot after the answer. The second compaction
+    must not restate the answered wake as unfinished."""
+    compressor = _compressor()
+    first = _compress(compressor, [
+        {"role": "system", "content": "You are Hermes."},
+        _wake(OLD_WAKE),
+        *_tool_pairs(40),
+        {"role": "assistant", "content": PRIOR_ANSWER},
+        _wake(LIVE_WAKE),
+        *_tool_pairs(1, start=100),
+        {"role": "assistant", "content": "Done."},
+    ])
+    assert any(LIVE_WAKE in _text(m) for m in first)
+    later = _with_todo_snapshot(first, reloaded)
+
+    assert ContextCompressor._find_inflight_user_task(later) is None
+    assert not any(_INFLIGHT_TASK_REPLAY_HEADER in _text(m) for m in _compress(compressor, later))
+
+
+@pytest.mark.parametrize("reloaded", [False, True], ids=["flagged", "reloaded-text-only"])
+def test_todo_snapshot_does_not_end_work_still_in_progress(reloaded):
+    """With no final answer the wake is still being worked, whether the snapshot is last or tool work
+    follows it."""
+    work = _with_todo_snapshot(_transcript(), reloaded)
+    for messages in (work, [*work, *_tool_pairs(1, start=40)]):
+        picked = ContextCompressor._find_inflight_user_task(messages)
+        assert picked is not None and LIVE_WAKE in _text(picked)

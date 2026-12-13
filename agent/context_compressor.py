@@ -1,5 +1,8 @@
 """Automatic context window compression: a cheap auxiliary model summarizes middle turns while head and
 tail are protected (iterative summaries, token-budget tail, tool-output pruning first, scaled budgets)."""
+# FORK-BEGIN compaction-live-wake-inflight-health
+# health: allow FILE_LINES -- fork fences are insertion-only so removing them restores pinned upstream bytes
+# FORK-END compaction-live-wake-inflight-health
 
 import contextlib
 import contextvars
@@ -4297,26 +4300,32 @@ Write only the summary body. Do not include any preamble or prefix."""
         # here and frees nothing, which is the wedge in #89938. Keep the newest tool image, since that is
         # the one the model is reasoning about, and drop every older one wherever it sits.
 # FORK-BEGIN compaction-live-wake-inflight
+        from agent.conversation_compression_reply_anchor import _is_todo_snapshot_row
+        from agent.conversation_compression_scaffolding import has_scaffolding_flag
         from agent.turn_empty_response import _MACHINERY_DISPLAY_KINDS
 
-        newest_user_seen = False
+        newest_user_seen = wake_selected = False
 # FORK-END compaction-live-wake-inflight
         for i in range(len(messages) - 1, -1, -1):
             msg = messages[i]
 # FORK-BEGIN compaction-live-wake-inflight-scan
-            if (
-                not newest_user_seen
-                and isinstance(msg, dict)
-                and msg.get("role") == "user"
-                and _is_real_user_message(msg)
-            ):
-                newest_user_seen = True
+            if not newest_user_seen and isinstance(msg, dict) and msg.get("role") == "user":
                 # A machinery wake (kanban, background-process or delegation notification) that is
                 # still being worked IS the in-flight task. _is_actionable_user_turn rejects every
                 # display_kind row, so without this the scan skipped the live wake and restated an
                 # older user row or an older carrier's merged replay, and the model resumed a finished
-                # task. Only the newest real user row qualifies, so older notifications stay excluded.
-                if msg.get("display_kind") in _MACHINERY_DISPLAY_KINDS:
+                # task. Only the newest user row qualifies, so older notifications stay excluded.
+                # The kind decides, not _is_real_user_message: a typed single process completion or
+                # watch match opens with the process prefix that marks untyped process scaffolding.
+                # Untyped rows (the finite-turn stop gate's completion) stay transparent.
+                wake_selected = (
+                    msg.get("display_kind") in _MACHINERY_DISPLAY_KINDS
+                    and not has_scaffolding_flag(msg)
+                    and not cls._is_context_summary_message(msg)
+                    and bool(_content_text_for_contains(msg.get("content")).strip())
+                )
+                newest_user_seen = wake_selected or _is_real_user_message(msg)
+                if wake_selected:
                     last_user_idx = i
                     break
 # FORK-END compaction-live-wake-inflight-scan
@@ -4335,6 +4344,12 @@ Write only the summary body. Do not include any preamble or prefix."""
             return None
 
         for msg in reversed(messages[last_user_idx + 1:]):
+# FORK-BEGIN compaction-live-wake-inflight-answer
+            if wake_selected and _is_todo_snapshot_row(msg):
+                # Todo state a previous compaction saved after the wake's answer asks for nothing; stopping
+                # here would hide that answer and replay the finished wake. Tool work still stops the scan.
+                continue
+# FORK-END compaction-live-wake-inflight-answer
             if not isinstance(msg, dict) or msg.get("role") != "assistant":
                 # Trailing tool result (or anything else): still mid-task.
                 break
@@ -4383,6 +4398,21 @@ Write only the summary body. Do not include any preamble or prefix."""
             if self._is_real_user_turn(msg):
                 # A real request already follows the summary.
                 return compressed
+# FORK-BEGIN compaction-live-wake-inflight-tail
+            from agent.conversation_compression import _messages_match_scoped_identity
+            from agent.turn_empty_response import _MACHINERY_DISPLAY_KINDS
+
+            # The selected wake itself survived after the summary, behind the answer that precedes it, so it
+            # is already actionable; the real-turn check above rejects a typed row. Restating it would move
+            # the wake ahead of that answer or show it twice. Match uids when both rows carry one, else
+            # role, content and timestamp.
+            msg_uid, inflight_uid = _turns.message_uid_or_none(msg), _turns.message_uid_or_none(inflight)
+            if inflight.get("display_kind") in _MACHINERY_DISPLAY_KINDS and (
+                msg_uid == inflight_uid if msg_uid and inflight_uid
+                else _messages_match_scoped_identity(msg, inflight)
+            ):
+                return compressed
+# FORK-END compaction-live-wake-inflight-tail
 
         carrier = compressed[carrier_idx]
         carrier_text = _content_text_for_contains(carrier.get("content"))

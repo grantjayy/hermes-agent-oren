@@ -566,7 +566,10 @@
       ],
       "brackets": [
         "agent/context_compressor.py#compaction-live-wake-inflight",
-        "agent/context_compressor.py#compaction-live-wake-inflight-scan"
+        "agent/context_compressor.py#compaction-live-wake-inflight-scan",
+        "agent/context_compressor.py#compaction-live-wake-inflight-answer",
+        "agent/context_compressor.py#compaction-live-wake-inflight-tail",
+        "agent/context_compressor.py#compaction-live-wake-inflight-health"
       ]
     }
   ],
@@ -1192,6 +1195,9 @@
     "agent/inline_tool_executors.py#code-mode-bridge-card-callback": "code-mode-bridge",
     "hermes_cli/web_routers/sessions.py#code-mode-bridge-cell-display": "code-mode-bridge",
     "persistence/sqlite/conversation/_store/tool_preview.py#code-mode-bridge-cell-preview": "code-mode-bridge",
-    "agent/context_compressor.py#compaction-live-wake-inflight-scan": "compaction-live-wake-inflight"
+    "agent/context_compressor.py#compaction-live-wake-inflight-scan": "compaction-live-wake-inflight",
+    "agent/context_compressor.py#compaction-live-wake-inflight-answer": "compaction-live-wake-inflight",
+    "agent/context_compressor.py#compaction-live-wake-inflight-tail": "compaction-live-wake-inflight",
+    "agent/context_compressor.py#compaction-live-wake-inflight-health": "compaction-live-wake-inflight"
   }
 }
