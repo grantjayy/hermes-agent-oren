@@ -8,7 +8,8 @@ tool-loop warning inside the envelope, a plugin or editor note after it. The des
 one whole JSON value (status, output, exit code, Copy), as it drew the live row, so a saved-history read
 (``hermes_cli/web_routers/sessions.py``) shows that JSON alone. The bounded preview slices the same JSON in SQL
 (``persistence/sqlite/conversation/_store/tool_preview.py``) for exactly the rows recognized here, so Show all is
-the whole of what the preview cut. Stored and replayed content never change.
+the whole of what the preview cut. Stored and replayed content never change. A transform_tool_result hook may
+format the cell's JSON over several lines; that JSON is then the whole body.
 """
 
 from __future__ import annotations
@@ -26,11 +27,21 @@ def _not_json(constant: str) -> NoReturn:
     raise ValueError(constant)
 
 
+def _is_json(text: str) -> bool:
+    try:
+        json.loads(text, parse_constant=_not_json)
+    except (ValueError, RecursionError):
+        # A decoder raises RecursionError past the nesting it can read (CPython 3.11 at its recursion limit). Such
+        # text is malformed here like any other, so its row stays as stored instead of failing the whole read.
+        return False
+    return True
+
+
 def cell_result_for_display(message: dict[str, Any]) -> dict[str, Any]:
     """``message`` with its content as the desktop shows it: for an execute_code row that starts with an
-    envelope the native formatting wrote, the cell JSON on the first line of the envelope body. Any other row,
-    an envelope that re-wrapping does not reproduce byte for byte, or a body that does not open with a JSON line,
-    is returned unchanged."""
+    envelope the native formatting wrote, the cell JSON that opens the envelope body. Any other row, an envelope
+    that re-wrapping does not reproduce byte for byte, or a body that does not open with cell JSON, is returned
+    unchanged."""
     content = message.get("content")
     if (message.get("role") != "tool" or message.get("tool_name") != "execute_code"
             or not isinstance(content, str) or not content.startswith(_HEAD)):
@@ -45,10 +56,8 @@ def cell_result_for_display(message: dict[str, Any]) -> dict[str, Any]:
     source, body, after = content[len(_HEAD):header_end], content[body_start + 2:body_end], body_end + len(_TAIL)
     if not _is_untrusted_tool(source) or _maybe_wrap_untrusted(source, body) != content[:after]:
         return message
-    # JSON text has no raw newline, so the first line is the whole cell JSON; printed notice-like text stays inside.
-    cell = body.partition("\n")[0]
-    try:
-        json.loads(cell, parse_constant=_not_json)
-    except ValueError:
-        return message
-    return {**message, "content": cell}
+    # Native cell JSON has no raw newline, so its first line is the whole cell; printed notice-like text stays inside.
+    # A result hook may return the cell's JSON formatted over several lines, which is then the whole body: a notice
+    # inside the envelope after such JSON leaves the body no one JSON value, so that row stays as stored.
+    cell = next((text for text in (body.partition("\n")[0], body) if _is_json(text)), None)
+    return message if cell is None else {**message, "content": cell}

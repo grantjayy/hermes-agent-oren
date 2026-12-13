@@ -89,10 +89,12 @@ def _json_envelope_preview_sql(alias: str, limit_expr: str) -> str:
     line = "substr(_cell_body.body, 1, instr(_cell_body.body || char(10), char(10)) - 1)"
     # Re-wrapping reproduces such a body only when it has 32 characters or more and no delimiter token in any case;
     # Python's case-insensitive match also folds U+017F to "s". OFFSET 0 keeps SQLite from flattening a derived
-    # table into every expression that reads it, so each value is computed once per row.
+    # table into every expression that reads it, so each value is computed once per row. The cell is the first line,
+    # else the whole body when a result hook formatted the cell's JSON over lines; CASE validates the body only then.
     cell = (f"SELECT CASE WHEN length(_cell_body.body) >= 32 "
             f"AND instr(lower(replace(_cell_body.body, char(383), 's')), 'untrusted_tool_result') = 0 "
-            f"AND json_valid({line}) THEN {line} END AS content, 'execute_code' AS tool_name "
+            f"THEN CASE WHEN json_valid({line}) THEN {line} WHEN json_valid(_cell_body.body) THEN _cell_body.body END "
+            f"END AS content, 'execute_code' AS tool_name "
             f"FROM (SELECT {body} AS body LIMIT 1 OFFSET 0) AS _cell_body LIMIT 1 OFFSET 0")
     return (f"COALESCE(CASE WHEN {alias}.tool_name = 'execute_code' "
             f"AND substr({raw}, 1, {len(_CELL_HEAD)}) = {_sql_text(_CELL_HEAD)} "
