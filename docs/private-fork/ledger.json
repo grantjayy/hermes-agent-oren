@@ -574,7 +574,10 @@
         "agent/conversation_compression.py#compaction-live-wake-inflight-anchor-scan",
         "agent/conversation_compression.py#compaction-live-wake-inflight-fold-handoff",
         "agent/conversation_compression.py#compaction-live-wake-inflight-fold-identity",
-        "agent/conversation_compression.py#compaction-live-wake-inflight-health-compression"
+        "agent/conversation_compression.py#compaction-live-wake-inflight-health-compression",
+        "session_rules/turns.py#compaction-live-wake-inflight-health-turns",
+        "session_rules/turns.py#compaction-live-wake-inflight-join",
+        "session_rules/turns.py#compaction-live-wake-inflight-join-merge"
       ]
     }
   ],
@@ -1208,6 +1211,9 @@
     "agent/conversation_compression.py#compaction-live-wake-inflight-anchor-scan": "compaction-live-wake-inflight",
     "agent/conversation_compression.py#compaction-live-wake-inflight-fold-handoff": "compaction-live-wake-inflight",
     "agent/conversation_compression.py#compaction-live-wake-inflight-fold-identity": "compaction-live-wake-inflight",
-    "agent/conversation_compression.py#compaction-live-wake-inflight-health-compression": "compaction-live-wake-inflight"
+    "agent/conversation_compression.py#compaction-live-wake-inflight-health-compression": "compaction-live-wake-inflight",
+    "session_rules/turns.py#compaction-live-wake-inflight-health-turns": "compaction-live-wake-inflight",
+    "session_rules/turns.py#compaction-live-wake-inflight-join": "compaction-live-wake-inflight",
+    "session_rules/turns.py#compaction-live-wake-inflight-join-merge": "compaction-live-wake-inflight"
   }
 }

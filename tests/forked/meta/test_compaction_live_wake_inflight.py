@@ -22,7 +22,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from agent.completion_notices.rendering import format_process_notification
+from agent.completion_notices.rendering import TimelineNotification, format_process_notification
 from agent.context_compressor import (
     _INFLIGHT_TASK_REPLAY_HEADER, _SUMMARY_END_MARKER, SUMMARY_PREFIX, ContextCompressor,
 )
@@ -30,7 +30,7 @@ from agent.conversation_compression import (
     _ensure_compressed_has_user_turn, _fold_todo_snapshot, finalize_context_engine_compression_notification,
 )
 from agent.conversation_compression_manual import compress_now, parse_compress_args
-from agent.message_metadata import stamp_message_timestamp, stamp_message_uid
+from agent.message_metadata import MERGED_TURN_PREFIX, stamp_message_timestamp, stamp_message_uid
 from agent.prompt_builder import steer_user_row
 from agent.turn_context import _preflight_request_tokens
 from agent.turn_context_compaction import run_turn_start_compaction
@@ -41,9 +41,14 @@ from agent.turn_request_assembly import assemble_api_request
 from gateway.config import Platform
 from gateway.response_filters import display_kind_for_event
 from gateway.run_notifications import _mark_internal_notification, _watch_notification_metadata
-from persistence.conversation.messages import NewMessage
-from tests.agent.test_in_place_preflight_rewind import _aux_llm
+from hermes_cli.cli_chat_turn_mixin import CLIChatTurnMixin
+from persistence.conversation.messages import ConversationRequest, NewMessage
+from persistence.sqlite.conversation._store import coverage
+from session_rules.turns import COMPRESSION_CONTINUATION_USER_CONTENT, repair_message_sequence
+from tests.agent.test_in_place_preflight_rewind import _aux_llm, _resume
+from tests.agent.test_synthetic_turn_display_kind import _build
 from tests.fixtures.storage_read import conversation
+from tests.fixtures.storage_holder import raw_holder
 from tests.fixtures.storage_seed import seed_session
 from tools.todo_tool import TODO_INJECTION_HEADER, TodoStore
 
@@ -54,6 +59,8 @@ PRIOR_ANSWER = "PRIOR_ANSWER_sentinel: the earlier work is finished."
 PROCESS_OUTPUT = "PROCESS_OUTPUT_sentinel"
 PROCESS_EVENT = {"type": "completion", "exit_code": 0, "session_id": "proc_example", "command": "make build",
                  "output": PROCESS_OUTPUT}
+FOLLOWUP_OUTPUT = "FOLLOWUP_OUTPUT_sentinel"
+FOLLOWUP_EVENT = {**PROCESS_EVENT, "session_id": "proc_next", "output": FOLLOWUP_OUTPUT}
 
 
 def _tool_pairs(count: int, start: int = 0) -> list[dict[str, Any]]:
@@ -220,16 +227,16 @@ def test_wake_surviving_after_the_summary_stays_after_the_prior_answer(with_uid)
     assert _notification_turn_without_tool_round(compressed)
 
 
-def _process_text() -> str:
-    text = format_process_notification(PROCESS_EVENT)
+def _process_text(event: dict[str, Any] = PROCESS_EVENT) -> str:
+    text = format_process_notification(event)
     assert text is not None
     return text
 
 
-def _process_completion(platform: Platform) -> dict[str, Any]:
+def _process_completion(platform: Platform, event: dict[str, Any] = PROCESS_EVENT) -> dict[str, Any]:
     """A single background-process completion as the gateway delivers it on *platform*."""
-    metadata = _watch_notification_metadata(PROCESS_EVENT, SimpleNamespace(platform=platform))
-    return {"role": "user", "content": _mark_internal_notification(_process_text()),
+    metadata = _watch_notification_metadata(event, SimpleNamespace(platform=platform))
+    return {"role": "user", "content": _mark_internal_notification(_process_text(event)),
             "display_kind": display_kind_for_event(SimpleNamespace(metadata=metadata, internal=True))}
 
 
@@ -433,14 +440,9 @@ def test_typed_completion_keeps_its_kind_through_the_checklist(live_agent, platf
     assert live.count(PROCESS_OUTPUT) == 1 and OLD_WAKE not in live
 
 
-@pytest.mark.parametrize("live_kind", ["local", "slack", "kanban"])
-def test_answered_notification_never_opens_the_next_question(live_agent, live_kind):
-    """A silently answered wake, then a newer notification worked through a compaction and answered. Two
-    compactions between turns, with the checklist active, must not restore the old wake as the user's
-    turn: it landed in the checklist after the answer and opened the next question."""
-    db, agent = live_agent
-    wake = (_wake(LIVE_WAKE) if live_kind == "kanban"
-            else _process_completion(Platform.LOCAL if live_kind == "local" else Platform.SLACK))
+def _answered_then_compacted_twice(db, agent, wake: dict[str, Any]) -> list[dict[str, Any]]:
+    """A silently answered wake, then *wake* worked through a compaction and answered, then two manual
+    compactions between turns with the checklist active. Returns the live rows."""
     history = _stamped([_wake(OLD_WAKE), {"role": "assistant", "content": "[SILENT]"}])
     db.messages.compact("sid", [NewMessage.from_live(m) for m in history])
     agent._persist_user_message_idx = len(history)
@@ -460,6 +462,18 @@ def test_answered_notification_never_opens_the_next_question(live_agent, live_ki
         finalize_context_engine_compression_notification(agent, committed=result.committed)
         assert result.committed
         rows = result.after_messages
+    return rows
+
+
+@pytest.mark.parametrize("live_kind", ["local", "slack", "kanban"])
+def test_answered_notification_never_opens_the_next_question(live_agent, live_kind):
+    """A silently answered wake, then a newer notification worked through a compaction and answered. Two
+    compactions between turns, with the checklist active, must not restore the old wake as the user's
+    turn: it landed in the checklist after the answer and opened the next question."""
+    db, agent = live_agent
+    wake = (_wake(LIVE_WAKE) if live_kind == "kanban"
+            else _process_completion(Platform.LOCAL if live_kind == "local" else Platform.SLACK))
+    rows = _answered_then_compacted_twice(db, agent, wake)
 
     assert ContextCompressor._find_inflight_user_task(rows) is None
     question = {"role": "user", "content": "NEW_QUESTION_sentinel"}
@@ -487,3 +501,184 @@ def test_between_turns_anchor_restores_human_intent_only(intent):
         assert (outcome, restored) == ("nothing_in_flight", [])
     else:
         assert outcome == "merged" and len(restored) == 1 and HUMAN_ASK in _text(restored[0])
+
+
+def _checklist() -> str:
+    """The task-list text a compaction between turns leaves in its own row after the final answer."""
+    return _with_todo_snapshot([{"role": "assistant", "content": "Done."}], reloaded=False)[-1]["content"]
+
+
+# The generated user rows a compaction can leave after the final answer, as live and reloaded lists hold them.
+_GENERATED_ROWS = {
+    "flagged": lambda: [{"role": "user", "content": _checklist(), "_todo_snapshot_synthetic": True}],
+    "reloaded-text-only": lambda: [{"role": "user", "content": _checklist()}],
+    "placeholder-then-checklist": lambda: [
+        {"role": "user", "content": f"{COMPRESSION_CONTINUATION_USER_CONTENT}\n\n{_checklist()}"}],
+    "placeholder-checklist-placeholder": lambda: [
+        {"role": "user", "content": COMPRESSION_CONTINUATION_USER_CONTENT},
+        {"role": "user", "content": _checklist(), "_todo_snapshot_synthetic": True},
+        {"role": "user", "content": COMPRESSION_CONTINUATION_USER_CONTENT}],
+}
+_NEXT_TASKS = {
+    "human": lambda: {"role": "user", "content": HUMAN_ASK},
+    "steer": lambda: steer_user_row(HUMAN_ASK),
+    "local": lambda: _process_completion(Platform.LOCAL, FOLLOWUP_EVENT),
+    "messaging": lambda: _process_completion(Platform.SLACK, FOLLOWUP_EVENT),
+}
+
+
+@pytest.mark.parametrize("generated", list(_GENERATED_ROWS))
+@pytest.mark.parametrize("task", list(_NEXT_TASKS))
+def test_next_task_keeps_its_row_when_it_follows_a_generated_checklist(task, generated):
+    """The pre-call repair joins the next task onto the checklist row the compaction left. Joined behind the
+    list, the task lost its kind and looked like scaffolding, so the next compaction dropped it. The task's
+    own row survives instead: its text first, the list once after it, no placeholder."""
+    nxt = _stamped([_NEXT_TASKS[task]()])[0]
+    nxt["_row_id"] = 90
+    identity = (nxt["content"], nxt.get("display_kind"), nxt["message_uid"])
+    rows = [{"role": "assistant", "content": "Done."}, *_GENERATED_ROWS[generated](), nxt]
+
+    repair_message_sequence(None, rows)
+
+    assert [m["role"] for m in rows] == ["assistant", "user"] and rows[-1] is nxt
+    assert (nxt["content"], nxt.get("display_kind"), nxt["message_uid"], nxt["_row_id"]) == (
+        f"{identity[0]}\n\n{_checklist()}", *identity[1:], 90)
+    assert not {"_todo_snapshot_synthetic", MERGED_TURN_PREFIX} & set(nxt)
+    # A second pass changes nothing.
+    assert repair_message_sequence(None, rows) == 0 and rows[-1]["content"] == f"{identity[0]}\n\n{_checklist()}"
+    # A reload hands back the saved list row before the saved task: the join keeps one list.
+    reloaded = [{"role": "assistant", "content": "Done."}, {"role": "user", "content": _checklist()}, dict(nxt)]
+    repair_message_sequence(None, reloaded)
+    assert reloaded[-1]["content"] == nxt["content"]
+
+
+@pytest.mark.parametrize("incoming", ["untyped-process", "recovery-nudge", "placeholder", "display-marker"])
+def test_scaffolding_after_the_checklist_keeps_the_ordinary_join(incoming):
+    """Only a task takes over the join. Untyped process scaffolding, a flagged nudge, the placeholder and a
+    display-only marker are joined onto the list row as before, and nothing reads them as the task in flight."""
+    row = {"untyped-process": {"role": "user", "content": _process_text()},
+           "recovery-nudge": {"role": "user", "content": "Continue.", "_empty_recovery_synthetic": True},
+           "placeholder": {"role": "user", "content": COMPRESSION_CONTINUATION_USER_CONTENT},
+           "display-marker": {"role": "user", "content": "[Model switched to example]", "display_kind": "model_switch"},
+           }[incoming]
+    generated = _GENERATED_ROWS["flagged"]()[0]
+    rows = [{"role": "assistant", "content": "Done."}, generated, row]
+
+    repair_message_sequence(None, rows)
+
+    assert rows[-1] is generated and generated["content"] == f"{_checklist()}\n\n{row['content']}"
+    assert ContextCompressor._find_inflight_user_task(rows) is None
+
+
+# The earlier row -> the row ids today's join leaves on it: (its own id, ids it absorbed).
+_ORDINARY_JOINS = {
+    # A person's text around a quoted list is a real unanswered turn: it keeps its id and absorbs the next.
+    "person-quoting-the-list": ({"role": "user", "content": f"Why is this still open?\n\n{TODO_INJECTION_HEADER}"
+                                 "\n- [>] 1. Follow up (in_progress)\n[End of preserved task list]"}, (7, [8])),
+    # A model-switch marker is no list: the join adopts the plain row's id and absorbs the marker's.
+    "model-switch-marker": ({"role": "user", "content": "[Model switched to example]",
+                             "display_kind": "model_switch"}, (8, [7])),
+}
+
+
+@pytest.mark.parametrize("earlier", list(_ORDINARY_JOINS))
+def test_other_earlier_rows_keep_the_ordinary_join(earlier):
+    """A row is generated only when list blocks and placeholders are all it holds. Every other earlier row keeps
+    today's join, with the merge prefix and the row ids it records."""
+    row, ids = _ORDINARY_JOINS[earlier]
+    prev = {**row, "_row_id": 7}
+    rows = [{"role": "assistant", "content": "Done."}, prev, {"role": "user", "content": HUMAN_ASK, "_row_id": 8}]
+
+    repair_message_sequence(None, rows)
+
+    assert rows[-1] is prev and prev["content"] == f"{row['content']}\n\n{HUMAN_ASK}"
+    assert prev[MERGED_TURN_PREFIX] == row["content"] and (prev["_row_id"], prev["_absorbed_row_ids"]) == ids
+
+
+def _over_the_threshold(agent, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Tool rounds after *rows* through one past the first that reaches the compaction threshold."""
+    rounds = _work(40, 200)
+    for end in range(2, len(rounds) + 1, 2):
+        if _preflight_request_tokens(agent, [*rows, *rounds[:end]], "") >= agent.context_compressor.threshold_tokens:
+            return rounds[:end + 2]
+    raise AssertionError("the tool rounds never reached the compaction threshold")
+
+
+@pytest.mark.parametrize("load", ["resident", "reloaded-with-ids", "reloaded-without-ids"])
+@pytest.mark.parametrize("follow", ["human", "local", "messaging"])
+def test_next_task_after_the_checklist_survives_its_own_compaction(live_agent, monkeypatch, follow, load):
+    """After the answered notification and two compactions between turns, the next task opens behind the saved
+    checklist. Its tool work then crosses the threshold: the compaction after the tool results must take that
+    task, not the list, as the one in flight, keep it once after the boundary in what the model is sent and in
+    the saved rows, and commit by naming every row it held (the checklist row and the task are archived, never
+    cloned behind the new history)."""
+    db, agent = live_agent
+    rows = _answered_then_compacted_twice(db, agent, _process_completion(Platform.LOCAL))
+    history = {"resident": lambda: rows, "reloaded-with-ids": lambda: _resume(db)[0],
+               "reloaded-without-ids": lambda: conversation(db, "sid", ConversationRequest(repair_alternation=True))}
+    cli = SimpleNamespace(conversation_history=list(history[load]()))
+    if follow == "human":
+        text = marker = HUMAN_ASK
+        CLIChatTurnMixin._chat_stage_user_message(cli, agent, text)
+    else:
+        completion = _process_completion(Platform.LOCAL if follow == "local" else Platform.SLACK, FOLLOWUP_EVENT)
+        text, marker = completion["content"], FOLLOWUP_OUTPUT
+        CLIChatTurnMixin._chat_stage_user_message(
+            cli, agent, TimelineNotification(text, "Process completed.", completion["display_kind"]))
+    turn = _build(agent, user_message=text, conversation_history=cli.conversation_history[:-1], task_id="sid")
+    ready = prepare_iteration(agent, messages=turn.messages, api_call_count=0, user_message=text,
+                              current_turn_user_idx=turn.current_turn_user_idx)
+    rounds = _over_the_threshold(agent, ready.messages)
+    worked = [*ready.messages, *rounds]
+    task = ContextCompressor._find_inflight_user_task(worked)
+    assert task is not None and task is cli.conversation_history[-1] and _text(task).startswith(text)
+    assert agent._flush_messages_to_session_db(worked[:-1], turn.conversation_history) is not False
+    _report_usage(agent, worked[:-2])
+    list_rows = _active_list_rows(db)
+    assert len(list_rows) == 1
+    proofs: list[Any] = []
+    prove = coverage._proved_coverage
+
+    def recorded(*args: Any, **kwargs: Any) -> Any:
+        proofs.append(prove(*args, **kwargs))
+        return proofs[-1]
+
+    # None means the commit could not name a held row and archived by the watermark instead.
+    monkeypatch.setattr(coverage, "_proved_coverage", recorded)
+
+    after = compress_after_tool_results(
+        agent, messages=worked, system_message="", user_message=text, active_system_prompt="",
+        conversation_history=turn.conversation_history, compression_attempts=0, max_compression_attempts=3,
+        effective_task_id="sid", final_response=None, turn_exit_reason=None,
+        current_turn_user_idx=ready.current_turn_user_idx)
+
+    assert after.compression_attempts == 1 and len(proofs) == 1 and proofs[0] is not None
+    # The saved list row leaves the live rows once. The join retired it onto the answer before it, so it is
+    # archived as summarized history with that row, or rewound with it when the compaction carries the answer.
+    with raw_holder(db)._read_ctx() as conn:
+        state = tuple(conn.execute("SELECT active, compacted FROM messages WHERE id = ?", list_rows).fetchone())
+    carried = any(m.get("role") == "assistant" and _text(m) == "Done." for m in after.messages)
+    assert state == ((0, 0) if carried else (0, 1))
+    saved = conversation(db, "sid")
+    # The commit cloned nothing behind the new history: the saved rows are the ones the turn holds.
+    assert [(m["role"], _text(m)) for m in saved] == [(m["role"], _text(m)) for m in after.messages]
+    nxt = prepare_iteration(agent, messages=after.messages, api_call_count=len(rounds) // 2, user_message=text,
+                            current_turn_user_idx=after.current_turn_user_idx)
+    # The list is never the task in flight. A summary merged into a typed notification's own row keeps that kind,
+    # and the scan selects no summary row by kind, with or without a list, so only the person's ask must be found.
+    picked = ContextCompressor._find_inflight_user_task(nxt.messages)
+    assert picked is not None or follow != "human"
+    restated = "" if picked is None else _text(picked).rsplit(_SUMMARY_END_MARKER, 1)[-1]
+    assert picked is None or (marker in restated and TODO_INJECTION_HEADER not in restated)
+    for sent in (_request(agent, nxt, text), saved):
+        live = _after_handoff(sent)
+        assert "\n".join(_text(m) for m in sent).count(_SUMMARY_END_MARKER) == 1 and live.count(marker) == 1
+        assert OLD_WAKE not in live and PROCESS_OUTPUT not in live and live.count(TODO_INJECTION_HEADER) == 1
+
+
+def _active_list_rows(db) -> list[int]:
+    """Ids of the live rows that open with the task-list header."""
+    with raw_holder(db)._read_ctx() as conn:
+        return [int(row["id"]) for row in conn.execute(
+            "SELECT id, content FROM messages WHERE session_id = 'sid' AND active = 1 AND role = 'user' ORDER BY id")
+            if isinstance(row["content"], str) and row["content"].startswith(TODO_INJECTION_HEADER)]
