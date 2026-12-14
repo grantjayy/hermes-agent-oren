@@ -963,24 +963,47 @@ def test_turn_context_resumed_summary_history_is_unavailable_to_expansion(
     assert seen[-1]["history_status"] == "unavailable"
 
 
-@pytest.mark.parametrize("moa_active,api_mode", [(True, "chat_completions"), (False, "codex_app_server")])
-def test_turn_context_no_sidecar_modes_skip_expansion(
-    monkeypatch: pytest.MonkeyPatch, moa_active: bool, api_mode: str,
+@pytest.mark.parametrize("provider,api_mode,has_sidecar", [
+    ("moa", "chat_completions", True),
+    ("openrouter", "codex_app_server", False),
+])
+def test_turn_context_expands_only_when_sidecar_is_available(
+    monkeypatch: pytest.MonkeyPatch, provider: str, api_mode: str, has_sidecar: bool,
 ) -> None:
     from agent.memory_manager import MemoryManager
     from tests.agent.test_turn_context import _build
 
-    calls: list[object] = []
+    calls: list[str] = []
     payloads: list[dict[str, object]] = []
-    _install_chain_manager(monkeypatch, lambda **_payload: calls.append(True) or None, lambda **payload: payloads.append(payload))
+
+    def expand(**payload: object) -> dict[str, object]:
+        calls.append(str(payload["user_message"]))
+        return {"session_id": payload["session_id"], "turn_id": payload["turn_id"],
+                "query": "resolved", "diagnostic": "expanded"}
+
+    def pre_llm(**payload: object) -> str:
+        payloads.append(payload)
+        return "context to inject"
+
+    _install_chain_manager(monkeypatch, expand, pre_llm)
     events: list[tuple[str, object]] = []
     memory = MemoryManager()
     memory.add_provider(_RecordingProvider(events))
     agent = _chain_agent(memory, events)
+    agent.provider = provider
     agent.api_mode = api_mode
-    context = _build(agent, user_message="substantive", moa_active=moa_active)
-    assert not calls and payloads[-1]["retrieval_query"] is None
-    assert "api_content" not in context.messages[context.current_turn_user_idx]
+    context = _build(agent, user_message="substantive")
+    current = context.messages[context.current_turn_user_idx]
+    if has_sidecar:
+        from agent.retrieval_query import RetrievalQuery
+
+        assert calls == ["substantive"]
+        query = payloads[-1]["retrieval_query"]
+        assert isinstance(query, RetrievalQuery) and query.query == "resolved"
+        assert "context to inject" in current["api_content"]
+    else:
+        assert not calls and payloads[-1]["retrieval_query"] is None
+        assert "api_content" not in current
     assert [name for name, _value in events] == ["memory-start", "prefetch"]
 
 

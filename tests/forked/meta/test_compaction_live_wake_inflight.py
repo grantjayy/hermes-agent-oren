@@ -509,10 +509,10 @@ def _wake_turn(agent, db, history: list[dict[str, Any]], wake: dict[str, Any]):
                                     current_turn_user_idx=after.current_turn_user_idx)
 
 
-def _request(agent, ready, user_message: str) -> list[dict[str, Any]]:
+def _request(agent, ready) -> list[dict[str, Any]]:
     return assemble_api_request(
         agent, messages=ready.messages, current_turn_user_idx=ready.current_turn_user_idx, _ext_prefetch_cache="",
-        _plugin_user_context="", moa_config=None, active_system_prompt="", original_user_message=user_message,
+        _plugin_user_context="", active_system_prompt="",
         pending_moa_prepared_request=None, request_logger=logging.getLogger(__name__)).api_messages
 
 
@@ -529,7 +529,7 @@ def test_checklist_refresh_keeps_the_saved_handoff(live_agent):
                         {"role": "assistant", "content": PRIOR_ANSWER}])
     _, ready = _wake_turn(agent, db, history, _stamped([_wake(LIVE_WAKE)])[0])
 
-    for rows in (_request(agent, ready, LIVE_WAKE), conversation(db, "sid")):
+    for rows in (_request(agent, ready), conversation(db, "sid")):
         text = "\n".join(_text(m) for m in rows)
         assert text.count(_SUMMARY_END_MARKER) == 1 and "Numbered steps." in text and "Early ones done." in text
         live = _after_handoff(rows)
@@ -549,7 +549,7 @@ def test_typed_completion_keeps_its_kind_through_the_checklist(live_agent, platf
     assert _notification_turn_without_tool_round(first.messages)
     picked = ContextCompressor._find_inflight_user_task(ready.messages)
     assert picked is not None and PROCESS_OUTPUT in _text(picked)
-    live = _after_handoff(_request(agent, ready, completion["content"]))
+    live = _after_handoff(_request(agent, ready))
     assert live.count(PROCESS_OUTPUT) == 1 and OLD_WAKE not in live
 
 
@@ -592,7 +592,7 @@ def test_answered_notification_never_opens_the_next_question(live_agent, live_ki
     question = {"role": "user", "content": "NEW_QUESTION_sentinel"}
     nxt = prepare_iteration(agent, messages=[*rows, question], api_call_count=0, user_message=question["content"],
                             current_turn_user_idx=len(rows))
-    live = _after_handoff(_request(agent, nxt, question["content"]))
+    live = _after_handoff(_request(agent, nxt))
     assert OLD_WAKE not in live and "NEW_QUESTION_sentinel" in live
 
 
@@ -755,7 +755,7 @@ def _live_once(agent, db, ready, text: str, uid: str, item: str | None = LIST_IT
     summary counts as a copy. *item* is the open item the one list shows, or None when no list may remain; a
     question can quote the list's heading, so the list is counted by its item, as the whole rendered block with
     the one footer that closes it. The one live row holding the uid holds the task itself."""
-    for sent in (_request(agent, ready, text), conversation(db, "sid"), _resume(db)[0],
+    for sent in (_request(agent, ready), conversation(db, "sid"), _resume(db)[0],
                  conversation(db, "sid", ConversationRequest(repair_alternation=True))):
         copies = sum(_text(m).rsplit(_SUMMARY_END_MARKER, 1)[-1].count(text) for m in sent)
         live = _after_handoff(sent)
@@ -988,7 +988,7 @@ def test_quoted_list_heading_keeps_the_question_and_the_list(live_agent, load, s
     turn = _build(agent, user_message=text, conversation_history=cli.conversation_history[:-1], task_id="sid")
     ready = prepare_iteration(agent, messages=turn.messages, api_call_count=0, user_message=text,
                               current_turn_user_idx=turn.current_turn_user_idx)
-    live = _after_handoff(_request(agent, ready, text))
+    live = _after_handoff(_request(agent, ready))
     assert live.count(text) == 1 and live.count(LIST_ITEM) == 1
     rounds = _over_the_threshold(agent, ready.messages)
     worked = [*ready.messages, *rounds]
@@ -1004,7 +1004,7 @@ def test_quoted_list_heading_keeps_the_question_and_the_list(live_agent, load, s
     assert after.compression_attempts == 1
     nxt = prepare_iteration(agent, messages=after.messages, api_call_count=len(rounds) // 2, user_message=text,
                             current_turn_user_idx=after.current_turn_user_idx)
-    for sent in (_request(agent, nxt, text), conversation(db, "sid"), _resume(db)[0],
+    for sent in (_request(agent, nxt), conversation(db, "sid"), _resume(db)[0],
                  conversation(db, "sid", ConversationRequest(repair_alternation=True))):
         live = _after_handoff(sent)
         assert "\n".join(_text(m) for m in sent).count(_SUMMARY_END_MARKER) == 1

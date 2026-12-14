@@ -28,7 +28,7 @@ def test_tool_and_cli_creation_reach_owner_policy(tmp_path, monkeypatch):
     cli_id = json.loads(kc.run_slash("create shallow --assignee worker --reasoning LOW --json"))["id"]
     inherit_id = json.loads(kt._handle_create({"title": "plain", "assignee": "worker"}))["task_id"]
     with kbc.connect_closing() as conn:
-        launched = kbd.dispatch_once(conn, spawn_fn=lambda task, workspace: os.getpid())
+        launched = kbd.dispatch_once(conn, spawn_fn=lambda task, workspace, *, board: os.getpid())
         assert sorted(s[0] for s in launched.spawned) == sorted((tool_id, cli_id, inherit_id)), launched
         tasks = {t: kb.get_task(conn, t) for t in (tool_id, cli_id, inherit_id)}
     actor = SessionActor("owner", str(profile), frozenset({"session:create"}), "transport")

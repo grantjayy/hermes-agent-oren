@@ -1438,7 +1438,7 @@ def build_turn_context(
     _bind_interrupt_scope(agent, ra)
     current_row = messages[current_turn_user_idx] if 0 <= current_turn_user_idx < len(messages) else None
     is_user_turn = is_human_turn(current_row)
-    sidecar_possible = not moa_active and getattr(agent, "api_mode", None) != "codex_app_server"
+    sidecar_possible = getattr(agent, "api_mode", None) != "codex_app_server"
     retrieval_query = expand_for_turn(
         agent, current_row=current_row, original=original_user_message, turn_id=turn_id,
         messages=messages, current_turn_user_idx=current_turn_user_idx,
