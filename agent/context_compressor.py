@@ -1,7 +1,7 @@
 """Automatic context window compression: a cheap auxiliary model summarizes middle turns while head and
 tail are protected (iterative summaries, token-budget tail, tool-output pruning first, scaled budgets)."""
 # FORK-BEGIN compaction-live-wake-inflight-health
-# health: allow FILE_LINES -- fork fences are insertion-only so removing them restores pinned upstream bytes
+# health: allow FILE_LINES -- fork fences, removed or swapped for recorded upstream text, restore pinned upstream bytes
 # FORK-END compaction-live-wake-inflight-health
 
 import contextlib
@@ -1297,26 +1297,25 @@ _GATEWAY_REPLY_POINTER_RE = re.compile(
 
 
 def _restated_request_text(content: Any) -> str:
-    """A user turn's text, stripped, after the last in-flight replay header if present.
-
-    A request restated by an earlier compaction carries the replay header (and possibly the
-    old summary) before it; the text after the last header is the request itself, so a task
-    that survives several cycles never stacks headers or drags an old summary along.
-    """
-    text = _content_text_for_contains(content).strip()
-    if _INFLIGHT_TASK_REPLAY_HEADER in text:
-        text = text.rsplit(_INFLIGHT_TASK_REPLAY_HEADER, 1)[1].strip()
-    return text
+# FORK-BEGIN compaction-live-wake-inflight-frame-restated
+    """A user turn's text, stripped, without the in-flight replay frame a re-statement opens with (see
+    ``_request_text_as_typed``)."""
+    return _request_text_as_typed(content).strip()
+# FORK-END compaction-live-wake-inflight-frame-restated
 
 
 def _request_text_as_typed(content: Any) -> str:
-    """The request a user turn carries, byte for byte: what follows the last in-flight replay frame and the
-    newline that ends it. A re-statement repeats it verbatim, so the one transcript row showing it (#131104)
-    keeps the user's indentation and trailing text."""
-    text = _content_text_for_contains(content)
-    if _INFLIGHT_TASK_REPLAY_HEADER in text:
-        text = text.rsplit(_INFLIGHT_TASK_REPLAY_HEADER, 1)[1].removeprefix("\n")
-    return text
+# FORK-BEGIN compaction-live-wake-inflight-frame-typed
+    """The request a user turn carries, byte for byte: what follows the in-flight replay frame a re-statement opens
+    with and the newline that ends it. A re-statement repeats it verbatim, so the one transcript row showing it
+    (#131104) keeps the user's indentation and trailing text, and a task that survives several cycles never stacks
+    frames. A carrier's re-statement opens right after its last end marker; its caller passes that part.
+
+    Only that opening frame is the compressor's. The request can quote the frame's words, a saved checklist item about
+    them for one: cutting at the last copy anywhere kept only the end of that quote and lost the request before it.
+    """
+    return _turns._without_replay_frame(_content_text_for_contains(content))
+# FORK-END compaction-live-wake-inflight-frame-typed
 
 
 def _authored_request_text(content: Any) -> str:
@@ -4306,6 +4305,25 @@ Write only the summary body. Do not include any preamble or prefix."""
         own = _content_text_for_contains(wake.get("content")) if own is None else own
         return _strip_stale_todo_snapshot(own).strip() == _strip_stale_todo_snapshot(live).strip()
 
+    @classmethod
+    def _inflight_request(cls, inflight: dict[str, Any]) -> tuple[dict[str, Any], Any]:
+        """The row to restate for *inflight* and the content its request is read from.
+
+        A notification after an old summary's end marker is restated alone, under the row's own kind and uid; a copy
+        of the old summary or its flags would read as a second summary, and the next compaction would find no task in
+        it. A carrier restated its request after its last end marker; the summary before that is history. Any other
+        row is its own request.
+        """
+        if (carried := cls._carried_notification(inflight)) is not None:
+            summary_fields = (COMPRESSED_SUMMARY_METADATA_KEY, COMPRESSED_SUMMARY_HAS_USER_TURN_KEY,
+                              MICRO_COMPACT_MARKER_KEY)
+            row = {key: value for key, value in inflight.items() if key not in summary_fields}
+            row["content"] = carried
+            return row, carried
+        if cls._has_merged_inflight_replay(inflight):
+            return inflight, _content_text_for_contains(inflight.get("content")).rpartition(_SUMMARY_END_MARKER)[2]
+        return inflight, inflight.get("content")
+
 # FORK-END compaction-live-wake-inflight-carried
     @classmethod
     def _find_inflight_user_task(
@@ -4463,26 +4481,28 @@ Write only the summary body. Do not include any preamble or prefix."""
         carrier_text = _content_text_for_contains(carrier.get("content"))
         if _SUMMARY_END_MARKER not in carrier_text:
             return compressed
-        if carrier_text.split(_SUMMARY_END_MARKER, 1)[1].strip():
+# FORK-BEGIN compaction-live-wake-inflight-carried-replay
+        after_marker = carrier_text.split(_SUMMARY_END_MARKER, 1)[1]
+        # A summary merged in front of the row holding only a task list a compaction saved has no request after its
+        # marker. Taken for one, that list hid the task, and the commit kept the list alone.
+        checklist = _turns._generated_checklist(after_marker) if isinstance(carrier.get("content"), str) else None
+        if after_marker.strip() and checklist is None:
             # The _force_user_leading layout keeps the live request on the
             # carrier itself, after the marker. Already actionable.
             return compressed
 
-# FORK-BEGIN compaction-live-wake-inflight-carried-replay
-        if (carried := self._carried_notification(inflight)) is not None:
-            # The task is the notification after the old summary's end marker. Restate that text under the row's
-            # own kind and uid; a copy of the old summary or its flags would read as a second summary, and the next
-            # compaction would find no task in it.
-            summary_fields = (COMPRESSED_SUMMARY_METADATA_KEY, COMPRESSED_SUMMARY_HAS_USER_TURN_KEY,
-                              MICRO_COMPACT_MARKER_KEY)
-            inflight = {key: value for key, value in inflight.items() if key not in summary_fields}
-            inflight["content"] = carried
-
-# FORK-END compaction-live-wake-inflight-carried-replay
         # Keep any reply pointer: the restated task still needs its disambiguation.
-        if not _restated_request_text(inflight.get("content")):
+        inflight, request = self._inflight_request(inflight)
+        if not _restated_request_text(request):
             return compressed
-        task_text = _request_text_as_typed(inflight.get("content"))
+        task_text = _request_text_as_typed(request)
+        if checklist is not None and isinstance(request, str):
+            # The task comes first and the list once behind it, as the join before a turn leaves them, so the frame
+            # opens the text after the marker. The todo fold then keeps, replaces or removes that list.
+            carrier["content"] = carrier_text.split(_SUMMARY_END_MARKER, 1)[0] + _SUMMARY_END_MARKER
+            drop_stale_api_content(carrier)
+            task_text = f"{task_text}\n\n{checklist}"
+# FORK-END compaction-live-wake-inflight-carried-replay
 
         if not self.quiet_mode:
             logger.info(

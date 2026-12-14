@@ -51,7 +51,7 @@ from tests.agent.test_synthetic_turn_display_kind import _build
 from tests.fixtures.storage_read import conversation
 from tests.fixtures.storage_holder import raw_holder
 from tests.fixtures.storage_seed import seed_session
-from tools.todo_tool import TODO_INJECTION_HEADER, TodoStore
+from tools.todo_tool import TODO_INJECTION_FOOTER, TODO_INJECTION_HEADER, TodoStore
 
 HUMAN_ASK = "HUMAN_ASK_sentinel_please_study_all_lessons"
 OLD_WAKE = "[kanban] Task t_old completed. OLD_WAKE_sentinel"
@@ -66,6 +66,8 @@ DELEGATION_EVENT = {"type": "async_delegation", "delegation_id": "example", "goa
                     "status": "completed", "summary": FOLLOWUP_OUTPUT}
 # The open item of the checklist the live store holds, as the list shows it.
 LIST_ITEM = "- [>] 1. Follow up (in_progress)"
+# A saved item quoting the frame a restated request opens with: the checklist's own words, never a frame.
+QUOTED_ITEM = f"Verify exact transcript label: {_INFLIGHT_TASK_REPLAY_HEADER} in model context only"
 
 
 def _tool_pairs(count: int, start: int = 0) -> list[dict[str, Any]]:
@@ -726,9 +728,11 @@ def test_only_a_heading_on_its_own_line_opens_a_saved_list(row):
     assert is_user_role_scaffolding(build()) is generated
 
 
-def _over_the_threshold(agent, rows: list[dict[str, Any]], start: int = 200) -> list[dict[str, Any]]:
-    """Tool rounds after *rows* through one past the first that reaches the compaction threshold."""
-    rounds = _work(40, start)
+def _over_the_threshold(agent, rows: list[dict[str, Any]], start: int = 200,
+                        saves: bool = True) -> list[dict[str, Any]]:
+    """Tool rounds after *rows* through one past the first that reaches the compaction threshold; reads only, without
+    the dozen saved notes first, unless *saves*."""
+    rounds = _work(40, start) if saves else _work(40, start)[24:]
     for end in range(2, len(rounds) + 1, 2):
         if _preflight_request_tokens(agent, [*rows, *rounds[:end]], "") >= agent.context_compressor.threshold_tokens:
             return rounds[:end + 2]
@@ -749,7 +753,8 @@ def _live_once(agent, db, ready, text: str, uid: str, item: str | None = LIST_IT
     after it and after the earlier answer if that is still there, with the list once and no earlier notification;
     exactly one live row holds the task's uid. A summary may quote a person's ask, so only the text outside the
     summary counts as a copy. *item* is the open item the one list shows, or None when no list may remain; a
-    question can quote the list's heading, so the list is counted by its item."""
+    question can quote the list's heading, so the list is counted by its item, as the whole rendered block with
+    the one footer that closes it. The one live row holding the uid holds the task itself."""
     for sent in (_request(agent, ready, text), conversation(db, "sid"), _resume(db)[0],
                  conversation(db, "sid", ConversationRequest(repair_alternation=True))):
         copies = sum(_text(m).rsplit(_SUMMARY_END_MARKER, 1)[-1].count(text) for m in sent)
@@ -758,12 +763,16 @@ def _live_once(agent, db, ready, text: str, uid: str, item: str | None = LIST_IT
         assert OLD_WAKE not in live and PROCESS_OUTPUT not in live
         assert live.count(TODO_INJECTION_HEADER) == text.count(TODO_INJECTION_HEADER) + (item is not None)
         assert live.count(LIST_ITEM) == (item == LIST_ITEM) and (item is None or live.count(item) == 1)
+        assert live.count(TODO_INJECTION_FOOTER) == (item is not None)
+        assert item is None or live.count(f"{TODO_INJECTION_HEADER}\n{item}\n{TODO_INJECTION_FOOTER}") == 1
         holder = next(i for i, m in enumerate(sent) if text in _text(m).rsplit(_SUMMARY_END_MARKER, 1)[-1])
         assert all(i < holder for i, m in enumerate(sent) if m["role"] == "assistant" and _text(m) == "Done.")
     with raw_holder(db)._read_ctx() as conn:
-        held = conn.execute("SELECT message_uid, absorbed_message_uids FROM messages WHERE session_id = 'sid' "
-                            "AND active = 1").fetchall()
-    assert sum(row[0] == uid for row in held) <= 1 and sum(row[0] == uid or uid in (row[1] or "") for row in held) == 1
+        held = conn.execute("SELECT message_uid, absorbed_message_uids, content FROM messages "
+                            "WHERE session_id = 'sid' AND active = 1").fetchall()
+    owners = [row[2] for row in held if row[0] == uid or uid in (row[1] or "")]
+    assert sum(row[0] == uid for row in held) <= 1 and len(owners) == 1
+    assert owners[0].rsplit(_SUMMARY_END_MARKER, 1)[-1].count(text) == 1
 
 
 # A person's next question: a plain ask, or one opening with the quoted list heading and a question mark.
@@ -817,10 +826,39 @@ def test_question_opening_with_the_list_heading_survives_its_own_compaction(live
     _next_task_through_two_commits(db, agent, monkeypatch, "opening", load, store=store)
 
 
+@pytest.mark.parametrize(("follow", "store", "refill"), [
+    ("kanban", "empty", None), ("async", "empty", None), ("local", "empty", None),
+    ("kanban", "empty", "changed"), ("kanban", "empty", "completed"), ("kanban", "live", None),
+], ids=["cold-kanban", "cold-async", "cold-local", "changed", "completed", "warm"])
+def test_saved_item_quoting_the_frame_keeps_the_notification(live_agent, monkeypatch, follow, store, refill):
+    """A saved checklist item quotes the frame a restated request opens with. The quote is the item's words, not a
+    frame: every compaction keeps the notification once, with the whole list, the refilled list or none. The third
+    reads the frame the second wrote in front of the notification, with the only list still behind it."""
+    db, agent = live_agent
+    agent._todo_store.write([{"id": "1", "content": QUOTED_ITEM, "status": "in_progress"}])
+    _next_task_through_two_commits(db, agent, monkeypatch, follow, "reloaded-with-ids", store=store, refill=refill,
+                                   saved_item=QUOTED_ITEM, commits=3)
+
+
+@pytest.mark.parametrize("refill", [None, "emptied", *_REFILLS])
+@pytest.mark.parametrize("follow", ["kanban", "local", "async"])
+def test_summary_merged_onto_the_saved_list_restates_the_notification(live_agent, monkeypatch, follow, refill):
+    """The first compaction leaves the notification after its summary and the store's list on a row of its own. Reads
+    with no saved notes first then cross the threshold, and the next summary merges in front of that row, which holds
+    only the list. A list is no request: the notification is restated there, with the list behind it until the store
+    keeps, replaces or removes it. A third compaction restates the same."""
+    db, agent = live_agent
+    _next_task_through_two_commits(db, agent, monkeypatch, follow, "reloaded-with-ids", refill=refill, reads=True,
+                                   commits=3)
+
+
 def _next_task_through_two_commits(db, agent, monkeypatch, follow: str, load: str, *, store: str = "live",
-                                   refill: str | None = None) -> None:
-    """The next task after the saved checklist, worked through two committed compactions after tool results. *store*
-    "empty" is a resumed session whose store nothing refilled; *refill* writes the store before the second one."""
+                                   refill: str | None = None, saved_item: str = "Follow up", commits: int = 2,
+                                   reads: bool = False) -> None:
+    """The next task after the saved checklist, worked through two committed compactions after tool results (or
+    *commits*). *store* "empty" is a resumed session whose store nothing refilled; *refill* writes the store before
+    the second one, or "emptied" leaves it empty. *saved_item* is the open item the store held when the checklist was
+    saved. With *reads* the work after the first compaction is reads only."""
     rows = _answered_then_compacted_twice(db, agent, _process_completion(Platform.LOCAL))
     if store == "empty":
         agent._todo_store = TodoStore()
@@ -885,32 +923,53 @@ def _next_task_through_two_commits(db, agent, monkeypatch, follow: str, load: st
         assert restated.count(TODO_INJECTION_HEADER) == text.count(TODO_INJECTION_HEADER)
     if kind is not None:
         # The first commit left the notification on its own typed row after the end marker, unframed: the shape the
-        # next compaction lost.
-        assert picked.get("display_kind") == kind and _INFLIGHT_TASK_REPLAY_HEADER not in restated
-    _live_once(agent, db, nxt, text, uid)
+        # next compaction lost. A saved item can quote the frame; only that item may hold it.
+        assert picked.get("display_kind") == kind
+        assert _INFLIGHT_TASK_REPLAY_HEADER not in restated.replace(saved_item, "")
+    item = f"- [>] 1. {saved_item} (in_progress)"
+    _live_once(agent, db, nxt, text, uid, item)
 
     # More tool work on the same task crosses the threshold again, with no answer in between.
-    more = _over_the_threshold(agent, nxt.messages, start=600)
-    again = [*nxt.messages, *more]
-    assert ContextCompressor._find_inflight_user_task(again) is picked
-    item, refilled = _REFILLS[refill] if refill else (LIST_ITEM, None)
-    if refilled:
-        agent._todo_store.write(refilled)
-    assert agent._flush_messages_to_session_db(again[:-1], after.conversation_history) is not False
-    _report_usage(agent, again[:-2])
-    last = compress_after_tool_results(
-        agent, messages=again, system_message="", user_message=text, active_system_prompt="",
-        conversation_history=after.conversation_history, compression_attempts=after.compression_attempts,
-        max_compression_attempts=3, effective_task_id="sid", final_response=None, turn_exit_reason=None,
-        current_turn_user_idx=nxt.current_turn_user_idx)
+    if refill == "emptied":
+        agent._todo_store = TodoStore()
+    elif refill:
+        item, refilled = _REFILLS[refill]
+        agent._todo_store.write([{**entry, "content": saved_item} if entry["id"] == "1" else entry
+                                 for entry in refilled])
+    # Nothing refilled the store since the list was saved: the list carried with the task is the only one.
+    only_list = (store == "empty" and refill is None) or refill == "emptied"
+    ready, previous, calls = nxt, after, len(rounds) // 2
+    for count in range(2, commits + 1):
+        more = _over_the_threshold(agent, ready.messages, start=200 + 400 * (count - 1), saves=not reads)
+        again = [*ready.messages, *more]
+        assert ContextCompressor._find_inflight_user_task(again) is picked
+        if count > 2:
+            # The last commit framed the notification after the summary, the only list behind it. This one must take
+            # that frame, never a quote of it inside the list.
+            framed = _text(picked).rsplit(_SUMMARY_END_MARKER, 1)[-1]
+            assert framed.lstrip().startswith(_INFLIGHT_TASK_REPLAY_HEADER)
+            assert not only_list or item in framed
+        assert agent._flush_messages_to_session_db(again[:-1], previous.conversation_history) is not False
+        _report_usage(agent, again[:-2])
+        last = compress_after_tool_results(
+            agent, messages=again, system_message="", user_message=text, active_system_prompt="",
+            conversation_history=previous.conversation_history, compression_attempts=previous.compression_attempts,
+            max_compression_attempts=3, effective_task_id="sid", final_response=None, turn_exit_reason=None,
+            current_turn_user_idx=ready.current_turn_user_idx)
 
-    assert last.compression_attempts == 2 and len(proofs) == 2 and proofs[1] is not None
-    assert [(m["role"], _text(m)) for m in conversation(db, "sid")] == [(m["role"], _text(m)) for m in last.messages]
-    final = prepare_iteration(agent, messages=last.messages, api_call_count=(len(rounds) + len(more)) // 2,
-                              user_message=text, current_turn_user_idx=last.current_turn_user_idx)
-    picked = ContextCompressor._find_inflight_user_task(final.messages)
-    assert picked is not None and _text(picked).rsplit(_SUMMARY_END_MARKER, 1)[-1].count(text) == 1
-    _live_once(agent, db, final, text, uid, item)
+        assert last.compression_attempts == count and len(proofs) == count and proofs[-1] is not None
+        stored = [(m["role"], _text(m)) for m in conversation(db, "sid")]
+        assert stored == [(m["role"], _text(m)) for m in last.messages]
+        calls += len(more) // 2
+        ready = prepare_iteration(agent, messages=last.messages, api_call_count=calls, user_message=text,
+                                  current_turn_user_idx=last.current_turn_user_idx)
+        picked = ContextCompressor._find_inflight_user_task(ready.messages)
+        assert picked is not None and _text(picked).rsplit(_SUMMARY_END_MARKER, 1)[-1].count(text) == 1
+        if reads and count == 2:
+            # The summary merged onto the saved list's own row, untyped, and the task was restated there.
+            assert ContextCompressor._has_merged_inflight_replay(picked) and picked.get("display_kind") is None
+        _live_once(agent, db, ready, text, uid, item)
+        previous = last
 
 
 @pytest.mark.parametrize("store", ["live", "empty"])
