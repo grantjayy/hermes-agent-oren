@@ -331,6 +331,14 @@
       ]
     },
     {
+      "id": "kanban-auto-subscribe-delivery-mode",
+      "outcome": "New gateway chat subscriptions from kanban_create and /kanban create use the originating profile's kanban.auto_subscribe_delivery_mode (notify, notify+wake or wake), defaulting to notify+wake when unset or invalid. In wake mode the controller receives the same wake and routing without a passive post or automatic file upload. Preserve opt-out, retries, explicit and inherited policies, and TUI behavior. Retire this port of upstream PR 135290 when upstream provides equivalent behavior, without a hybrid.",
+      "mode": "core",
+      "tests": [
+        "tests/forked/meta/test_kanban_auto_subscribe_delivery_mode.py"
+      ]
+    },
+    {
       "id": "compaction-live-wake-inflight",
       "outcome": "When the newest task is an unfinished notification (internal_notification, process_complete or async_delegation_complete), compaction keeps it active after the summary instead of reviving an older request or replay. A newer human request wins. If the same notification survives after the summary, leave it in place after the prior answer; do not move or duplicate it. Otherwise restate it once. A typed single background-process completion counts even with the standard process prefix; untyped process scaffolding does not. A standalone todo snapshot, including one reloaded from text alone, neither hides a final answer nor displaces work still in progress. Never replay an answered notification. Retire this change when pinned upstream covers these cases.",
       "mode": "core",

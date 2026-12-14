@@ -24,6 +24,30 @@ if TYPE_CHECKING:
 # Notifier reaction to a terminal event: "notify" = passive adapter.send only
 # (default); "notify+wake" = send AND wake the destination agent; "wake" = wake only.
 _NOTIFY_DELIVERY_MODES = ("notify", "notify+wake", "wake")
+# FORK-BEGIN kanban-auto-subscribe-delivery-mode
+
+
+def auto_subscribe_delivery_mode(cfg: dict[str, Any]) -> str:
+    """Delivery mode for a new chat auto-subscription: ``kanban.auto_subscribe_delivery_mode``.
+
+    *cfg* is the config the creator already loaded in the originating profile's scope for its
+    ``auto_subscribe_on_create`` check, so the opt-out and the mode come from one read and one
+    value applies on every chat platform. Unset or invalid keeps ``notify+wake``; an invalid
+    value is logged because a bad setting must not silently cost the creator its wake.
+    """
+    import logging
+
+    from hermes_cli.config import cfg_get
+
+    default = "notify+wake"
+    mode = cfg_get(cfg, "kanban", "auto_subscribe_delivery_mode", default=default)
+    if mode in _NOTIFY_DELIVERY_MODES:
+        return mode
+    logging.getLogger(__name__).warning(
+        "Invalid kanban.auto_subscribe_delivery_mode %r; expected one of %s, using %s",
+        mode, ", ".join(_NOTIFY_DELIVERY_MODES), default)
+    return default
+# FORK-END kanban-auto-subscribe-delivery-mode
 
 _SCALAR_TYPES = (str, int, float, bool)
 
