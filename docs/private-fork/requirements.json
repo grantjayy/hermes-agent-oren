@@ -329,6 +329,14 @@
       "tests": [
         "tests/forked/meta/test_quiet_compression_deferral.py"
       ]
+    },
+    {
+      "id": "kanban-auto-subscribe-delivery-mode",
+      "outcome": "New gateway chat subscriptions from kanban_create and /kanban create use the originating profile's kanban.auto_subscribe_delivery_mode (notify, notify+wake or wake), defaulting to notify+wake when unset or invalid. In wake mode the controller receives the same wake and routing without a passive post or automatic file upload. Preserve opt-out, retries, explicit and inherited policies, and TUI behavior. Retire this port of upstream PR 135290 when upstream provides equivalent behavior, without a hybrid.",
+      "mode": "core",
+      "tests": [
+        "tests/forked/meta/test_kanban_auto_subscribe_delivery_mode.py"
+      ]
     }
   ]
 }

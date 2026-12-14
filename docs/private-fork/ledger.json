@@ -569,6 +569,24 @@
         "hermes_cli/web_routers/sessions.py#code-mode-bridge-cell-display",
         "persistence/sqlite/conversation/_store/tool_preview.py#code-mode-bridge-cell-preview"
       ]
+    },
+    {
+      "id": "kanban-auto-subscribe-delivery-mode",
+      "status": "implemented",
+      "paths": [
+        "tests/forked/meta/test_kanban_auto_subscribe_delivery_mode.py"
+      ],
+      "brackets": [
+        "hermes_cli/kanban_db_notify.py#kanban-auto-subscribe-delivery-mode",
+        "tools/kanban_tools.py#kanban-auto-subscribe-delivery-mode-import",
+        "tools/kanban_tools.py#kanban-auto-subscribe-delivery-mode-config",
+        "tools/kanban_tools.py#kanban-auto-subscribe-delivery-mode",
+        "gateway/slash_commands.py#kanban-auto-subscribe-delivery-mode-docstring",
+        "gateway/slash_commands.py#kanban-auto-subscribe-delivery-mode-config",
+        "gateway/slash_commands.py#kanban-auto-subscribe-delivery-mode",
+        "hermes_cli/config_defaults.py#kanban-auto-subscribe-delivery-mode",
+        "apps/docs/content/en/user-guide/features/kanban.md#kanban-auto-subscribe-delivery-mode"
+      ]
     }
   ],
   "files": {
@@ -630,7 +648,8 @@
     "tests/forked/meta/test_skill_review_lesson_policy.py": "skill-review-lesson-policy",
     "tests/forked/meta/test_code_mode_bridge.py": "code-mode-bridge",
     "agent/code_mode_route.py": "code-mode-bridge",
-    "agent/code_mode_display.py": "code-mode-bridge"
+    "agent/code_mode_display.py": "code-mode-bridge",
+    "tests/forked/meta/test_kanban_auto_subscribe_delivery_mode.py": "kanban-auto-subscribe-delivery-mode"
   },
   "deletions": {},
   "external": {
@@ -1034,7 +1053,12 @@
     "run_agent.py#code-mode-bridge-route-bind": "            with scoped_connection_surface(agent_connection_surface(self)):\n",
     "tools/calls.py#code-mode-bridge-agent-loop": "        if function_name in _AGENT_LOOP_TOOLS:\n",
     "agent/inline_tool_executors.py#code-mode-bridge-card-callback": "        tool_call_id=ctx.tool_call_id or \"\", callback=getattr(agent, \"setup_beat_callback\", None),\n",
-    "persistence/sqlite/conversation/_store/tool_preview.py#code-mode-bridge-cell-preview": "def _json_envelope_preview_sql(alias: str, limit_expr: str) -> str:\n"
+    "persistence/sqlite/conversation/_store/tool_preview.py#code-mode-bridge-cell-preview": "def _json_envelope_preview_sql(alias: str, limit_expr: str) -> str:\n",
+    "tools/kanban_tools.py#kanban-auto-subscribe-delivery-mode-config": "    try:\n        if not cfg_get(load_config(), \"kanban\", \"auto_subscribe_on_create\", default=True):\n            return False\n    except Exception:\n        pass  # unreadable config keeps the user-friendly default (True)\n",
+    "gateway/slash_commands.py#kanban-auto-subscribe-delivery-mode-config": "            if not cfg_get(load_config(), \"kanban\", \"auto_subscribe_on_create\", default=True):\n",
+    "gateway/slash_commands.py#kanban-auto-subscribe-delivery-mode": "                    # Subscribing from chat: deliver the passive message and wake the destination agent.\n                    delivery_mode=\"notify+wake\", delivery_metadata=delivery_metadata)\n",
+    "gateway/slash_commands.py#kanban-auto-subscribe-delivery-mode-docstring": "        \"\"\"Subscribe the event's chat to *task_id* notifications (notify+wake). False when the\n        profile disables auto-subscription or the source has no platform/chat to route back to.\"\"\"\n",
+    "apps/docs/content/en/user-guide/features/kanban.md#kanban-auto-subscribe-delivery-mode": "A chat-originated auto-subscribe is created in `notify+wake` mode: on a terminal event the destination agent both receives the passive message **and** takes a real turn, so it can read the board context and reply in its own voice. See [Delivery modes](#delivery-modes) below.\n"
   },
   "bracket_owners": {
     "gateway/run_turn_hygiene.py#quiet-compression-deferral-doc": "quiet-compression-deferral",
@@ -1198,6 +1222,10 @@
     "agent/inline_tool_executors.py#code-mode-bridge-card-request": "code-mode-bridge",
     "agent/inline_tool_executors.py#code-mode-bridge-card-callback": "code-mode-bridge",
     "hermes_cli/web_routers/sessions.py#code-mode-bridge-cell-display": "code-mode-bridge",
-    "persistence/sqlite/conversation/_store/tool_preview.py#code-mode-bridge-cell-preview": "code-mode-bridge"
+    "persistence/sqlite/conversation/_store/tool_preview.py#code-mode-bridge-cell-preview": "code-mode-bridge",
+    "tools/kanban_tools.py#kanban-auto-subscribe-delivery-mode-import": "kanban-auto-subscribe-delivery-mode",
+    "tools/kanban_tools.py#kanban-auto-subscribe-delivery-mode-config": "kanban-auto-subscribe-delivery-mode",
+    "gateway/slash_commands.py#kanban-auto-subscribe-delivery-mode-config": "kanban-auto-subscribe-delivery-mode",
+    "gateway/slash_commands.py#kanban-auto-subscribe-delivery-mode-docstring": "kanban-auto-subscribe-delivery-mode"
   }
 }
