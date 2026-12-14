@@ -30,6 +30,7 @@ from agent.conversation_compression import (
     _ensure_compressed_has_user_turn, _fold_todo_snapshot, finalize_context_engine_compression_notification,
 )
 from agent.conversation_compression_manual import compress_now, parse_compress_args
+from agent.conversation_compression_scaffolding import is_user_role_scaffolding
 from agent.message_metadata import MERGED_TURN_PREFIX, stamp_message_timestamp, stamp_message_uid
 from agent.prompt_builder import steer_user_row
 from agent.turn_context import _preflight_request_tokens
@@ -323,15 +324,19 @@ def test_notification_after_the_summary_is_the_task_until_answered(case):
         assert "## Goal\nWork." not in text
 
 
-@pytest.mark.parametrize("carried", ["same", "same-without-uids", "other"])
+@pytest.mark.parametrize("carried", ["same", "same-without-uids", "other", "same-without-uids-list-moved"])
 def test_restored_anchor_skips_a_notification_already_after_the_summary(carried):
     """The summary was merged into the notification's own row. Restoring that notification as the user's turn put a
-    second copy in front of the earlier answer; a different notification after the summary does not count."""
-    wake = _wake(LIVE_WAKE) if carried == "same-without-uids" else _stamped([_wake(LIVE_WAKE)])[0]
+    second copy in front of the earlier answer; a different notification after the summary does not count. Without
+    uids the text decides, and the list a join put behind the notification is no part of it: the fold can move that
+    list off the summary row."""
+    wake = (_wake(LIVE_WAKE) if carried == "same-without-uids"
+            else _wake(f"{LIVE_WAKE}\n\n{_checklist()}") if carried == "same-without-uids-list-moved"
+            else _stamped([_wake(LIVE_WAKE)])[0])
     original = [{"role": "assistant", "content": PRIOR_ANSWER}, wake, *_tool_pairs(2)]
     held = _stamped([_wake(OLD_WAKE)])[0] if carried == "other" else wake
     compressed = [{"role": "assistant", "content": PRIOR_ANSWER},
-                  _carrier(_text(held), display_kind="internal_notification",
+                  _carrier(OLD_WAKE if carried == "other" else LIVE_WAKE, display_kind="internal_notification",
                            **({"message_uid": held["message_uid"]} if "message_uid" in held else {})),
                   *_tool_pairs(2)]
 
@@ -704,6 +709,23 @@ def test_other_earlier_rows_keep_the_ordinary_join(earlier):
     assert prev[MERGED_TURN_PREFIX] == row["content"] and (prev["_row_id"], prev["_absorbed_row_ids"]) == ids
 
 
+# A user row that opens with the list heading -> whether the scaffolding check reads it as a saved list.
+_HEADING_ROWS = {
+    "saved-list": (lambda: _GENERATED_ROWS["flagged"]()[0], True),
+    "saved-list-reloaded-text-only": (lambda: _GENERATED_ROWS["reloaded-text-only"]()[0], True),
+    "question-opening-with-the-heading": (
+        lambda: {"role": "user", "content": f"{TODO_INJECTION_HEADER}? Which items are open?"}, False),
+}
+
+
+@pytest.mark.parametrize("row", list(_HEADING_ROWS))
+def test_only_a_heading_on_its_own_line_opens_a_saved_list(row):
+    """The scaffolding check reads a list as the join and the strip do: its heading on a line of its own, with or
+    without the flag a reload drops. A question that opens with the heading and goes on in that line is a person's."""
+    build, generated = _HEADING_ROWS[row]
+    assert is_user_role_scaffolding(build()) is generated
+
+
 def _over_the_threshold(agent, rows: list[dict[str, Any]], start: int = 200) -> list[dict[str, Any]]:
     """Tool rounds after *rows* through one past the first that reaches the compaction threshold."""
     rounds = _work(40, start)
@@ -722,19 +744,36 @@ _FOLLOWS = {
 }
 
 
-def _live_once(agent, db, ready, text: str, uid: str) -> None:
+def _live_once(agent, db, ready, text: str, uid: str, item: str | None = LIST_ITEM) -> None:
     """What the model is sent next, the saved rows and both reloads hold one boundary and the task's exact text once,
-    after it, with the list once and no earlier notification; one live row at most holds the task's uid. A summary
-    may quote a person's ask, so only the text outside the summary counts as a copy."""
+    after it and after the earlier answer if that is still there, with the list once and no earlier notification;
+    exactly one live row holds the task's uid. A summary may quote a person's ask, so only the text outside the
+    summary counts as a copy. *item* is the open item the one list shows, or None when no list may remain; a
+    question can quote the list's heading, so the list is counted by its item."""
     for sent in (_request(agent, ready, text), conversation(db, "sid"), _resume(db)[0],
                  conversation(db, "sid", ConversationRequest(repair_alternation=True))):
         copies = sum(_text(m).rsplit(_SUMMARY_END_MARKER, 1)[-1].count(text) for m in sent)
         live = _after_handoff(sent)
         assert "\n".join(_text(m) for m in sent).count(_SUMMARY_END_MARKER) == 1 and copies == live.count(text) == 1
-        assert OLD_WAKE not in live and PROCESS_OUTPUT not in live and live.count(TODO_INJECTION_HEADER) == 1
+        assert OLD_WAKE not in live and PROCESS_OUTPUT not in live
+        assert live.count(TODO_INJECTION_HEADER) == text.count(TODO_INJECTION_HEADER) + (item is not None)
+        assert live.count(LIST_ITEM) == (item == LIST_ITEM) and (item is None or live.count(item) == 1)
+        holder = next(i for i, m in enumerate(sent) if text in _text(m).rsplit(_SUMMARY_END_MARKER, 1)[-1])
+        assert all(i < holder for i, m in enumerate(sent) if m["role"] == "assistant" and _text(m) == "Done.")
     with raw_holder(db)._read_ctx() as conn:
-        assert conn.execute("SELECT COUNT(*) FROM messages WHERE session_id = 'sid' AND active = 1 AND message_uid = ?",
-                            (uid,)).fetchone()[0] <= 1
+        held = conn.execute("SELECT message_uid, absorbed_message_uids FROM messages WHERE session_id = 'sid' "
+                            "AND active = 1").fetchall()
+    assert sum(row[0] == uid for row in held) <= 1 and sum(row[0] == uid or uid in (row[1] or "") for row in held) == 1
+
+
+# A person's next question: a plain ask, or one opening with the quoted list heading and a question mark.
+_ASKS = {"human": HUMAN_ASK, "opening": f"{TODO_INJECTION_HEADER}? Which items are open?"}
+# The store refilled between the two compactions: the open item its list then shows, and the items it holds.
+_REFILLS = {
+    "changed": ("- [>] 2. Check again (in_progress)", [{"id": "1", "content": "Follow up", "status": "completed"},
+                                                        {"id": "2", "content": "Check again", "status": "in_progress"}]),
+    "completed": (None, [{"id": "1", "content": "Follow up", "status": "completed"}]),
+}
 
 
 @pytest.mark.parametrize("load", ["resident", "reloaded-with-ids", "reloaded-without-ids"])
@@ -746,12 +785,50 @@ def test_next_task_after_the_checklist_survives_its_own_compaction(live_agent, m
     the saved rows, never restore a second copy in front of the earlier answer, and commit by naming every row it
     held (the checklist row and the task are archived, never cloned behind the new history)."""
     db, agent = live_agent
+    _next_task_through_two_commits(db, agent, monkeypatch, follow, load)
+
+
+@pytest.mark.parametrize("load", ["resident", "reloaded-with-ids", "reloaded-without-ids"])
+@pytest.mark.parametrize("follow", ["local", "kanban", "async"])
+def test_carried_notification_keeps_the_only_list_with_an_empty_store(live_agent, monkeypatch, follow, load):
+    """A resumed session holds the saved checklist but no todo result refills the store. The notification after it is
+    worked through two compactions with no reply: the first leaves it after the summary with the list behind it,
+    and the second must restate both. That list is the only one; the empty store cannot put it back."""
+    db, agent = live_agent
+    _next_task_through_two_commits(db, agent, monkeypatch, follow, load, store="empty")
+
+
+@pytest.mark.parametrize("refill", list(_REFILLS))
+@pytest.mark.parametrize("follow", ["local", "kanban", "async"])
+def test_refilled_store_replaces_the_carried_list(live_agent, monkeypatch, follow, refill):
+    """The list carried with the notification is stale once the store holds a list again before the second
+    compaction: a changed list replaces it, a finished one removes it. Neither shows the carried item again."""
+    db, agent = live_agent
+    _next_task_through_two_commits(db, agent, monkeypatch, follow, "reloaded-with-ids", store="empty", refill=refill)
+
+
+@pytest.mark.parametrize("store", ["live", "empty"])
+@pytest.mark.parametrize("load", ["resident", "reloaded-with-ids", "reloaded-without-ids"])
+def test_question_opening_with_the_list_heading_survives_its_own_compaction(live_agent, monkeypatch, load, store):
+    """A person opens a question with the list heading they see, followed by a question mark. The heading is no list
+    there: the question is the task in flight through both compactions, word for word, with the saved list once
+    after it, whether the store still holds the list or is empty."""
+    db, agent = live_agent
+    _next_task_through_two_commits(db, agent, monkeypatch, "opening", load, store=store)
+
+
+def _next_task_through_two_commits(db, agent, monkeypatch, follow: str, load: str, *, store: str = "live",
+                                   refill: str | None = None) -> None:
+    """The next task after the saved checklist, worked through two committed compactions after tool results. *store*
+    "empty" is a resumed session whose store nothing refilled; *refill* writes the store before the second one."""
     rows = _answered_then_compacted_twice(db, agent, _process_completion(Platform.LOCAL))
+    if store == "empty":
+        agent._todo_store = TodoStore()
     history = {"resident": lambda: rows, "reloaded-with-ids": lambda: _resume(db)[0],
                "reloaded-without-ids": lambda: conversation(db, "sid", ConversationRequest(repair_alternation=True))}
     cli = SimpleNamespace(conversation_history=list(history[load]()))
-    if follow == "human":
-        text, kind = HUMAN_ASK, None
+    if follow in _ASKS:
+        text, kind = _ASKS[follow], None
         CLIChatTurnMixin._chat_stage_user_message(cli, agent, text)
     else:
         completion = _FOLLOWS[follow]()
@@ -802,7 +879,10 @@ def test_next_task_after_the_checklist_survives_its_own_compaction(live_agent, m
     picked = ContextCompressor._find_inflight_user_task(nxt.messages)
     assert picked is not None
     restated = _text(picked).rsplit(_SUMMARY_END_MARKER, 1)[-1]
-    assert restated.count(text) == 1 and TODO_INJECTION_HEADER not in restated
+    assert restated.count(text) == 1
+    if store == "live":
+        # The store's list rides on a row of its own, never on the task.
+        assert restated.count(TODO_INJECTION_HEADER) == text.count(TODO_INJECTION_HEADER)
     if kind is not None:
         # The first commit left the notification on its own typed row after the end marker, unframed: the shape the
         # next compaction lost.
@@ -813,6 +893,9 @@ def test_next_task_after_the_checklist_survives_its_own_compaction(live_agent, m
     more = _over_the_threshold(agent, nxt.messages, start=600)
     again = [*nxt.messages, *more]
     assert ContextCompressor._find_inflight_user_task(again) is picked
+    item, refilled = _REFILLS[refill] if refill else (LIST_ITEM, None)
+    if refilled:
+        agent._todo_store.write(refilled)
     assert agent._flush_messages_to_session_db(again[:-1], after.conversation_history) is not False
     _report_usage(agent, again[:-2])
     last = compress_after_tool_results(
@@ -827,7 +910,7 @@ def test_next_task_after_the_checklist_survives_its_own_compaction(live_agent, m
                               user_message=text, current_turn_user_idx=last.current_turn_user_idx)
     picked = ContextCompressor._find_inflight_user_task(final.messages)
     assert picked is not None and _text(picked).rsplit(_SUMMARY_END_MARKER, 1)[-1].count(text) == 1
-    _live_once(agent, db, final, text, uid)
+    _live_once(agent, db, final, text, uid, item)
 
 
 @pytest.mark.parametrize("store", ["live", "empty"])
@@ -870,8 +953,8 @@ def test_quoted_list_heading_keeps_the_question_and_the_list(live_agent, load, s
 
 
 def _active_list_rows(db) -> list[int]:
-    """Ids of the live rows that open with the task-list header."""
+    """Ids of the live rows that open with the task-list header on a line of its own."""
     with raw_holder(db)._read_ctx() as conn:
         return [int(row["id"]) for row in conn.execute(
             "SELECT id, content FROM messages WHERE session_id = 'sid' AND active = 1 AND role = 'user' ORDER BY id")
-            if isinstance(row["content"], str) and row["content"].startswith(TODO_INJECTION_HEADER)]
+            if isinstance(row["content"], str) and row["content"].startswith(f"{TODO_INJECTION_HEADER}\n")]

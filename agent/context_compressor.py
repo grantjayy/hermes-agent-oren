@@ -4268,11 +4268,13 @@ Write only the summary body. Do not include any preamble or prefix."""
     @classmethod
     def _carried_notification(cls, message: Any) -> Optional[str]:
         """The notification a summary was merged in front of, else None: the text after the row's last end marker,
-        without a task list folded behind it.
+        with any task list folded behind it.
 
         A summary merged into a notification's own row keeps that row's kind and leaves the notification after the
         end marker, unframed. The kind is the proof of type, never the text. A framed restatement after the marker
-        is whatever request was restated, not this row's notification, and the summary before it is history.
+        is whatever request was restated, not this row's notification, and the summary before it is history. Only
+        the notification makes the row one, never a list alone; the list stays for the todo fold, which alone knows
+        whether the store holds a newer one. Without a refilled store it is the only list left.
         """
         from agent.conversation_compression_scaffolding import _strip_stale_todo_snapshot, has_scaffolding_flag
         from agent.turn_empty_response import _MACHINERY_DISPLAY_KINDS
@@ -4285,13 +4287,13 @@ Write only the summary body. Do not include any preamble or prefix."""
             return None
         _, boundary, live = _content_text_for_contains(message.get("content")).rpartition(_SUMMARY_END_MARKER)
         # The merge puts one blank line after the marker; the notification follows byte for byte.
-        live = _strip_stale_todo_snapshot(live.removeprefix("\n\n"))
-        return live if boundary and live.strip() else None
+        live = live.removeprefix("\n\n")
+        return live if boundary and _strip_stale_todo_snapshot(live).strip() else None
 
     @classmethod
     def _carries_notification(cls, row: Any, wake: dict[str, Any]) -> bool:
         """Whether *row* holds the notification *wake* after its last end marker: the same uid when both rows carry
-        one, else the same text."""
+        one, else the same text, either row's list aside."""
         live = cls._carried_notification(row)
         if live is None:
             return False
@@ -4301,8 +4303,8 @@ Write only the summary body. Do not include any preamble or prefix."""
         from agent.conversation_compression_scaffolding import _strip_stale_todo_snapshot
 
         own = cls._carried_notification(wake)
-        own = _strip_stale_todo_snapshot(_content_text_for_contains(wake.get("content"))) if own is None else own
-        return own.strip() == live.strip()
+        own = _content_text_for_contains(wake.get("content")) if own is None else own
+        return _strip_stale_todo_snapshot(own).strip() == _strip_stale_todo_snapshot(live).strip()
 
 # FORK-END compaction-live-wake-inflight-carried
     @classmethod

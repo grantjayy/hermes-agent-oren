@@ -46,6 +46,13 @@ def has_scaffolding_flag(message: dict) -> bool:
 
 def is_user_role_scaffolding(message: dict) -> bool:
     """A runtime row in the user role, by flag or opening text (nudges, task-list snapshots, single background-process completion and watch-match notices)."""
+# FORK-BEGIN compaction-live-wake-inflight-list-heading
+    # A task list opens with its header on a line of its own, as the strip below and the turn join read it. A person
+    # can open a question with the quoted header; read as a list, the question lost its turn at the next compaction.
+    opening = _message_text(message).strip().partition("\n")[0]
+    if opening.startswith(TODO_INJECTION_HEADER) and opening != TODO_INJECTION_HEADER:
+        return has_scaffolding_flag(message)
+# FORK-END compaction-live-wake-inflight-list-heading
     return has_scaffolding_flag(message) or _message_text(message).strip().startswith(_SYNTHETIC_USER_PREFIXES)
 
 
