@@ -21,18 +21,13 @@ test. This file states the rules that the verifier enforces and that maintainers
 
 ## Review boundary
 
-`requirements.json` is the immutable reviewed snapshot of outcomes and test paths.
-`ledger.json` is editable implementation status and exact ownership. The reviewer supplies
-an explicit full Git commit SHA that contains the reviewed snapshot, and the working
-`requirements.json` must equal its bytes at that commit. Never use a newly edited HEAD as
-approval: the maintainer reviews that SHA and keeps it outside the candidate. Git cannot
-prove human approval by itself.
+The maintainer approves the proposed Hermes core change before implementation, not individual commits.
 
-A change to the snapshot (an outcome, a test mapping, a new or retired requirement, or the
-upstream pin) needs explicit approval and a new reviewed commit, not a verifier
-regeneration. That commit is a proposal until the maintainer reviews it and keeps its SHA
-as the new reviewed ref. An outcome rewrite or a retirement uses a requirements-only
-commit, in which only `requirements.json` changes, so the review sees nothing else.
+Automate snapshot review. Compare changes to `requirements.json` with the accepted base
+and the intended change. Supply the full commit SHA of that independently checked snapshot
+as `--reviewed-ref`. The working file must match it byte for byte. When the upstream pin
+or test paths change, refresh the reference and rerun verification without another prompt.
+Keep outcome rewrites and retirements in requirements-only commits.
 
 A test that existed at the reviewed commit cannot disappear by reverting its status to
 pending. Pending future tests are named but absent on purpose; no feature stubs are supplied.

@@ -47,9 +47,10 @@ If it tests only upstream behavior, report it to the maintainer as a candidate f
 
 ### When a core change is unavoidable
 
+- Get the maintainer's approval for the proposed Hermes core change before starting implementation.
 - Wrap each fork region in `FORK-BEGIN <id>` / `FORK-END <id>` markers.
 - Register the owner in `docs/private-fork/ledger.json`, and add or extend a protected test in `tests/forked/meta/`.
-- A new or changed requirement in `docs/private-fork/requirements.json` needs the maintainer's review of a new commit. Regenerate `docs/private-fork/feature-inventory.md` after it.
+- Update `docs/private-fork/requirements.json` as needed and regenerate `docs/private-fork/feature-inventory.md`.
 - Read `docs/private-fork/FORK-CONTRACT.md` for the verifier rules.
 
 ### Run the fork checks

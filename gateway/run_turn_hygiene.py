@@ -349,8 +349,9 @@ class GatewayTurnHygieneMixin:
         _record_hygiene_cooldown(self, session_id, _hyg_cooldown, reason)
 
     async def _hmwa_hygiene_on_turn_hold(self, attempt, hs, session_entry, session_key, source, exc):
+# FORK-BEGIN quiet-compression-deferral-doc
         """``except HygieneTurnHoldExceeded`` body: keep or cancel the worker's commit admission,
-        notify the user, and re-raise; returns the compressed transcript only when the worker
+        log the deferral, and re-raise; returns the compressed transcript only when the worker
         was already committing.
 
         Turn-hold expiry is an availability boundary, not a failure: the streak must NOT advance,
@@ -359,6 +360,7 @@ class GatewayTurnHygieneMixin:
         now and the summary is adopted at the worker's fenced commit — always cancelling burned
         every attempt for thinking summary models. Without the fence a late commit could clobber
         newer turns, so cancel."""
+# FORK-END quiet-compression-deferral-doc
         from gateway.run import (
             _HYGIENE_TURNHOLD_RETRY_SECONDS, _record_hygiene_cooldown, _reset_hygiene_failure_streak
         )
@@ -425,9 +427,9 @@ class GatewayTurnHygieneMixin:
             "proceeding without compression this turn%s",
             session_entry.session_id, time.monotonic() - attempt.wait_started, _log_suffix,
         )
-        await self._hmwa_hygiene_notify(
-            source, attempt.meta, t("gateway.compress.turnhold_deferred"), "compression-turnhold notice",
-        )
+# FORK-BEGIN quiet-compression-deferral
+        # Routine deferrals require no user action. Keep failure notices separate.
+# FORK-END quiet-compression-deferral
         raise exc
 
     async def _hmwa_hygiene_on_timeout(self, attempt, hs, session_entry, session_key, source, exc):
