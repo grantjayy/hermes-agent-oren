@@ -73,6 +73,12 @@ def _strip_snapshot_text(text: str) -> str:
     """*text* without its first snapshot block. A block with no footer (written before the footer
     existed) ends the text, as it always did."""
     start = text.find(TODO_INJECTION_HEADER)
+# FORK-BEGIN compaction-live-wake-inflight-strip-block
+    # A block opens with its header on a line of its own. A person can quote the header inside a question; cutting
+    # from that quote dropped the rest of the question, and a block after it was never reached.
+    block = re.search(rf"^{re.escape(TODO_INJECTION_HEADER)}$", text, re.MULTILINE)
+    start = block.start() if block else -1
+# FORK-END compaction-live-wake-inflight-strip-block
     if start == -1:
         return text
     end = _TODO_FOOTER_LINE.search(text, start)

@@ -4264,6 +4264,47 @@ Write only the summary body. Do not include any preamble or prefix."""
         """Recognize the active request on a handoff, including after DB reload (content-only)."""
         return _turns.carrier_restates_inflight_request(message)
 
+# FORK-BEGIN compaction-live-wake-inflight-carried
+    @classmethod
+    def _carried_notification(cls, message: Any) -> Optional[str]:
+        """The notification a summary was merged in front of, else None: the text after the row's last end marker,
+        without a task list folded behind it.
+
+        A summary merged into a notification's own row keeps that row's kind and leaves the notification after the
+        end marker, unframed. The kind is the proof of type, never the text. A framed restatement after the marker
+        is whatever request was restated, not this row's notification, and the summary before it is history.
+        """
+        from agent.conversation_compression_scaffolding import _strip_stale_todo_snapshot, has_scaffolding_flag
+        from agent.turn_empty_response import _MACHINERY_DISPLAY_KINDS
+
+        if (
+            not isinstance(message, dict) or message.get("display_kind") not in _MACHINERY_DISPLAY_KINDS
+            or has_scaffolding_flag(message) or not cls._is_context_summary_message(message)
+            or cls._has_merged_inflight_replay(message)
+        ):
+            return None
+        _, boundary, live = _content_text_for_contains(message.get("content")).rpartition(_SUMMARY_END_MARKER)
+        # The merge puts one blank line after the marker; the notification follows byte for byte.
+        live = _strip_stale_todo_snapshot(live.removeprefix("\n\n"))
+        return live if boundary and live.strip() else None
+
+    @classmethod
+    def _carries_notification(cls, row: Any, wake: dict[str, Any]) -> bool:
+        """Whether *row* holds the notification *wake* after its last end marker: the same uid when both rows carry
+        one, else the same text."""
+        live = cls._carried_notification(row)
+        if live is None:
+            return False
+        row_uid, wake_uid = _turns.message_uid_or_none(row), _turns.message_uid_or_none(wake)
+        if row_uid and wake_uid:
+            return row_uid == wake_uid
+        from agent.conversation_compression_scaffolding import _strip_stale_todo_snapshot
+
+        own = cls._carried_notification(wake)
+        own = _strip_stale_todo_snapshot(_content_text_for_contains(wake.get("content"))) if own is None else own
+        return own.strip() == live.strip()
+
+# FORK-END compaction-live-wake-inflight-carried
     @classmethod
     def _find_inflight_user_task(
         cls, messages: list[dict[str, Any]]
@@ -4317,13 +4358,15 @@ Write only the summary body. Do not include any preamble or prefix."""
                 # task. Only the newest user row qualifies, so older notifications stay excluded.
                 # The kind decides, not _is_real_user_message: a typed single process completion or
                 # watch match opens with the process prefix that marks untyped process scaffolding.
-                # Untyped rows (the finite-turn stop gate's completion) stay transparent.
+                # Untyped rows (the finite-turn stop gate's completion) stay transparent. A summary an
+                # earlier compaction merged into the wake's own row leaves the wake after its end marker
+                # and is still the task: without it the next compaction restated nothing.
                 wake_selected = (
                     msg.get("display_kind") in _MACHINERY_DISPLAY_KINDS
                     and not has_scaffolding_flag(msg)
                     and not cls._is_context_summary_message(msg)
                     and bool(_content_text_for_contains(msg.get("content")).strip())
-                )
+                ) or cls._carried_notification(msg) is not None
                 newest_user_seen = wake_selected or _is_real_user_message(msg)
                 if wake_selected:
                     last_user_idx = i
@@ -4423,6 +4466,17 @@ Write only the summary body. Do not include any preamble or prefix."""
             # carrier itself, after the marker. Already actionable.
             return compressed
 
+# FORK-BEGIN compaction-live-wake-inflight-carried-replay
+        if (carried := self._carried_notification(inflight)) is not None:
+            # The task is the notification after the old summary's end marker. Restate that text under the row's
+            # own kind and uid; a copy of the old summary or its flags would read as a second summary, and the next
+            # compaction would find no task in it.
+            summary_fields = (COMPRESSED_SUMMARY_METADATA_KEY, COMPRESSED_SUMMARY_HAS_USER_TURN_KEY,
+                              MICRO_COMPACT_MARKER_KEY)
+            inflight = {key: value for key, value in inflight.items() if key not in summary_fields}
+            inflight["content"] = carried
+
+# FORK-END compaction-live-wake-inflight-carried-replay
         # Keep any reply pointer: the restated task still needs its disambiguation.
         if not _restated_request_text(inflight.get("content")):
             return compressed

@@ -2291,6 +2291,12 @@ def _ensure_compressed_has_user_turn(original_messages: list, compressed: list) 
             # in-flight scan restates one still being worked. Restored here it came back after the summary, and
             # between turns it merged into the todo row after the final answer and opened the next question.
             continue
+        if _is_real_user_message(message) and any(
+            ContextCompressor._carries_notification(row, message) for row in compressed
+        ):
+            # The summary was merged into this notification's own row, which still holds it after the end marker.
+            # A restored copy is a second occurrence of the same event, in front of the answer that preceded it.
+            return "already_present"
 # FORK-END compaction-live-wake-inflight-anchor-scan
         if _is_real_user_message(message):
             return _insert_real_user_anchor(compressed, _fresh_compaction_message_copy(message))

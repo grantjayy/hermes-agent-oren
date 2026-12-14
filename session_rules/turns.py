@@ -1651,6 +1651,9 @@ def _prune_unanswered_tool_calls(messages: list[dict]) -> tuple[list[dict], int]
 # Closes a folded task list (``tools.todo_tool.TODO_INJECTION_FOOTER``). This and the kinds below are repeated
 # because this module takes the standard library and the persistence contracts only.
 _TODO_INJECTION_FOOTER_LINE = re.compile(r"^\[End of preserved task list\]$", re.MULTILINE)
+# Opens a folded task list: the header on a line of its own. A person can quote the header inside a sentence; that
+# quote is no list, and reading it as one dropped the real list and, at the next refresh, the rest of the sentence.
+_TODO_INJECTION_HEADER_LINE = re.compile(rf"^{re.escape(TODO_INJECTION_HEADER)}$", re.MULTILINE)
 # The kinds of a notification row (``agent.turn_empty_response._MACHINERY_DISPLAY_KINDS``). A kind missing here
 # keeps the ordinary join.
 _NOTIFICATION_DISPLAY_KINDS = frozenset({"internal_notification", "process_complete", "async_delegation_complete"})
@@ -1661,7 +1664,8 @@ def _generated_checklist(text: str) -> Optional[str]:
     else None. A block ends at its footer line, or at the end of the text when it was written before the footer
     existed. A placeholder alone is not a list: joined before the next turn it already reads as that turn."""
     blocks, rest = [], text
-    while (start := rest.find(TODO_INJECTION_HEADER)) != -1:
+    while header := _TODO_INJECTION_HEADER_LINE.search(rest):
+        start = header.start()
         footer = _TODO_INJECTION_FOOTER_LINE.search(rest, start)
         stop = footer.end() if footer else len(rest)
         blocks.append(rest[start:stop])
@@ -1698,7 +1702,7 @@ def _join_after_generated_checklist(merged: list[dict], prev: dict[str, Any], ms
         return False
     merged.pop()
     _retire_dropped_row(merged, prev, [])
-    if TODO_INJECTION_HEADER not in text:
+    if not _TODO_INJECTION_HEADER_LINE.search(text):
         _remember_own_row(msg)
         msg["content"] = f"{text}\n\n{checklist}"
         drop_stale_api_content(msg)
