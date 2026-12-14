@@ -751,11 +751,11 @@ def test_next_task_after_the_checklist_survives_its_own_compaction(live_agent, m
                "reloaded-without-ids": lambda: conversation(db, "sid", ConversationRequest(repair_alternation=True))}
     cli = SimpleNamespace(conversation_history=list(history[load]()))
     if follow == "human":
-        text = HUMAN_ASK
+        text, kind = HUMAN_ASK, None
         CLIChatTurnMixin._chat_stage_user_message(cli, agent, text)
     else:
         completion = _FOLLOWS[follow]()
-        text = completion["content"]
+        text, kind = completion["content"], completion["display_kind"]
         CLIChatTurnMixin._chat_stage_user_message(
             cli, agent, TimelineNotification(text, "Process completed.", completion["display_kind"]))
     turn = _build(agent, user_message=text, conversation_history=cli.conversation_history[:-1], task_id="sid")
@@ -803,6 +803,10 @@ def test_next_task_after_the_checklist_survives_its_own_compaction(live_agent, m
     assert picked is not None
     restated = _text(picked).rsplit(_SUMMARY_END_MARKER, 1)[-1]
     assert restated.count(text) == 1 and TODO_INJECTION_HEADER not in restated
+    if kind is not None:
+        # The first commit left the notification on its own typed row after the end marker, unframed: the shape the
+        # next compaction lost.
+        assert picked.get("display_kind") == kind and _INFLIGHT_TASK_REPLAY_HEADER not in restated
     _live_once(agent, db, nxt, text, uid)
 
     # More tool work on the same task crosses the threshold again, with no answer in between.
