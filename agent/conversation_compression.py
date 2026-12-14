@@ -1,3 +1,6 @@
+# FORK-BEGIN compaction-live-wake-inflight-health-compression
+# health: allow FILE_LINES -- fork fences are insertion-only so removing them restores pinned upstream bytes
+# FORK-END compaction-live-wake-inflight-health-compression
 """Context compression: feasibility probe, warning replay, compress, image fix.
 
 Thread-safety contract for extension points: with ``compression.context_timeout_seconds > 0`` (default) the
@@ -2272,7 +2275,29 @@ def _ensure_compressed_has_user_turn(original_messages: list, compressed: list) 
     # One reversed positional scan: the anchor is whichever intent-bearing row is LAST in the original
     # transcript — a real ``role=user`` turn or a steer marker riding inside a ``role=tool`` result. See
     # #100053.
+# FORK-BEGIN compaction-live-wake-inflight-anchor
+    from agent.turn_empty_response import _MACHINERY_DISPLAY_KINDS
+
+    replied = False
+# FORK-END compaction-live-wake-inflight-anchor
     for message in reversed(original_messages):
+# FORK-BEGIN compaction-live-wake-inflight-anchor-scan
+        if isinstance(message, dict) and message.get("role") == "assistant" and not message.get("tool_calls"):
+            replied = replied or (
+                bool(_message_text(message).strip()) and not ContextCompressor._is_context_summary_message(message)
+            )
+        if replied and isinstance(message, dict) and message.get("display_kind") in _MACHINERY_DISPLAY_KINDS:
+            # A notification a later reply (even [SILENT]) answered is finished machinery, not human intent; the
+            # in-flight scan restates one still being worked. Restored here it came back after the summary, and
+            # between turns it merged into the todo row after the final answer and opened the next question.
+            continue
+        if _is_real_user_message(message) and any(
+            ContextCompressor._carries_notification(row, message) for row in compressed
+        ):
+            # The summary was merged into this notification's own row, which still holds it after the end marker.
+            # A restored copy is a second occurrence of the same event, in front of the answer that preceded it.
+            return "already_present"
+# FORK-END compaction-live-wake-inflight-anchor-scan
         if _is_real_user_message(message):
             return _insert_real_user_anchor(compressed, _fresh_compaction_message_copy(message))
         if not isinstance(message, dict) or message.get("role") != "tool":
@@ -2914,6 +2939,20 @@ def _fold_todo_snapshot(agent: Any, compressed: list) -> None:
                 continue
             _todo_content = _todo_message.get("content")
             _todo_stripped = _strip_stale_todo_snapshot_from_row(_todo_message)
+# FORK-BEGIN compaction-live-wake-inflight-fold-handoff
+            from agent.context_compressor import _SUMMARY_END_MARKER, ContextCompressor
+
+            if (
+                isinstance(_todo_content, str) and _SUMMARY_END_MARKER in _todo_content
+                and ContextCompressor._is_context_summary_message(_todo_message)
+            ):
+                # A summary carrier's text up to its last end marker is history. It can quote a notification
+                # that carried the list, whitespace collapsed so no footer line closes it; stripping from that
+                # quote cut through the boundary and the restated request after it. Only the live part can hold
+                # the stale list.
+                _todo_handoff, _todo_live = _todo_content.rsplit(_SUMMARY_END_MARKER, 1)
+                _todo_stripped = f"{_todo_handoff}{_SUMMARY_END_MARKER}{_strip_stale_todo_snapshot(_todo_live)}"
+# FORK-END compaction-live-wake-inflight-fold-handoff
             if _todo_stripped == _todo_content:
                 continue
             if _todo_message.get("_todo_snapshot_synthetic") and _todo_snapshot_is_only_content(
@@ -2957,6 +2996,22 @@ def _fold_todo_snapshot(agent: Any, compressed: list) -> None:
             _stripped = _strip_stale_todo_snapshot(_tail.get("content"))
             _probe = {key: value for key, value in _tail.items() if key != "content"}
             _probe["content"] = _stripped
+# FORK-BEGIN compaction-live-wake-inflight-fold-identity
+            from agent.conversation_compression_scaffolding import has_scaffolding_flag
+            from agent.turn_empty_response import _MACHINERY_DISPLAY_KINDS
+
+            if (
+                _tail.get("display_kind") in _MACHINERY_DISPLAY_KINDS and not has_scaffolding_flag(_tail)
+                and not _is_real_user_message(_probe) and _message_text(_probe).strip()
+            ):
+                # A typed single process completion opens with the process prefix that marks untyped
+                # scaffolding, so it got the list as a separate row. The pre-call alternation repair then merged
+                # that row into it and dropped its kind, and the next compaction restated an older, answered
+                # notification instead. Keep the list on the notification's own row, as a real turn does.
+                _snapshot_text = f"\n\n{todo_snapshot}" if isinstance(_stripped, str) else todo_snapshot
+                _replace_message_content(_tail, _append_text_to_content(_stripped, _snapshot_text))
+                merged = True
+# FORK-END compaction-live-wake-inflight-fold-identity
             if _is_real_user_message(_probe):
                 _snapshot_text = f"\n\n{todo_snapshot}" if isinstance(_stripped, str) and _stripped else todo_snapshot
                 _replace_message_content(_tail, _append_text_to_content(_stripped, _snapshot_text))

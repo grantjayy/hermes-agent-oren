@@ -1,3 +1,6 @@
+# FORK-BEGIN compaction-live-wake-inflight-health-turns
+# health: allow FILE_LINES -- fork fences are insertion-only so removing them restores pinned upstream bytes
+# FORK-END compaction-live-wake-inflight-health-turns
 """The pure turn policy the store applies inside its transactions, shared by the application and every backend.
 
 Which user rows are human turns (compaction carriers split into their handoff scaffold and live ask, synthetic nudges and display-only rows excluded), how a carrier projects for display, what /retry may resend, how content is sanitized and projected for the durable row, the alternation repair of a replayed transcript, tool-call identity across rows, and the skill-scaffold describer previews use. Standard library and the persistence contracts only.
@@ -1644,6 +1647,72 @@ def _prune_unanswered_tool_calls(messages: list[dict]) -> tuple[list[dict], int]
     return pruned, repairs
 
 
+# FORK-BEGIN compaction-live-wake-inflight-join
+# Closes a folded task list (``tools.todo_tool.TODO_INJECTION_FOOTER``). This and the kinds below are repeated
+# because this module takes the standard library and the persistence contracts only.
+_TODO_INJECTION_FOOTER_LINE = re.compile(r"^\[End of preserved task list\]$", re.MULTILINE)
+# Opens a folded task list: the header on a line of its own. A person can quote the header inside a sentence; that
+# quote is no list, and reading it as one dropped the real list and, at the next refresh, the rest of the sentence.
+_TODO_INJECTION_HEADER_LINE = re.compile(rf"^{re.escape(TODO_INJECTION_HEADER)}$", re.MULTILINE)
+# The kinds of a notification row (``agent.turn_empty_response._MACHINERY_DISPLAY_KINDS``). A kind missing here
+# keeps the ordinary join.
+_NOTIFICATION_DISPLAY_KINDS = frozenset({"internal_notification", "process_complete", "async_delegation_complete"})
+
+
+def _generated_checklist(text: str) -> Optional[str]:
+    """The newest task-list block when *text* holds one or more blocks and otherwise only continuation placeholders,
+    else None. A block ends at its footer line, or at the end of the text when it was written before the footer
+    existed. A placeholder alone is not a list: joined before the next turn it already reads as that turn."""
+    blocks, rest = [], text
+    while header := _TODO_INJECTION_HEADER_LINE.search(rest):
+        start = header.start()
+        footer = _TODO_INJECTION_FOOTER_LINE.search(rest, start)
+        stop = footer.end() if footer else len(rest)
+        blocks.append(rest[start:stop])
+        rest = rest[:start] + rest[stop:]
+    for placeholder in (COMPRESSION_CONTINUATION_USER_CONTENT, _LEGACY_COMPRESSION_CONTINUATION_USER_CONTENT):
+        rest = rest.replace(placeholder, "")
+    return blocks[-1] if blocks and not rest.strip() else None
+
+
+def _is_task_row(msg: dict[str, Any]) -> bool:
+    """A person's turn (a /steer row too) or a typed notification: never runtime scaffolding or a summary."""
+    handoff, live = split_user_originated_turn(msg)
+    text = msg["content"]
+    if (handoff is not None or _is_ephemeral_scaffolding(msg) or msg.get("_todo_snapshot_synthetic")
+            or _generated_checklist(text) is not None):
+        return False
+    return live is not None or (msg.get("display_kind") in _NOTIFICATION_DISPLAY_KINDS and bool(text.strip()))
+
+
+def _join_after_generated_checklist(merged: list[dict], prev: dict[str, Any], msg: dict[str, Any]) -> bool:
+    """Join the next task *msg* onto *prev* (``merged[-1]``), a task list a compaction left after the final answer.
+
+    Joined behind the list, the task row opened with the list header and lost its kind: every reader took it for
+    scaffolding and the next compaction dropped the task. Here *msg* survives with its own identity, its text
+    first and the list once after it (a list it already holds is newer); placeholders go. False keeps the
+    ordinary join: *prev* holds anything else, is the first row, or *msg* is not a task.
+
+    *prev*'s durable row is retired onto the dict before it, as a dropped row is: the current turn's *msg* holds
+    a row id on a reload that gave the history none, and the commit names retired rows only on an id-less dict.
+    """
+    checklist = None if prev.get("display_kind") else _generated_checklist(prev["content"])
+    text = msg["content"]
+    if checklist is None or len(merged) < 2 or not _is_task_row(msg):
+        return False
+    merged.pop()
+    _retire_dropped_row(merged, prev, [])
+    if not _TODO_INJECTION_HEADER_LINE.search(text):
+        _remember_own_row(msg)
+        msg["content"] = f"{text}\n\n{checklist}"
+        drop_stale_api_content(msg)
+        msg.pop(_DB_PERSISTED_MARKER, None)
+        record_absorbed_message(msg, prev)
+    merged.append(msg)
+    return True
+
+
+# FORK-END compaction-live-wake-inflight-join
 def _merge_consecutive_users(messages: list[dict]) -> tuple[list[dict], int]:
     """Pass 3: merge consecutive plain-text user messages (no user input lost)."""
     def _plain_text(content: Any) -> bool:
@@ -1668,6 +1737,11 @@ def _merge_consecutive_users(messages: list[dict]) -> tuple[list[dict], int]:
             and _plain_text(prev.get("content", "")) and _plain_text(msg.get("content", ""))
             and bool(prev.get("observed")) == bool(msg.get("observed"))
         ):
+# FORK-BEGIN compaction-live-wake-inflight-join-merge
+            if _join_after_generated_checklist(merged, prev, msg):
+                repairs += 1
+                continue
+# FORK-END compaction-live-wake-inflight-join-merge
             prev_content, new_content = prev.get("content", ""), msg.get("content", "")
             merged_content = (
                 (prev_content + "\n\n" + new_content) if prev_content and new_content else (prev_content or new_content)
