@@ -321,6 +321,14 @@
       "tests": [
         "tests/forked/meta/test_code_mode_bridge.py"
       ]
+    },
+    {
+      "id": "quiet-compression-deferral",
+      "outcome": "When the gateway stops waiting for a streaming compression summary, log the deferral without sending a chat notice. Keep compression behavior and all other warnings unchanged. Retire this change when upstream provides the same selective silence.",
+      "mode": "core",
+      "tests": [
+        "tests/forked/meta/test_quiet_compression_deferral.py"
+      ]
     }
   ]
 }
