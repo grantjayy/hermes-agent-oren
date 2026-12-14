@@ -41,41 +41,28 @@ def test_native_loading_preload_slash_and_compression() -> None:
         BudgetConfig,
         PERSISTED_OUTPUT_TAG,
         enforce_turn_budget,
-        extract_persisted_path,
         maybe_persist_tool_result,
     )
     from agent.tool_dispatch_helpers import make_tool_result_message
 
-    # skill_view delivery is pinned upstream behaviour: both private exemptions that forced
-    # unconditional inline delivery are retired, so an oversized body is persisted and
-    # recoverable rather than delivered whole. Recovery is asserted, not just the spill.
+    # skill_view delivery is pinned upstream behaviour: upstream loads a viewed skill whole on
+    # every surface, like `hermes -s`, so a preview never stands in for missing rules. No private
+    # exemption is involved. Even under a one-character budget the whole body reaches the model.
     budget = BudgetConfig(default_result_size=1, turn_budget=1)
     serialized = json.dumps({"success": True, "content": body})
-    persisted = maybe_persist_tool_result(
+    assert maybe_persist_tool_result(
         serialized, "skill_view", "oversized-body", config=budget
-    )
+    ) == serialized
 
-    def assert_recoverable_skill(result: str) -> None:
-        spill = extract_persisted_path(result)
-        assert spill is not None
-        stored = Path(spill).read_text(encoding="utf-8")
-        # Upstream unwraps multiline tool JSON so read_file can page the full body.
-        header, separator, recovered = stored.partition("\n</tool-result-metadata>\n\n")
-        assert separator and header.startswith("<tool-result-metadata>\n")
-        assert json.loads(header.removeprefix("<tool-result-metadata>\n")) == {
-            "success": True, "text_field": "content"
-        }
-        assert recovered == body
-
-    assert persisted != serialized and PERSISTED_OUTPUT_TAG in persisted
-    assert_recoverable_skill(persisted)
-
-    # Layer 3: skill_view results are ordinary turn-budget trimming candidates again.
-    results = [make_tool_result_message("skill_view", serialized, "oversized-turn")]
+    # Layer 3: skill_view sits outside the turn budget; a sibling result is still budgeted.
+    other = "x" * 64
+    results = [
+        make_tool_result_message("skill_view", serialized, "oversized-turn"),
+        make_tool_result_message("terminal", other, "sibling-turn"),
+    ]
     assert enforce_turn_budget(results, config=budget) is results
-    trimmed = results[0]["content"]
-    assert trimmed != serialized and PERSISTED_OUTPUT_TAG in trimmed
-    assert_recoverable_skill(trimmed)
+    assert results[0]["content"] == serialized
+    assert PERSISTED_OUTPUT_TAG in results[1]["content"]
 
     # An ordinary small skill stays inline through both native layers.
     small = json.dumps({"success": True, "content": "SHORT SKILL"})
