@@ -63,6 +63,8 @@ def _dispatch_bridge_helper(tool_name: str, tool_args: dict, task_id: str, call_
     A tool_call whose target the calling session serves itself (agent/code_mode_route.py) runs the
     same nested lifecycle under the target's name and ends in that session's handler; a refusal the
     route makes is reported once under the child id, as a refused registry tool_call is."""
+    from tools import calls as tool_calls  # health: allow PLC0415 -- keep RPC imports safe during tool discovery
+
     planned = None
     if tool_name == "tool_call":
         tool_args, planned = _restrict_cell_tool_call(tool_args)
@@ -108,12 +110,15 @@ def _restrict_cell_tool_call(tool_args: dict) -> tuple[dict, str | None]:
     """The sandbox limits for a cell's tool_call target, whichever route then runs it: a nested
     execute_code is refused (it would wait on the kernel the running cell holds), and a terminal call
     loses the same parameters the terminal stub strips. Returns ``(tool_call args, refusal or None)``."""
+    # health: allow PLC0415 -- keep RPC imports safe during tool discovery
+    from tools.calls import _LEGACY_TOOL_ALIASES
     from tools.deferral import normalize_tool_call_entries  # health: allow PLC0415 -- keep deferral lazy on stub calls
+
     entries, err = normalize_tool_call_entries(tool_args)
     if err or len(entries) != 1:
         return tool_args, None  # the native bridge refuses it with its own message
     name, arguments = entries[0]["name"], entries[0]["arguments"]
-    canonical = tool_calls._LEGACY_TOOL_ALIASES.get(name, name)
+    canonical = _LEGACY_TOOL_ALIASES.get(name, name)
     if canonical == "execute_code":
         return tool_args, tool_error("execute_code cannot run inside an execute_code cell; call it at the top level.")
     if canonical == "terminal" and isinstance(arguments, dict):
