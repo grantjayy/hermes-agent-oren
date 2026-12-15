@@ -23,7 +23,6 @@ from tools.context import CallIds
 
 from agent.session_worktrees import note_nested_tool_call
 from agent.thread_scoped_output import thread_scoped_silence
-from tools import calls as tool_calls
 from tools.builtin.files.tracking import programmatic_file_read
 from tools.registry import tool_error
 
@@ -36,6 +35,9 @@ _TERMINAL_BLOCKED_PARAMS = {"background", "pty", "notify", "notify_on_complete",
 
 def dispatch_sandbox_call(tool_name: str, tool_args: dict, task_id: str, **identity) -> str:
     """Run one tool call a sandbox script made, then record it like the same call made directly."""
+    # health: allow PLC0415 -- tools.calls triggers discovery of code_execution_tool, which imports this module.
+    from tools import calls as tool_calls
+
     with programmatic_file_read():
 # FORK-BEGIN code-mode-bridge-dispatch
         if bridge := tool_calls.sandbox_bridge_kwargs(tool_name):
