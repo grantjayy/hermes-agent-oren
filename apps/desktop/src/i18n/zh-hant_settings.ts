@@ -306,7 +306,9 @@ export const zhHantSettings = {
       muteSoundsDesc: '關閉自動完成、喚醒詞和思考提示音、觸感回饋以及系統通知聲音。聲音預覽和語音回覆仍會播放。',
       completionSoundTitle: '完成提示音',
       completionSoundDesc: '代理回合結束時播放。可在此選擇預設並預覽。',
-      completionSoundPreview: '預覽'
+      completionSoundPreview: '預覽',
+      completionSoundVolumeTitle: '完成提示音音量',
+      completionSoundVolumeDesc: '調整代理回合結束時提示音的播放音量。'
     },
     sections: {
       model: '模型',
@@ -1754,6 +1756,8 @@ export const zhHantSettings = {
       clearDirFailed: '無法清除預設目錄'
     },
     backup: {
+      restoreUnknown: '無法確認還原是否完成。此代理仍被占用。「重新檢查」只會查詢狀態，不會重新啟動還原。',
+      sourceChanged: '來源位址已變更或無法驗證。請重新開始，在移轉前確認來源。',
       unavailableHere:
         '此代理無法使用：它的設定儲存在遠端設定中，而不是其機器上的設定檔，而備份與轉移需要複製該檔案。'
     },

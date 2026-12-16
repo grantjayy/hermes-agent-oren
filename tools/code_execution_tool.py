@@ -885,7 +885,7 @@ def execute_code(
     _mode = _get_execution_mode()
     _child_cwd, _missing_cwd = _child_cwd_ladder(_mode, "", task_id=task_id or "")
     return record_execution_backend("code", "local", execute_in_session_kernel(
-        code, task_id=task_id or "", mode=_mode, child_python=_resolve_child_python(_mode),
+        code, task_id=task_id or "", mode=_mode, child_python=_resolve_child_python(_mode, _child_cwd),
         child_cwd=_child_cwd, missing_cwd=_missing_cwd,
 # FORK-BEGIN code-mode-bridge-kernel
         sandbox_tools=frozenset(_sandbox_tools_for(enabled_tools) | _kernel_bridge_tools(enabled_tools)),
@@ -951,8 +951,10 @@ _TOOL_DOC_LINES = [
 # Shapes match tools.deferral.dispatch_tool_search / dispatch_tool_describe on this base.
 _BRIDGE_DOC_LINES = [
     ("tool_search", "  tool_search(queries: list[str], limit: int = None)\n"
-     "    Searches this session's deferred tools, one keyword query per capability. Returns "
-     "{\"results\": [{\"query\", \"matches\": [name, ...]}], \"tools\": {name: {\"description\", \"required\", ...}}}"),
+     "    Searches this session, one query per capability. Returns "
+     "{\"results\": [{\"query\", \"outcome\", \"matches\": [name, ...], ...}], "
+     "\"tools\": {name: {\"description\", \"required\", ...}}}. "
+     "Partial matches are only candidates; a loaded result names tools that can be called directly."),
     ("tool_describe", "  tool_describe(names: list[str])\n"
      "    Returns {\"tools\": {name: {\"description\", \"parameters\"}}}; unknown names come back in \"not_found\""),
     ("tool_call", "  tool_call(name: str, arguments: dict = None)\n"
