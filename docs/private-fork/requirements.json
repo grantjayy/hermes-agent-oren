@@ -345,6 +345,14 @@
       "tests": [
         "tests/forked/meta/test_compaction_live_wake_inflight.py"
       ]
+    },
+    {
+      "id": "session-title-prompt",
+      "outcome": "An optional auxiliary.title_generation.prompt sets the system prompt for automatic session titles. Honor the configured title language or match the user; preserve the built-in prompt when the override is absent, blank or invalid. Retire this change when upstream supports this outcome.",
+      "mode": "core",
+      "tests": [
+        "tests/forked/meta/test_session_title_prompt.py"
+      ]
     }
   ]
 }

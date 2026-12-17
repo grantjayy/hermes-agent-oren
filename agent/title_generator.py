@@ -180,6 +180,29 @@ def _title_language() -> str:
         return str(_title_config().get("language", "")).strip()
     except Exception:
         return ""
+# FORK-BEGIN session-title-prompt-template
+
+
+def _title_prompt_template() -> str:
+    """``auxiliary.title_generation.prompt`` when it is a nonblank string, else the built-in template.
+
+    A configured prompt without ``__LANGUAGE_RULE__`` gets the rule appended, so ``language`` (or
+    matching the user) still applies. An unreadable, blank or non-string value keeps the built-in
+    prompt rather than sending a broken one, and an invalid value says so in the log.
+    """
+    try:
+        configured = _title_config().get("prompt")
+    except Exception as exc:
+        logger.warning("Using the built-in title prompt: auxiliary.title_generation.prompt is unreadable: %s", exc)
+        return _TITLE_PROMPT_TEMPLATE
+    if configured is not None and not isinstance(configured, str):
+        logger.warning("Using the built-in title prompt: auxiliary.title_generation.prompt must be a string, got %s",
+                       type(configured).__name__)
+        return _TITLE_PROMPT_TEMPLATE
+    if configured is None or not configured.strip():
+        return _TITLE_PROMPT_TEMPLATE
+    return configured if "__LANGUAGE_RULE__" in configured else configured.rstrip() + "\n__LANGUAGE_RULE__"
+# FORK-END session-title-prompt-template
 
 
 def _auto_title_enabled() -> bool:
@@ -642,7 +665,9 @@ def generate_title(
         return None
     language = _title_language()
     # str.replace, not str.format: the prompt embeds literal JSON braces.
-    prompt = _TITLE_PROMPT_TEMPLATE.replace(
+# FORK-BEGIN session-title-prompt
+    prompt = _title_prompt_template().replace(
+# FORK-END session-title-prompt
         "__LANGUAGE_RULE__", _LANGUAGE_RULE_PINNED.format(language=language) if language else _LANGUAGE_RULE_MATCH_USER,
     )
     try:
