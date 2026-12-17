@@ -569,7 +569,15 @@ def _answered_then_compacted_twice(db, agent, wake: dict[str, Any]) -> list[dict
     ready = prepare_iteration(agent, messages=worked.messages, api_call_count=1, user_message=wake["content"],
                               current_turn_user_idx=worked.current_turn_user_idx)
     rows = [*ready.messages, {"role": "assistant", "content": "Done."}]
-    for _ in range(2):
+    for pass_index in range(2):
+        if pass_index == 1:
+            # The first pass folds all tool rounds before the checklist into its summary.
+            # Prepend an answered wake with tool work so pass two has a real window but no new task.
+            rows[:0] = [
+                _wake(OLD_WAKE),
+                *_tool_pairs(12, start=160),
+                {"role": "assistant", "content": "[SILENT]"},
+            ]
         result = compress_now(agent, _stamped(rows), parse_compress_args(""), system_message="",
                               skip_without_window=True)
         finalize_context_engine_compression_notification(agent, committed=result.committed)
