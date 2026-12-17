@@ -191,6 +191,19 @@ auxiliary:
 
 When `fallback_chain` is absent, `auto` uses the top-level `fallback_providers` chain. If that is also absent and the main provider cannot serve the call, the task is skipped with a warning — Hermes does not fall through to other logged-in providers.
 
+<!-- FORK-BEGIN session-title-prompt-docs -->
+`auxiliary.title_generation.prompt` replaces the system prompt for automatic session titles. Put `__LANGUAGE_RULE__` where the title-language rule belongs; without it, the rule is appended at the end. The rule follows `auxiliary.title_generation.language`, or the language of the user's message when that is empty. Title requests still ask for a JSON `{"title": "..."}` reply, so keep that instruction. When the key is absent, blank or not a string, the built-in prompt is used.
+
+```yaml
+auxiliary:
+  title_generation:
+    prompt: |
+      Name this chat in 3 to 5 words.
+      __LANGUAGE_RULE__
+      Reply with JSON only: {"title": "..."}
+```
+
+<!-- FORK-END session-title-prompt-docs -->
 ## Per-provider request options
 
 Provider entries (`providers.<name>` in the `providers:` dict, or items in the legacy `custom_providers` list) accept knobs that shape how Hermes talks to the endpoint:

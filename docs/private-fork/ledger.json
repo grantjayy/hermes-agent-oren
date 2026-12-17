@@ -615,6 +615,18 @@
         "session_rules/turns.py#compaction-live-wake-inflight-join",
         "session_rules/turns.py#compaction-live-wake-inflight-join-merge"
       ]
+    },
+    {
+      "id": "session-title-prompt",
+      "status": "implemented",
+      "paths": [
+        "tests/forked/meta/test_session_title_prompt.py"
+      ],
+      "brackets": [
+        "agent/title_generator.py#session-title-prompt-template",
+        "agent/title_generator.py#session-title-prompt",
+        "apps/docs/content/en/user-guide/configuring-models.md#session-title-prompt-docs"
+      ]
     }
   ],
   "files": {
@@ -678,7 +690,8 @@
     "agent/code_mode_route.py": "code-mode-bridge",
     "agent/code_mode_display.py": "code-mode-bridge",
     "tests/forked/meta/test_kanban_auto_subscribe_delivery_mode.py": "kanban-auto-subscribe-delivery-mode",
-    "tests/forked/meta/test_compaction_live_wake_inflight.py": "compaction-live-wake-inflight"
+    "tests/forked/meta/test_compaction_live_wake_inflight.py": "compaction-live-wake-inflight",
+    "tests/forked/meta/test_session_title_prompt.py": "session-title-prompt"
   },
   "deletions": {},
   "external": {
@@ -1090,7 +1103,8 @@
     "apps/docs/content/en/user-guide/features/kanban.md#kanban-auto-subscribe-delivery-mode": "A chat-originated auto-subscribe is created in `notify+wake` mode: on a terminal event the destination agent both receives the passive message **and** takes a real turn, so it can read the board context and reply in its own voice. See [Delivery modes](#delivery-modes) below.\n",
     "agent/context_compressor.py#compaction-live-wake-inflight-carried-replay": "        if carrier_text.split(_SUMMARY_END_MARKER, 1)[1].strip():\n            # The _force_user_leading layout keeps the live request on the\n            # carrier itself, after the marker. Already actionable.\n            return compressed\n\n        # Keep any reply pointer: the restated task still needs its disambiguation.\n        if not _restated_request_text(inflight.get(\"content\")):\n            return compressed\n        task_text = _request_text_as_typed(inflight.get(\"content\"))\n",
     "agent/context_compressor.py#compaction-live-wake-inflight-frame-restated": "    \"\"\"A user turn's text, stripped, after the last in-flight replay header if present.\n\n    A request restated by an earlier compaction carries the replay header (and possibly the\n    old summary) before it; the text after the last header is the request itself, so a task\n    that survives several cycles never stacks headers or drags an old summary along.\n    \"\"\"\n    text = _content_text_for_contains(content).strip()\n    if _INFLIGHT_TASK_REPLAY_HEADER in text:\n        text = text.rsplit(_INFLIGHT_TASK_REPLAY_HEADER, 1)[1].strip()\n    return text\n",
-    "agent/context_compressor.py#compaction-live-wake-inflight-frame-typed": "    \"\"\"The request a user turn carries, byte for byte: what follows the last in-flight replay frame and the\n    newline that ends it. A re-statement repeats it verbatim, so the one transcript row showing it (#131104)\n    keeps the user's indentation and trailing text.\"\"\"\n    text = _content_text_for_contains(content)\n    if _INFLIGHT_TASK_REPLAY_HEADER in text:\n        text = text.rsplit(_INFLIGHT_TASK_REPLAY_HEADER, 1)[1].removeprefix(\"\\n\")\n    return text\n"
+    "agent/context_compressor.py#compaction-live-wake-inflight-frame-typed": "    \"\"\"The request a user turn carries, byte for byte: what follows the last in-flight replay frame and the\n    newline that ends it. A re-statement repeats it verbatim, so the one transcript row showing it (#131104)\n    keeps the user's indentation and trailing text.\"\"\"\n    text = _content_text_for_contains(content)\n    if _INFLIGHT_TASK_REPLAY_HEADER in text:\n        text = text.rsplit(_INFLIGHT_TASK_REPLAY_HEADER, 1)[1].removeprefix(\"\\n\")\n    return text\n",
+    "agent/title_generator.py#session-title-prompt": "    prompt = _TITLE_PROMPT_TEMPLATE.replace(\n"
   },
   "bracket_owners": {
     "gateway/run_turn_hygiene.py#quiet-compression-deferral-doc": "quiet-compression-deferral",
@@ -1276,6 +1290,8 @@
     "agent/conversation_compression.py#compaction-live-wake-inflight-health-compression": "compaction-live-wake-inflight",
     "session_rules/turns.py#compaction-live-wake-inflight-health-turns": "compaction-live-wake-inflight",
     "session_rules/turns.py#compaction-live-wake-inflight-join": "compaction-live-wake-inflight",
-    "session_rules/turns.py#compaction-live-wake-inflight-join-merge": "compaction-live-wake-inflight"
+    "session_rules/turns.py#compaction-live-wake-inflight-join-merge": "compaction-live-wake-inflight",
+    "agent/title_generator.py#session-title-prompt-template": "session-title-prompt",
+    "apps/docs/content/en/user-guide/configuring-models.md#session-title-prompt-docs": "session-title-prompt"
   }
 }
