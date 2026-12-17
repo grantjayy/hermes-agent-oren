@@ -514,6 +514,23 @@ _LESSON_LAYER_BLOCK = (
     "'UPDATE: actually...' underneath it.\n\n"
 )
 
+# FORK-BEGIN skill-review-lesson-policy-policy
+# Shared by the skill and combined prompts. A correction is evidence to weigh, not a write
+# order: writing every one as a rule turns a single local fix into a blanket restriction, so a
+# lesson is saved only with the trigger that makes it right.
+_LESSON_POLICY_BLOCK = (
+    "What did the successful run have to get right that the skill leaves to chance? Save a "
+    "verified safeguard even once if omitting it could change the answer. State when it applies, "
+    "what to do and why. Preserve standing instructions, approvals and protections. Skip routine "
+    "compliance, one-off requests and temporary conditions. A correct response to missing "
+    "information is not itself a new procedure. Add only the missing check, not a rewrite. Before "
+    "saving, try the opposite request. If the check would be wrong there, put the exact trigger in "
+    "the same sentence as the check. Correct an existing rule that gives an example where it needs "
+    "a prerequisite.\n\n"
+    "For qualifying lessons, prefer the first option that fits:\n"
+)
+
+# FORK-END skill-review-lesson-policy-policy
 # Shared tail of the skill and combined prompts: what NOT to persist as a skill.
 _DO_NOT_CAPTURE_BLOCK = (
     " (these become persistent self-imposed constraints that bite you later when the environment "
@@ -550,20 +567,9 @@ _SKILL_REVIEW_PROMPT = (
     "small `references/` set of topical depth. Not a flat list of narrow one-session skills, and "
     "not an umbrella hoarding a references/ file per session. This shapes HOW you update, not "
     "WHETHER you update.\n\n" + _LESSON_LAYER_BLOCK +
-    "Signals to look for (any one of these warrants action):\n"
-    "  • User corrected your style, tone, format, legibility, or verbosity. Frustration signals "
-    "like 'stop doing X', 'this is too verbose', 'don't format like this', 'why are you "
-    "explaining', 'just give me the answer', 'you always do Y and I hate it', or an explicit "
-    "'remember this' are FIRST-CLASS skill signals, not just memory signals. Update the relevant "
-    "skill(s) to embed the preference so the next session starts already knowing.\n"
-    "  • User corrected your workflow, approach, or sequence of steps. Encode the correction as a "
-    "pitfall or explicit step in the skill that governs that class of task.\n"
-    "  • Non-trivial technique, fix, workaround, debugging path, or tool-usage pattern emerged "
-    "that a future session would benefit from. Capture it.\n"
-    "  • A skill that got loaded or consulted this session turned out to be wrong, missing a step, "
-    "or outdated. Patch it NOW.\n\n"
-    "Preference order — prefer the earliest action that fits, but do pick one when a signal above "
-    "fired:\n"
+# FORK-BEGIN skill-review-lesson-policy-skill-signals
+    _LESSON_POLICY_BLOCK +
+# FORK-END skill-review-lesson-policy-skill-signals
     "  1. UPDATE A CURRENTLY-LOADED SKILL. Look back through the conversation for skills the user "
     "loaded via /skill-name or you read via skill_view. If any of them covers the territory of the "
     "new learning, PATCH that one first (re-load it with skill_view during this review — see "
@@ -602,17 +608,14 @@ _SKILL_REVIEW_PROMPT = (
     "skill_view just returned. Creating a brand-new skill or adding a NEW supporting file needs no "
     "prior read. If a write is refused with a read-before-write error, call skill_view for the "
     "named target once and retry the write once; do not loop.\n\n"
-    "User-preference embedding (important): when the user expressed a style/format/workflow "
-    "preference, the update belongs in the SKILL.md body, not just in memory. Memory captures 'who "
-    "the user is and what the current situation and state of your operations are'; skills capture "
-    "'how to do this class of task for this user'. When they complain about how you handled a "
-    "task, the skill that governs that task needs to carry the lesson.\n\n"
+# FORK-BEGIN skill-review-lesson-policy-skill-preferences
+    "Put standing task preferences in the governing SKILL.md.\n\n"
+# FORK-END skill-review-lesson-policy-skill-preferences
     "If you notice two existing skills that overlap, note it in your reply — the background "
     "curator handles consolidation at scale. Never delete a skill here.\n\n"
     "Do NOT capture" + _DO_NOT_CAPTURE_BLOCK +
 # FORK-BEGIN skill-review-lesson-policy-skill-close
-    "If the session ran as its skills describe, with no correction, deviation, or new technique, "
-    "say 'Nothing to save.' and stop. Otherwise, act."
+    "If no new lesson qualifies, say 'Nothing to save.' and stop."
 # FORK-END skill-review-lesson-policy-skill-close
 )
 
@@ -627,15 +630,9 @@ _COMBINED_REVIEW_PROMPT = (
     "Target shape of the skill library: CLASS-LEVEL skills with a SKILL.md of always-on rules and a "
     "small `references/` set of topical depth — not narrow one-session skills, and not an umbrella "
     "hoarding a references/ file per session.\n\n" + _LESSON_LAYER_BLOCK +
-    "Signals that warrant a skill update (any one is enough):\n"
-    "  • User corrected your style, tone, format, legibility, verbosity, or approach. Frustration "
-    "is a FIRST-CLASS skill signal, not just a memory signal. 'stop doing X', 'don't format like "
-    "this', 'I hate when you Y' — embed the lesson in the skill that governs that task so the next "
-    "session starts fixed.\n"
-    "  • Non-trivial technique, fix, workaround, or debugging path emerged.\n"
-    "  • A skill that was loaded or consulted turned out wrong, missing, or outdated — patch it "
-    "now.\n\n"
-    "Preference order for skills — pick the earliest that fits:\n"
+# FORK-BEGIN skill-review-lesson-policy-combined-signals
+    _LESSON_POLICY_BLOCK +
+# FORK-END skill-review-lesson-policy-combined-signals
     "  1. UPDATE A CURRENTLY-LOADED SKILL. Check what skills were loaded via /skill-name or "
     "skill_view in the conversation. If one of them covers the learning, PATCH it first (re-load "
     "it with skill_view during this review — see Read-before-write below). It was in play; it's "
@@ -656,18 +653,17 @@ _COMBINED_REVIEW_PROMPT = (
     "file. Content quoted earlier in the transcript does NOT count — base the write on what "
     "skill_view just returned. New skills and NEW supporting files need no prior read. On a "
     "read-before-write refusal: view the named target once, retry the write once, do not loop.\n\n"
-    "User-preference embedding: when the user complains about how you handled a task, update the "
-    "skill that governs that task rather than memory. Memory says 'who the user is and "
-    "what the current situation and state of your operations are'; skills say 'how to do this "
-    "class of task for this user'. A user-preference lesson lives in exactly ONE place: the skill "
-    "that governs the task when one exists, USER.md only for cross-cutting preferences no skill "
-    "owns — never both. Duplicating it is how a memory file ends up restating SKILL.md until both "
-    "hit their size limits.\n\n"
+# FORK-BEGIN skill-review-lesson-policy-combined-preferences
+    "Keep standing task preferences in the governing SKILL.md. Use USER.md only for standing "
+    "cross-cutting preferences no skill owns; never both.\n\n"
+# FORK-END skill-review-lesson-policy-combined-preferences
     "If you notice overlapping existing skills, mention it — the background curator handles "
     "consolidation. Never delete a skill here.\n\n"
     "Do NOT capture as skills" + _DO_NOT_CAPTURE_BLOCK +
-    "Act on whichever of the two dimensions has real signal. If genuinely nothing stands out on "
-    "either, say 'Nothing to save.' and stop — but don't reach for that conclusion as a default."
+# FORK-BEGIN skill-review-lesson-policy-combined-close
+    "Act only on qualifying lessons or grounded memory. If neither qualifies, say 'Nothing to "
+    "save.' and stop."
+# FORK-END skill-review-lesson-policy-combined-close
 )
 
 
