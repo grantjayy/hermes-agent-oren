@@ -336,10 +336,25 @@ class _Collector:
         )
         if not events:
             return None
-        task = self.kb.get_task(conn, sub["task_id"])
+# FORK-BEGIN completion-wake-batches-claim
+        # The claim already moved the cursor. A read after it that fails puts the cursor back (compare-and-set:
+        # a later claim's progress stands), so the next tick claims these events again instead of losing them.
+        from gateway.completion_batches import run_handoffs
+        try:
+            task = self.kb.get_task(conn, sub["task_id"])
+            handoffs = run_handoffs(self.kb, conn, sub["task_id"], events)
+        except Exception:
+            logger.warning("kanban notifier: reading %s after its claim failed; the claim is rewound for the next tick",
+                           sub["task_id"])
+            _kbn().rewind_notify_cursor(conn, task_id=sub["task_id"], platform=sub["platform"], chat_id=sub["chat_id"],
+                                        thread_id=sub.get("thread_id") or "", claimed_cursor=cursor,
+                                        old_cursor=old_cursor)
+            raise
         logger.debug("kanban notifier: claimed %d event(s) for %s on board %s cursor %s→%s",
                      len(events), sub["task_id"], slug, old_cursor, cursor)
-        return {"sub": sub, "old_cursor": old_cursor, "cursor": cursor, "events": events, "task": task, "board": slug}
+        return {"sub": sub, "old_cursor": old_cursor, "cursor": cursor, "events": events, "task": task, "board": slug,
+                "handoffs": handoffs}
+# FORK-END completion-wake-batches-claim
 
     def collect_board(self, slug: str) -> None:
         """Claim events on one board, appending delivery dicts to ``deliveries``."""
@@ -687,9 +702,14 @@ class _KanbanNotification:
             if not profile_exists(self.sub_profile):
                 raise RuntimeError(f"Kanban wake profile {self.sub_profile!r} no longer exists")
         async with _async_profile_runtime_scope(self.runner._resolve_profile_home_for_source(_source)):
+# FORK-BEGIN completion-wake-batches-wake
+            # A FIFO admission takes each event of this wake as its own result (``kanban_items``); any other
+            # path delivers the bounded text above.
+            from gateway.completion_batches import kanban_items
             await deliver_wake(self.adapter, text=self.synth, session_id=self.session_key, source=_source,
                                notification_category="diagnostic" if self.wake_diagnostic else "result",
-                               display_text=self.synth.partition("\n")[0])
+                               display_text=self.synth.partition("\n")[0], batch=kanban_items(self))
+# FORK-END completion-wake-batches-wake
         self._log_woke()
 
     async def _send_event(self, ev: Any, msg: str) -> bool:

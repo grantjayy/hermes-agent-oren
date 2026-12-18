@@ -249,4 +249,7 @@ def folded_payload(payload: dict) -> dict:
     and earlier identities riding the batch, so no fold stores them twice."""
     payload['text'] = FOLDED_COMPLETION_TEXT
     automation_descriptor(payload).pop('identities', None)
+# FORK-BEGIN completion-wake-batches-folded
+    automation_descriptor(payload).pop('batch', None)
+# FORK-END completion-wake-batches-folded
     return payload

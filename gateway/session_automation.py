@@ -117,6 +117,10 @@ async def admit_process_notice(runner, authority, adapter, event, evt):
             return await authority.admit_automation(adapter, event, identity, replaces=evt['_replaces'])
     if evt.get('type') != 'completion':
         return await authority.admit_automation(adapter, event, identity)
+# FORK-BEGIN completion-wake-batches-member
+    from gateway.completion_batches import process_batch
+    process_batch(event, evt)
+# FORK-END completion-wake-batches-member
     async with _heartbeat_lock(runner):
         receipt = await _admit_folded_completion(authority, adapter, event, evt, identity)
         await withdraw_process_ticks(runner, evt)
@@ -162,6 +166,11 @@ def _waiting_completion(authority, evt, event):
     tail = queued[-1] if queued else None
     if tail is None or tail.principal_id != 'automation:' + entry.session_key:
         return None
+# FORK-BEGIN completion-wake-batches-tail
+    from gateway.completion_batches import BATCH_KEY, compatible
+    if BATCH_KEY in event.metadata:
+        return {**admission_row(tail), '_skip': skip} if compatible(authority, entry, tail, event) else None
+# FORK-END completion-wake-batches-tail
     if [identity[0] for identity in _identities([tail.request_id])] != ['completion']:
         return None
     descriptor = _descriptor(tail.payload)
@@ -179,6 +188,11 @@ _FOLD_HEADER_RE = re.compile(r'\[IMPORTANT: \d+ background process results arriv
 
 
 def _fold_completion(event, waiting, identity):
+# FORK-BEGIN completion-wake-batches-fold
+    from gateway.completion_batches import BATCH_KEY, fold
+    if BATCH_KEY in event.metadata:
+        return fold(event, waiting, identity)
+# FORK-END completion-wake-batches-fold
     from gateway.run_notifications import INTERNAL_NOTIFICATION_FOOTER, _mark_internal_notification
     from agent.completion_notices.rendering import process_completion_display_text
     descriptor = _descriptor(waiting['payload'])
@@ -416,7 +430,10 @@ def automation_display_metadata(metadata):
 _AUTOMATION_METADATA = frozenset({'gateway_session_key', 'gateway_session_id', 'automation_identities',
     'turn_author', 'notification_origin', 'original_trigger_message_id', 'notification_category',
     'display_kind', 'display_text', 'gateway_proven_session_id', 'gateway_completion_ids', 'heartbeat_tick',
-    'completion_wakes_parent', 'completion_resumes_parent', 'requester_user_id', 'plugin_card'})
+# FORK-BEGIN completion-wake-batches-metadata
+    'completion_wakes_parent', 'completion_resumes_parent', 'requester_user_id', 'plugin_card',
+    'completion_batch'})
+# FORK-END completion-wake-batches-metadata
 
 
 def admission_display(payload):
@@ -537,6 +554,10 @@ def snapshot_automation(authority, adapter, event, identity):
         raise AuthorityRefusal('invalid_params')
     notification = (automation_notification_metadata(event.metadata) | automation_display_metadata(event.metadata)
                     | _tick_metadata(event.metadata))
+# FORK-BEGIN completion-wake-batches-native
+    from gateway.completion_batches import batch_metadata
+    notification |= batch_metadata(event.metadata, identity, event.text)
+# FORK-END completion-wake-batches-native
     entry = _owner(runner, event, authority)
     from gateway.session_detached import detached_route_of
     if event.source.platform == Platform.LOCAL or detached_route_of(event.source):
@@ -698,6 +719,10 @@ def snapshot_local_automation(authority, adapter, event, identity, entry):
         descriptor['identities'] = sorted(set(event.metadata['automation_identities']))
     if getattr(event, '_heartbeat_session_id', None):
         descriptor['heartbeat'] = event._heartbeat_session_id
+# FORK-BEGIN completion-wake-batches-local
+    from gateway.completion_batches import batch_metadata
+    descriptor.update(batch_metadata(event.metadata, identity, event.text))
+# FORK-END completion-wake-batches-local
     return {'text': event.text, 'local_automation_v1': descriptor}, entry
 
 
@@ -766,6 +791,11 @@ async def admit_automation(authority, adapter, event, identity, replaces=None, f
     if replaces is not None:
         def admitted(row, admitted=admitted):
             if replaced:  # cancelled in the committed write; an exact replay cancels nothing
+# FORK-BEGIN completion-wake-batches-hold
+                if fold is not None:
+                    from gateway.completion_batches import inherit_hold
+                    inherit_hold(authority, ref, row['payload'], row['request_id'])
+# FORK-END completion-wake-batches-hold
                 authority._settle_cancelled(ref, replaces)
             return admitted(row)
     store, payload = authority_persistence(authority), deepcopy(payload)
@@ -840,11 +870,20 @@ async def move_route_wakes(runner, session_key, old_session_id):
         return
     store = authority_persistence(authority)
     rows = await asyncio.to_thread(store.admissions.list, session_id=old.session_id)
+# FORK-BEGIN completion-wake-batches-reset
+    from gateway.completion_batches import carry_kanban_members, record_route_reset
+    await record_route_reset(store, old, new)
+    stopped = []  # the rotation's refused batch carries: later batches stay queued behind them
+# FORK-END completion-wake-batches-reset
     if any(row.status == 'unknown' for row in rows):
         return
     actor = SessionActor('messaging-control', authority.profile_id, frozenset({'session:submit', 'session:control'}), 'reset')
     for row in rows:
         automation = row.payload.get('native_text_v1', {}).get('automation', {})
+# FORK-BEGIN completion-wake-batches-rotation
+        if await carry_kanban_members(authority, store, row, old, new, session_key, stopped):
+            continue
+# FORK-END completion-wake-batches-rotation
         identity = json.loads(row.request_id) if automation and row.request_id.startswith('[') else None
         if (row.status != 'queued' or row.principal_id != 'automation:' + session_key
                 or not isinstance(identity, list) or identity[:1] not in ([p] for p in _ROUTE_WAKE_PRODUCERS)):
@@ -942,9 +981,13 @@ async def reset_and_rehome_messages(runner, session_key, old_session_id):
             store.sessions.create(NewSession(session_id=new.session_id, source=chat_source.platform.value))
         # An admission that reserved the old route before this rotation commits after it.
         authority.rotated_owners[old.session_id] = session_key
+# FORK-BEGIN completion-wake-batches-exhaustion-order
+        from gateway.completion_batches import carried_with_messages
+        carry = carried_with_messages(store, old, new, session_key)
         return entry, new, store.admissions.rehome_queued(
             epoch=authority.epoch, old_session_id=old.session_id,
-            new_session_id=new.session_id, principal_prefix='messaging:')
+            new_session_id=new.session_id, principal_prefix='messaging:', carry=carry)
+# FORK-END completion-wake-batches-exhaustion-order
 
     async def fence(result):
         # In the write's own task step, before any later ordered admission schedules the fresh FIFO.
@@ -1026,7 +1069,10 @@ async def admit_route_wake(runner, adapter, source, text, producer, metadata=Non
                                                             **(metadata or {})})
         event._heartbeat_session_id = heartbeat_session_id
         restore_origin(event, {'identity': identity})
-        await authority.admit_automation(adapter, event, identity, replay=replay, coalesce=coalesce)
+# FORK-BEGIN completion-wake-batches-route-local
+        from gateway.completion_batches import admit_wake
+        await admit_wake(runner, authority, adapter, event, identity, replay=replay, coalesce=coalesce)
+# FORK-END completion-wake-batches-route-local
         return True
     from gateway.session_envelope import restore_native
     envelope = committed_route_envelope(authority, entry)
@@ -1043,6 +1089,9 @@ async def admit_route_wake(runner, adapter, source, text, producer, metadata=Non
         event._stop_epoch = stop_epoch  # ty: ignore[missing-attribute]  # transient, like _as_fifo_turn
     # A heartbeat-form wake (``/loop … --later --forever``) delivers as quietly as a heartbeat did.
     event._heartbeat_session_id = heartbeat_session_id
+# FORK-BEGIN completion-wake-batches-route-native
     restore_origin(event, {'identity': identity})
-    await authority.admit_automation(adapter, event, identity, replay=replay, coalesce=coalesce)
+    from gateway.completion_batches import admit_wake
+    await admit_wake(runner, authority, adapter, event, identity, replay=replay, coalesce=coalesce)
     return True
+# FORK-END completion-wake-batches-route-native

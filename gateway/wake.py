@@ -133,7 +133,9 @@ def _local_receipt(source: Any, display_text: str) -> dict:
 
 async def deliver_wake(adapter: Any, *, text: str, session_id: str = "", source: Any = None,
                        notification_category: str = "result", profile: Optional[str] = None,
-                       display_text: str = "") -> None:
+# FORK-BEGIN completion-wake-batches-signature
+                       display_text: str = "", batch: Optional[list] = None) -> None:
+# FORK-END completion-wake-batches-signature
     """Deliver a wake turn to the session behind ``adapter``. ``session_id`` is the RAW session id
     (``X-Hermes-Session-Id`` / state.db key) — required for non-push adapters. ``source`` is the
     ``SessionSource`` for the synthetic event — required for push-capable adapters. ``profile``
@@ -152,8 +154,13 @@ async def deliver_wake(adapter: Any, *, text: str, session_id: str = "", source:
             from persistence.core.errors import AuthorityRefusal
             category = {"notification_category": notification_category} if notification_category != "result" else {}
             try:
-                if await admit_route_wake(runner, adapter, source, text, "kanban-wake",
-                                          category | _local_receipt(source, display_text)):
+# FORK-BEGIN completion-wake-batches-admit
+                # ``batch``: one item per Kanban event, admitted under its own stable id (``admit_kanban_items``).
+                from gateway.completion_batches import admit_kanban_items
+                if await (admit_kanban_items(runner, adapter, source, category, batch) if batch else
+                          admit_route_wake(runner, adapter, source, text, "kanban-wake",
+                                           category | _local_receipt(source, display_text))):
+# FORK-END completion-wake-batches-admit
                     return  # committed to the session FIFO: never interrupts the admitted turn
             except AuthorityRefusal as exc:
                 raise WakeNotAccepted(str(exc), reason=exc.reason) from exc
