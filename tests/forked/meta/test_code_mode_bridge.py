@@ -12,9 +12,6 @@ import json
 import logging
 import threading
 from contextlib import ExitStack
-from dataclasses import dataclass
-from types import SimpleNamespace
-from typing import Any
 from unittest.mock import patch
 
 import pytest
@@ -22,17 +19,24 @@ import pytest
 # Load the tool registry before tools.code_kernel: importing the kernel first enters a cycle
 # (code_kernel -> code_execution_rpc -> calls -> schemas -> discovery -> code_execution_tool).
 from tools.calls import handle_function_call
-from agent.context_engine import ContextEngine
-from agent.memory_provider import MemoryProvider
+from tests.forked.meta.code_mode_bridge import fixtures as harness
+from tests.forked.meta.code_mode_bridge.fixtures import (
+    BRIDGE, ENGINE_READ, ENVELOPE_END, HELD_WAIT_S, INVENTORY, MEMORY_SEARCH, OUTSIDE, PROVIDER_TOOLSETS,
+    SESSION_TOOLSETS, SKILL_CATEGORIES, STOCK, CodeModeEngine, CodeModeMemory, _batch, _bridged, _CatalogInstaller,
+    _cell, _cell_reads, _child_events, _configure, _description, _direct_read, _held, _HostWait, _model_facing,
+    _names, _onboarding_session, _printed, _run_batch, _run_cell, _saved_batch, _saved_reads, _session_tools,
+    _stored_and_replayed, _thread_recorder, _turn_call,
+)
 
-SESSION_TOOLSETS = ["code_execution", "codemodeprobe"]
-INVENTORY = "codemode_probe_inventory"
-OUTSIDE = "codemode_probe_outside"
-BRIDGE = ("tool_search", "tool_describe", "tool_call")
-STOCK = {
-    "north": [{"sku": "bolt", "qty": 2}, {"sku": "nut", "qty": 40}, {"sku": "washer", "qty": 4}],
-    "south": [{"sku": "gear", "qty": 1}],
-}
+# Bound by assignment, which registers them for this module's tests: an imported name that a test
+# parameter shadows would count as a redefinition (F811).
+probes = harness.probes
+turn_agent = harness.turn_agent
+provider_session = harness.provider_session
+onboarding_store = harness.onboarding_store
+desktop_window = harness.desktop_window
+skills_probe = harness.skills_probe
+core_tool_double = harness.core_tool_double
 
 ROUNDTRIP = """
 import json
@@ -51,124 +55,6 @@ import hermes_tools
 print(json.dumps(sorted(n for n in ("tool_search", "tool_describe", "tool_call", "read_file")
                         if callable(getattr(hermes_tools, n, None)))))
 """
-
-
-@pytest.fixture
-def probes(monkeypatch):
-    """Two harmless local read tools: one in the session's toolsets, one outside them."""
-    from tools.registry import invalidate_check_fn_cache, registry
-
-    calls = []
-
-    def _inventory(args, **kw):
-        calls.append((INVENTORY, dict(args), kw.get("task_id"), kw.get("session_id")))
-        if args.get("warehouse") == "offline":
-            return json.dumps({"error": "warehouse offline"})
-        return json.dumps({"items": STOCK.get(args.get("warehouse"), [])})
-
-    def _outside(args, **kw):
-        calls.append((OUTSIDE, dict(args), kw.get("task_id"), kw.get("session_id")))
-        return json.dumps({"secret": "outside the session"})
-
-    registry.register(
-        name=INVENTORY, toolset="codemodeprobe", handler=_inventory,
-        schema={"name": INVENTORY, "description": "Probe warehouse inventory: stock rows for one warehouse.",
-                "parameters": {"type": "object", "properties": {"warehouse": {"type": "string"}},
-                               "required": ["warehouse"]}})
-    registry.register(
-        name=OUTSIDE, toolset="codemodeoutside", handler=_outside,
-        schema={"name": OUTSIDE, "description": "Probe warehouse inventory outside the session.",
-                "parameters": {"type": "object", "properties": {}}})
-    invalidate_check_fn_cache()
-    monkeypatch.setenv("TERMINAL_ENV", "local")
-    from tools.code_kernel import shutdown_all_kernels
-    shutdown_all_kernels()
-    try:
-        yield calls
-    finally:
-        shutdown_all_kernels()
-        registry.deregister(INVENTORY)
-        registry.deregister(OUTSIDE)
-        invalidate_check_fn_cache()
-
-
-def _configure(extra, *, defer=None, context_engine=None, sections=None, **code_execution):
-    """Write the real profile config the session reads; ``extra`` is the opt-in value verbatim,
-    ``defer`` an explicit Tool Search defer list, ``context_engine`` the ``context.engine`` name and
-    ``sections`` any further top-level config sections."""
-    from hermes_cli.config import get_config_path
-    from tools.schemas import _clear_tool_defs_cache
-    section = {"mode": "strict", "timeout": 120, **code_execution}
-    if extra is not ...:
-        section["extra_allowed_tools"] = extra
-    config: dict[str, Any] = {"code_execution": section, **(sections or {})}
-    if defer is not None:
-        config["tools"] = {"tool_search": {"defer": defer}}
-    if context_engine is not None:
-        config["context"] = {"engine": context_engine}
-    # JSON is valid YAML; the config loader parses it like any hand-written config.yaml.
-    get_config_path().write_text(json.dumps(config), encoding="utf-8")
-    _clear_tool_defs_cache()
-
-
-def _session_tools(toolsets=SESSION_TOOLSETS):
-    """The tool list the model sees for this session (what AIAgent turns into valid_tool_names)."""
-    from tools.schemas import get_tool_definitions
-    return get_tool_definitions(enabled_toolsets=toolsets, quiet_mode=True)
-
-
-def _run_cell(code, *, enabled_tools, toolsets=SESSION_TOOLSETS):
-    return json.loads(handle_function_call(
-        "execute_code", {"code": code, "reset": True}, task_id="code-mode-task", session_id="code-mode-session",
-        turn_id="code-mode-turn", enabled_tools=enabled_tools, enabled_toolsets=toolsets))
-
-
-def _names(tool_defs):
-    return [t["function"]["name"] for t in tool_defs]
-
-
-def _description(tool_defs):
-    return next(t["function"]["description"] for t in tool_defs if t["function"]["name"] == "execute_code")
-
-
-@pytest.fixture
-def turn_agent(probes, monkeypatch, request):
-    """A real AIAgent on SESSION_TOOLSETS (or the toolsets passed as an indirect parameter) with the
-    opt-in on, plus the pre/post_tool_call events that plugin hook callbacks receive:
-    (event, tool, tool_call_id, api_request_id, session_id)."""
-    from hermes_cli import plugins
-    from run_agent import AIAgent
-    toolsets = getattr(request, "param", SESSION_TOOLSETS)
-    _configure(list(BRIDGE))
-    events = []
-
-    def _observer(event):
-        def _record(**kw):
-            events.append((event, kw["tool_name"], kw.get("tool_call_id"), kw.get("api_request_id"),
-                           kw.get("session_id")))
-        return _record
-
-    manager = plugins.get_plugin_manager()
-    plugins.has_hook("post_tool_call")  # settle lazy discovery before installing the observers
-    monkeypatch.setattr(manager, "_hooks", {"pre_tool_call": [_observer("pre")],
-                                            "post_tool_call": [_observer("post")]})
-    with patch("agent.process_bootstrap.OpenAI"):
-        agent = AIAgent(api_key="test", base_url="https://openrouter.ai/api/v1",
-                        quiet_mode=True, skip_context_files=True, skip_memory=True,
-                        enabled_toolsets=toolsets)
-    agent._current_turn_id, agent._current_api_request_id = "code-mode-turn", "code-mode-request"
-    assert {"execute_code", *BRIDGE} <= agent.valid_tool_names
-    return agent, events
-
-
-def _turn_call(agent, name, args, call_id):
-    """One model tool call through the agent's real executor; returns the JSON head of the result
-    the model would read (loop notes may follow it)."""
-    messages = []
-    call = SimpleNamespace(id=call_id, type="function",
-                           function=SimpleNamespace(name=name, arguments=json.dumps(args)))
-    agent._execute_tool_calls(SimpleNamespace(content="", tool_calls=[call]), messages, "code-mode-task")
-    return json.JSONDecoder().raw_decode(messages[-1]["content"])[0]
 
 
 def test_script_searches_describes_and_calls_a_deferred_tool_and_filters_in_python(probes):
@@ -348,23 +234,6 @@ def test_a_nested_call_reports_its_own_hooks_once_under_the_turns_identity(turn_
         ("post", INVENTORY, "cell-1#1", "code-mode-request", session),
         ("post", "execute_code", "cell-1", "code-mode-request", session),
     ]
-
-
-def _direct_read(agent, warehouse, call_id):
-    return _turn_call(agent, "tool_call", {"name": INVENTORY, "arguments": {"warehouse": warehouse}}, call_id)
-
-
-def _cell_reads(agent, warehouses, call_id, *, then=""):
-    """One cell that prints the raw result of each read in order, then runs ``then``."""
-    code = ("import json\nfrom hermes_tools import tool_call\n"
-            f"for w in {list(warehouses)!r}:\n    print(json.dumps(tool_call({INVENTORY!r}, {{'warehouse': w}})))\n"
-            + then)
-    return _turn_call(agent, "execute_code", {"code": code, "reset": True}, call_id)
-
-
-def _printed(result):
-    assert result["status"] == "success", result
-    return [json.loads(line) for line in result["output"].splitlines() if line.strip()]
 
 
 def test_nested_repeats_run_past_the_turns_loop_threshold_and_stop_at_the_cell_budget(turn_agent, probes):
@@ -569,175 +438,7 @@ def test_a_remote_backend_ships_only_the_seven_tool_module_with_the_opt_in_on(pr
     assert not [name for name in BRIDGE if f"def {name}(" in module]
 
 
-ENGINE_READ = "codemode_context_read"
-MEMORY_SEARCH = "codemode_memory_search"
-PROVIDER_TOOLSETS = [*SESSION_TOOLSETS, "memory", "context_engine"]
 LEDGER_QUERY = ["codemode ledger"]
-
-
-def _query_tool(name, description):
-    return {"name": name, "description": description, "parameters": {
-        "type": "object", "properties": {"query": {"type": "string"}}, "required": ["query"]}}
-
-
-class CodeModeEngine(ContextEngine):
-    """A neutral context engine with one read tool. It records each call, the messages list it was
-    handed and the user markers in that list at call time; query "offline" raises."""
-    name = "codemode-engine"
-
-    def __init__(self):
-        self.calls = []
-
-    def update_from_response(self, usage):
-        pass
-
-    def should_compress(self, prompt_tokens=None):
-        return False
-
-    def compress(self, messages, current_tokens=None, **kwargs):
-        return messages
-
-    def get_tool_schemas(self):
-        schema = _query_tool(ENGINE_READ, "Codemode ledger recall: archived turn lines matching a query.")
-        schema["parameters"]["properties"]["mode"] = {"type": "string", "enum": ["fast", "full"]}
-        return [schema]
-
-    def handle_tool_call(self, name, args, **kwargs):
-        messages = kwargs.get("messages")
-        self.calls.append(SimpleNamespace(
-            name=name, args=dict(args), messages=messages,
-            markers=[m.get("content") for m in messages or [] if m.get("role") == "user"]))
-        if args.get("query") == "offline":
-            raise RuntimeError("ledger offline")
-        return json.dumps({"engine": self.name, "query": args.get("query")})
-
-
-class CodeModeMemory(MemoryProvider):
-    """A neutral memory provider with one search tool; records each call with its kwargs."""
-    name = "codemode-memory"
-
-    def __init__(self):
-        self.calls = []
-        self.writes = []
-
-    def is_available(self):
-        return True
-
-    def initialize(self, session_id, **kwargs):
-        pass
-
-    def on_memory_write(self, action, target, content, metadata=None):
-        self.writes.append((action, target, content, (metadata or {}).get("tool_call_id")))
-
-    def get_tool_schemas(self):
-        return [_query_tool(MEMORY_SEARCH, "Codemode ledger memory search: stored facts matching a query.")]
-
-    def handle_tool_call(self, name, args, **kwargs):
-        self.calls.append((name, dict(args), dict(kwargs)))
-        return json.dumps({"memory": self.name, "query": args.get("query")})
-
-
-@dataclass
-class ProviderSession:
-    agent: Any
-    engine: CodeModeEngine
-    memory: CodeModeMemory
-    events: list
-
-
-@pytest.fixture
-def provider_session(probes, monkeypatch):
-    """Builds real AIAgents whose context engine and memory provider are the neutral stubs above, with
-    both stub tools named in tools.tool_search.defer and the opt-in on. ``events`` (shared by every
-    agent built) records the pre_tool_call, on_tool_start and post_tool_call hook payloads."""
-    from agent.memory_manager import MemoryManager
-    from hermes_cli import plugins
-    from run_agent import AIAgent
-    events = []
-
-    def _observer(event):
-        def _record(**kw):
-            events.append({"event": event, "tool": kw["tool_name"], "id": kw.get("tool_call_id"),
-                           "request": kw.get("api_request_id"), "session": kw.get("session_id"),
-                           "task": kw.get("task_id"), "status": kw.get("status")})
-        return _record
-
-    manager = plugins.get_plugin_manager()
-    plugins.has_hook("post_tool_call")  # settle lazy discovery before installing the observers
-    monkeypatch.setattr(manager, "_hooks", {"pre_tool_call": [_observer("pre")],
-                                            "on_tool_start": [_observer("start")],
-                                            "post_tool_call": [_observer("post")]})
-
-    def build(toolsets=PROVIDER_TOOLSETS, *, defer=(ENGINE_READ, MEMORY_SEARCH), platform=None, sections=None,
-              gateway_session_key=None, **code_execution):
-        _configure(list(BRIDGE), defer=list(defer), context_engine=CodeModeEngine.name, sections=sections,
-                   **code_execution)
-        engine, memory, memory_manager = CodeModeEngine(), CodeModeMemory(), MemoryManager()
-        memory_manager.add_provider(memory)
-        monkeypatch.setattr("plugins.context_engine.load_context_engine", lambda _name: engine)
-        with patch("agent.process_bootstrap.OpenAI"):
-            agent = AIAgent(api_key="test", base_url="https://openrouter.ai/api/v1", quiet_mode=True,
-                            skip_context_files=True, skip_memory=False, memory_manager=memory_manager,
-                            enabled_toolsets=list(toolsets), platform=platform,
-                            gateway_session_key=gateway_session_key)
-        agent._current_turn_id, agent._current_api_request_id = "code-mode-turn", "code-mode-request"
-        assert set(BRIDGE) <= agent.valid_tool_names
-        assert ("execute_code" in agent.valid_tool_names) is ("execute_code" not in defer)
-        return ProviderSession(agent, engine, memory, events)
-
-    return build
-
-
-def _run_batch(agent, name, args, call_id, marker, *, task_id="code-mode-task"):
-    """One model tool call through the agent's real executor, in a batch whose messages list carries
-    ``marker``; returns that messages list (its last row is the tool result the model reads)."""
-    messages = [{"role": "user", "content": marker}]
-    call = SimpleNamespace(id=call_id, type="function",
-                           function=SimpleNamespace(name=name, arguments=json.dumps(args)))
-    agent._execute_tool_calls(SimpleNamespace(content="", tool_calls=[call]), messages, task_id)
-    return messages
-
-
-def _batch(agent, name, args, call_id, marker, *, task_id="code-mode-task", external=None):
-    """``_run_batch``; returns (the JSON head of the result the model reads, that messages list).
-    ``external`` names the source of the external-data envelope the result must carry (else none)."""
-    messages = _run_batch(agent, name, args, call_id, marker, task_id=task_id)
-    return json.JSONDecoder().raw_decode(_model_facing(messages[-1]["content"], external))[0], messages
-
-
-ENVELOPE_END = "\n</untrusted_tool_result>"
-
-
-def _model_facing(content, external):
-    """The result text the model reads inside the native external-data envelope when ``external``
-    names its source (the envelope must be there), else the content itself (it must not be)."""
-    if external is None:
-        assert not content.startswith("<untrusted_tool_result"), content[:300]
-        return content
-    head = f'<untrusted_tool_result source="{external}">\nThe following content was retrieved from an external source.'
-    assert content.startswith(head) and content.endswith(ENVELOPE_END), content[:300]
-    return content[:-len(ENVELOPE_END)].split("\n\n", 1)[1]
-
-
-def _bridged(name, arguments):
-    return {"calls": [{"name": name, "arguments": arguments}]}
-
-
-def _cell(agent, lines, call_id, marker, *, reset=True, deferred=False, task_id="code-mode-task", external=None):
-    """One execute_code cell that imports the helpers and prints each expression in ``lines`` as one
-    JSON line; ``deferred`` starts it through a top-level tool_call and ``external`` is as in ``_batch``.
-    Returns (the parsed printed values, the execute_code result, the batch messages)."""
-    code = ("import json\nfrom hermes_tools import tool_search, tool_describe, tool_call\n"
-            + "".join(f"print(json.dumps({line}))\n" for line in lines))
-    args = {"code": code, "reset": reset}
-    name, args = ("tool_call", _bridged("execute_code", args)) if deferred else ("execute_code", args)
-    result, messages = _batch(agent, name, args, call_id, marker, task_id=task_id, external=external)
-    assert result.get("status") == "success", result
-    return [json.loads(line) for line in result["output"].splitlines() if line.strip()], result, messages
-
-
-def _child_events(events, cell_id):
-    return [(e["event"], e["tool"], e["id"]) for e in events if str(e["id"] or "").startswith(f"{cell_id}#")]
 
 
 def test_a_cell_finds_describes_and_calls_deferred_engine_and_memory_tools_like_the_session(provider_session):
@@ -1014,19 +715,6 @@ def test_routed_cell_calls_count_against_the_cell_budget(provider_session):
     assert result["tool_calls_made"] == 2
 
 
-def _thread_recorder(answer):
-    """A GUI callback that records each payload, the thread it ran on and the approval session key
-    there, and returns ``answer(payload)``."""
-    def callback(*args):
-        from approval.context import get_current_session_key
-        payload = args[0] if args else None
-        callback.seen.append({"payload": payload, "thread": threading.current_thread().name,
-                              "session_key": get_current_session_key(default="")})
-        return answer(payload)
-    callback.seen = []
-    return callback
-
-
 def test_deferred_agent_loop_tools_run_through_the_session_from_a_cell(provider_session, monkeypatch):
     session = provider_session([*PROVIDER_TOOLSETS, "todo", "session_search", "delegation"],
                                defer=(ENGINE_READ, MEMORY_SEARCH, "todo_list", "session_search", "memory",
@@ -1162,52 +850,22 @@ def test_a_cell_catalog_install_waits_on_the_sessions_card_and_installs_only_app
     assert states["neutral-no"] == "skipped" and states["neutral-yes"] != "skipped"
 
 
-class _CatalogInstaller:
-    """The host side of a catalog row: two neutral plugin entries and a recording installer."""
-
-    def __init__(self):
-        self.installs = []
-
-    def plugin_entry(self, name):
-        return SimpleNamespace(name=name, repo=f"https://example.test/{name}", sha="a" * 40, subdir="",
-                               tier="official", description=f"Neutral {name}.", requires_hermes="", platforms=[],
-                               capabilities=SimpleNamespace(requires_env=[])) if name.startswith("neutral") else None
-
-    def refuse(self, entry):
-        pass
-
-    def install_plugin(self, name, *, force, enable, ref, on_step):
-        self.installs.append({"name": name})
-        return {"ok": True, "plugin_name": name, "missing_env": [], "activation": {"live_now": {"mcp_servers": [],
-                                                                                             "skills": []}}}
-
-    def skill_meta(self, identifier):
-        return None
-
-    def install_skill(self, identifier, *, force, source=None):
-        raise AssertionError("no skill in this test")
+def _card_cell(after, beat="theme"):
+    """A cell that asks one setup card and then writes what it got to ``after``: the file exists only if
+    Python went on after the call."""
+    return ("import json, pathlib\nfrom hermes_tools import tool_call\n"
+            f"settled = tool_call('setup_beat', {{'beat': {beat!r}, 'question': 'Pick one.'}})\n"
+            f"pathlib.Path({str(after)!r}).write_text(json.dumps(settled))\n")
 
 
-@pytest.fixture
-def onboarding_store(monkeypatch):
-    monkeypatch.setattr("hermes_cli.onboarding_run.set_run", lambda *a, **k: None)
-    monkeypatch.setattr("tools.setup_beat_tool._PRESENT", {"connectors": lambda: {"connected": []},
-                                                            "plugins": lambda: {"installed": []}})
-    monkeypatch.setattr("tools.setup_beat_tool._connector_slugs", lambda: None)
+# A cell its card call ended: the call settled and counted, then the turn ended as a new message ends it,
+# with no reply Python could go on from.
+ENDED_BY_CARD = {"status": "interrupted", "output": "[execution interrupted — user sent a new message]",
+                 "exit_code": -1, "tool_calls_made": 1}
 
 
-def _onboarding_session(provider_session):
-    from agent import onboarding_record
-    from session_rules.onboarding_flow import Facts
-    session = provider_session([*PROVIDER_TOOLSETS, "onboarding"], defer=(ENGINE_READ, MEMORY_SEARCH, "setup_beat"),
-                               platform="desktop")
-    agent = session.agent
-    from tests.fixtures.storage_seed import seed_session
-    store = agent._get_session_db_for_recall()  # opens the isolated home's store as the session's own
-    seed_session(store, agent.session_id, "desktop")
-    onboarding_record.start(store, agent.session_id, Facts(os="macos", arch="arm64", machine_kind="Mac", plugins=()),
-                            persistence=store)
-    return session
+def _outcome(result):
+    return {key: result.get(key) for key in ENDED_BY_CARD}
 
 
 def test_a_cell_setup_beat_settles_through_the_sessions_card_and_keeps_the_turn(provider_session, onboarding_store):
@@ -1227,83 +885,26 @@ def test_a_cell_setup_beat_settles_through_the_sessions_card_and_keeps_the_turn(
     assert not agent._interrupt_requested
 
 
-def test_a_cell_setup_beat_the_user_wrote_past_ends_the_turn_as_at_the_top_level(provider_session, onboarding_store):
+def test_a_cell_setup_beat_the_user_wrote_past_ends_the_turn_as_at_the_top_level(provider_session, onboarding_store,
+                                                                                  monkeypatch, tmp_path):
+    from agent.interrupt_control import _REASON_NEW_MESSAGE, is_user_stop
     session = _onboarding_session(provider_session)
     agent = session.agent
     agent.setup_beat_callback = _thread_recorder(lambda payload: {"wrote_instead": True})
+    completed = []
+    monkeypatch.setattr(agent, "tool_complete_callback", lambda *row: completed.append(row))
+    after = tmp_path / "after.json"
 
-    code = ("import json\nfrom hermes_tools import tool_call\n"
-            "print(json.dumps(tool_call('setup_beat', {'beat': 'layout'})))\n")
-    result, _ = _batch(agent, "execute_code", {"code": code, "reset": True}, "cell-beat-end", "marker")
-    printed = [json.loads(line) for line in result.get("output", "").splitlines() if line.strip()]
+    result, _ = _batch(agent, "execute_code", {"code": _card_cell(after, "layout"), "reset": True}, "cell-beat-end",
+                       "marker")
 
-    assert printed and printed[0]["wrote_instead"] is True and "wrote a message instead" in printed[0]["reminder"]
-    assert agent._interrupt_requested
-
-
-UI_SESSION = "codemode-ui"
-ANSWERED_REQUESTS = ("theme.pick", "setup_beat", "theme.apply")
-
-
-class _DesktopWindow:
-    """A desktop window on the session's transport in the real TUI gateway: records every frame the
-    gateway writes and answers each desktop request with the next scripted response (``result`` or ``error``),
-    or presses Stop on it (``"stop"``: the agent interrupt and the open-request cancel of session.interrupt)."""
-
-    def __init__(self, replies, stop=None):
-        self.frames = []
-        self.replies = replies
-        self.stop = stop
-
-    def write(self, frame):
-        from tui_gateway import server_requests
-        self.frames.append(frame)
-        if "id" in frame and frame.get("method") in ANSWERED_REQUESTS:
-            reply = self.replies[frame["method"]].pop(0)
-            if reply == "stop":
-                self.stop()
-            else:
-                assert server_requests.resolve_response({"jsonrpc": "2.0", "id": frame["id"], **reply}, self)
-        return True
-
-    def rows(self):
-        """Tool rows and card requests in the order written: (kind, tool id or None, name or the card)."""
-        seen = []
-        for frame in self.frames:
-            params = frame.get("params") or {}
-            if frame.get("method") == "event" and params.get("type") in ("tool.start", "tool.complete"):
-                seen.append((params["type"], params["payload"]["tool_id"], params["payload"]["name"]))
-            elif "id" in frame and frame.get("method") in ANSWERED_REQUESTS:
-                seen.append((frame["method"], params.get("tool_call_id"), params.get("picker") or params.get("beat")))
-        return seen
-
-    def payloads(self, tool_id):
-        """The tool.start and tool.complete payloads of one row."""
-        return {f["params"]["type"]: f["params"]["payload"] for f in self.frames
-                if f.get("method") == "event" and (f["params"].get("payload") or {}).get("tool_id") == tool_id
-                and f["params"]["type"] in ("tool.start", "tool.complete")}
-
-
-@pytest.fixture
-def desktop_window(monkeypatch):
-    """Attach a _DesktopWindow to an agent through the TUI gateway's own session callbacks."""
-    from tui_gateway import server
-
-    def attach(agent, replies):
-        def stop():
-            agent.interrupt()
-            server._clear_pending(UI_SESSION)
-
-        window = _DesktopWindow(replies, stop)
-        monkeypatch.setitem(server._sessions, UI_SESSION, {
-            "session_key": agent.session_id, "source": "desktop", "transport": window, "tool_progress_mode": "all",
-            "tool_started_at": {}, "edit_snapshots": {}})
-        callbacks = server._agent_cbs(UI_SESSION)
-        for name in ("tool_start_callback", "tool_complete_callback", "theme_callback", "setup_beat_callback"):
-            monkeypatch.setattr(agent, name, callbacks[name])
-        return window
-
-    return attach
+    # The call settles before its cell ends: its result goes to its own row, never to Python.
+    assert [row[:2] for row in completed] == [("cell-beat-end#1", "setup_beat"), ("cell-beat-end", "execute_code")]
+    wrote = json.loads(completed[0][3])
+    assert wrote["beat"] == "layout" and wrote["wrote_instead"] is True and "said" not in wrote
+    assert "wrote a message instead" in wrote["reminder"]
+    assert _outcome(result) == ENDED_BY_CARD and not after.exists()
+    assert agent._tool_interrupt_reason == _REASON_NEW_MESSAGE and not is_user_stop(agent)
 
 
 @pytest.mark.parametrize("route", ["deferred", "direct"])
@@ -1404,17 +1005,47 @@ def test_a_cell_picker_row_completes_with_the_result_the_transform_hook_made(pro
     assert window.payloads("cell-reworded#1")["tool.complete"]["result"] == reworded
 
 
-@pytest.mark.parametrize("reply", [{"answer": {"accent": "violet"}}, {"wrote_instead": True}],
-                         ids=["answered", "wrote-instead"])
+# (beat, the desktop's reply, the answer the cell gets, the next beat): a pick, and words typed while the name
+# card waits, which are the name rather than a message sent instead.
+SETTLED_CARDS = {
+    "answered": ("theme", {"answer": {"accent": "violet"}}, {"accent": "violet"}, "name"),
+    "name-typed": ("name", {"said": "Ada"}, {"name": "Ada"}, "theme"),
+}
+
+
+@pytest.mark.parametrize("card", list(SETTLED_CARDS))
 def test_a_cell_setup_card_gets_its_own_desktop_row_and_settles_it(provider_session, onboarding_store,
-                                                                    desktop_window, reply):
+                                                                    desktop_window, card):
+    beat, reply, answer, next_beat = SETTLED_CARDS[card]
     agent = _onboarding_session(provider_session).agent
     window = desktop_window(agent, {"setup_beat": [{"result": reply}]})
     code = ("import json\nfrom hermes_tools import tool_call\n"
-            "print(json.dumps(tool_call('setup_beat', {'beat': 'theme', 'question': 'Pick one.'})))\n")
+            f"print(json.dumps(tool_call('setup_beat', {{'beat': {beat!r}, 'question': 'Pick one.'}})))\n")
 
     result, _ = _batch(agent, "execute_code", {"code": code, "reset": True}, "cell-card", "marker")
     (settled,) = [json.loads(line) for line in result["output"].splitlines() if line.strip()]
+
+    assert window.rows() == [
+        ("tool.start", "cell-card", "execute_code"), ("tool.start", "cell-card#1", "setup_beat"),
+        ("setup_beat", "cell-card#1", beat), ("tool.complete", "cell-card#1", "setup_beat"),
+        ("tool.complete", "cell-card", "execute_code")]
+    row = window.payloads("cell-card#1")
+    assert row["tool.start"]["args"] == row["tool.complete"]["args"] == {"beat": beat, "question": "Pick one."}
+    assert row["tool.complete"]["result"] == settled
+    assert settled["answer"] == answer and settled["next"] == next_beat
+    assert not agent._interrupt_requested
+
+
+def test_a_cell_setup_card_the_user_wrote_past_settles_its_row_and_counts_before_the_cell_ends(
+        provider_session, onboarding_store, desktop_window, monkeypatch, tmp_path):
+    from agent.interrupt_control import _REASON_NEW_MESSAGE, is_user_stop
+    agent = _onboarding_session(provider_session).agent
+    window = desktop_window(agent, {"setup_beat": [{"result": {"wrote_instead": True}},
+                                                   {"result": {"answer": {"accent": "violet"}}}]})
+    host = _HostWait(monkeypatch)
+    after = tmp_path / "after.json"
+
+    result, _ = _batch(agent, "execute_code", {"code": _card_cell(after), "reset": True}, "cell-card", "marker")
 
     assert window.rows() == [
         ("tool.start", "cell-card", "execute_code"), ("tool.start", "cell-card#1", "setup_beat"),
@@ -1422,12 +1053,438 @@ def test_a_cell_setup_card_gets_its_own_desktop_row_and_settles_it(provider_sess
         ("tool.complete", "cell-card", "execute_code")]
     row = window.payloads("cell-card#1")
     assert row["tool.start"]["args"] == row["tool.complete"]["args"] == {"beat": "theme", "question": "Pick one."}
-    assert row["tool.complete"]["result"] == settled
-    if "answer" in reply:
-        assert settled["answer"] == {"accent": "violet"} and settled["next"] == "name"
+    settled = row["tool.complete"]["result"]
+    assert settled["beat"] == "theme" and settled["wrote_instead"] is True and "said" not in settled
+    assert "wrote a message instead" in settled["reminder"]
+    # Python never went on: nothing printed or written after the call, which the RPC server logged once.
+    assert _outcome(result) == ENDED_BY_CARD and not after.exists()
+    (kernel,) = host.kernels
+    assert [entry["tool"] for entry in kernel.tool_call_log[kernel.cell_log_start:]] == ["tool_call"]
+    assert agent._tool_interrupt_reason == _REASON_NEW_MESSAGE and not is_user_stop(agent)
+
+    # The user's message is the next turn: its cell runs in a fresh kernel and a card answer resumes Python.
+    agent.clear_interrupt()
+    printed, later, _ = _cell(agent, ["tool_call('setup_beat', {'beat': 'theme', 'question': 'Pick one.'})"],
+                              "cell-next", "marker", reset=False)
+    assert printed[0]["answer"] == {"accent": "violet"} and later["kernel"]["reused"] is False
+    assert not agent._interrupt_requested
+
+
+# What a setup call gets once setup moved outside the conversation: before the call asked anything, or while its
+# card waited.
+MOVED_OUT = {"before": "Setup now runs outside conversations. This conversation and its history are unchanged.",
+             "during": "Setup moved outside this conversation; this card is retired."}
+
+
+@pytest.mark.parametrize("moved", list(MOVED_OUT))
+def test_a_cell_setup_call_that_finds_setup_moved_out_ends_the_turn_once_it_settled(
+        provider_session, onboarding_store, monkeypatch, tmp_path, moved):
+    """The call ends the turn as a card the user wrote past ends it, once settled and counted, with no reply
+    for Python. Only a call that showed its card draws a row."""
+    from agent import onboarding_record
+    from agent.interrupt_control import _REASON_NEW_MESSAGE, is_user_stop
+    from session_rules.onboarding_flow import End
+    agent = _onboarding_session(provider_session).agent
+
+    def move_out():
+        onboarding_record.advance(agent._session_db, agent.session_id, End(sessionless=True),
+                                  persistence=agent._session_db)
+
+    def card(payload):
+        move_out()
+        return {"answer": {"accent": "violet"}}
+    agent.setup_beat_callback = card
+    if moved == "before":
+        move_out()
+    rows = []
+    monkeypatch.setattr(agent, "tool_start_callback", lambda *row: rows.append(("start", *row[:2])))
+    monkeypatch.setattr(agent, "tool_complete_callback", lambda *row: rows.append(("complete", *row[:2])))
+    after = tmp_path / "after.json"
+
+    result, _ = _batch(agent, "execute_code", {"code": _card_cell(after), "reset": True}, "cell-moved", "marker")
+
+    child = [] if moved == "before" else [("start", "cell-moved#1", "setup_beat"),
+                                          ("complete", "cell-moved#1", "setup_beat")]
+    assert rows == [("start", "cell-moved", "execute_code"), *child, ("complete", "cell-moved", "execute_code")]
+    assert result["tool_errors"] == [{"tool": "tool_call", "error": MOVED_OUT[moved]}]
+    assert _outcome(result) == ENDED_BY_CARD and not after.exists()
+    assert agent._tool_interrupt_reason == _REASON_NEW_MESSAGE and not is_user_stop(agent)
+
+
+@pytest.mark.parametrize("at", ["card-row", "reply"])
+def test_a_cell_card_the_user_wrote_past_ends_its_cell_only_once_the_call_settled_and_counted(
+        provider_session, onboarding_store, desktop_window, monkeypatch, tmp_path, at):
+    """Held before the call's row completes, or after the RPC server counted it and before its reply, the
+    host's next look at the turn finds no interrupt yet; the card ends the cell after both."""
+    agent = _onboarding_session(provider_session).agent
+    window = desktop_window(agent, {"setup_beat": [{"result": {"wrote_instead": True}}]})
+    host = _HostWait(monkeypatch)
+    looks = []
+    _held(monkeypatch, at, lambda: looks.append(host.next_look()))
+    after = tmp_path / "after.json"
+
+    result, _ = _batch(agent, "execute_code", {"code": _card_cell(after), "reset": True}, "cell-held", "marker")
+
+    assert looks == ["waiting"]
+    assert [row for row in window.rows() if row[0] == "tool.complete"] == [
+        ("tool.complete", "cell-held#1", "setup_beat"), ("tool.complete", "cell-held", "execute_code")]
+    assert _outcome(result) == ENDED_BY_CARD and not after.exists()
+
+
+@pytest.mark.parametrize("at", ["card-row", "reply"])
+def test_a_stop_while_a_written_past_card_call_is_held_ends_the_cell_at_once_and_stays_a_stop(
+        provider_session, onboarding_store, desktop_window, monkeypatch, tmp_path, at):
+    """The user's own Stop never waits for a held card call: the parent ends first and may count nothing.
+    The held call then completes its row once and its late end of the turn neither relabels the Stop nor
+    reaches a later cell, though its own cell is gone."""
+    from agent.interrupt_compat import request_hard_interrupt
+    from agent.interrupt_control import _REASON_HARD_STOP, is_user_stop
+    from tools import code_execution_rpc as rpc
+    agent = _onboarding_session(provider_session).agent
+    window = desktop_window(agent, {"setup_beat": [{"result": {"wrote_instead": True}},
+                                                   {"result": {"answer": {"accent": "violet"}}}]})
+    held, release, served = threading.Event(), threading.Event(), threading.Event()
+    order = []
+
+    def hold():
+        order.append("held")
+        held.set()
+        release.wait(HELD_WAIT_S)
+        order.append("released")
+    _held(monkeypatch, at, hold)
+    serve = rpc._rpc_server_loop
+
+    def served_loop(*args, **kwargs):
+        try:
+            return serve(*args, **kwargs)
+        finally:
+            served.set()
+    monkeypatch.setattr(rpc, "_rpc_server_loop", served_loop)
+    stopper = threading.Thread(target=lambda: held.wait(HELD_WAIT_S) and request_hard_interrupt(agent))
+    after = tmp_path / "after.json"
+
+    stopper.start()
+    try:
+        result, _ = _batch(agent, "execute_code", {"code": _card_cell(after), "reset": True}, "cell-held", "marker")
+        order.append("parent returned")
+    finally:
+        release.set()
+        stopper.join(HELD_WAIT_S)
+    # The RPC server gets through the held call and its end of the turn after the cell is gone: no deadlock.
+    assert served.wait(HELD_WAIT_S)
+
+    assert order == ["held", "parent returned", "released"]
+    assert {key: result[key] for key in ("status", "output", "exit_code", "tool_calls_made")} == {
+        "status": "interrupted", "output": "[execution interrupted — explicit stop requested]", "exit_code": -1,
+        "tool_calls_made": 0 if at == "card-row" else 1}
+    assert not after.exists()
+    child = [row for row in window.rows() if row[1] == "cell-held#1"]
+    assert child == [("tool.start", "cell-held#1", "setup_beat"), ("setup_beat", "cell-held#1", "theme"),
+                     ("tool.complete", "cell-held#1", "setup_beat")]
+    assert window.payloads("cell-held#1")["tool.complete"]["result"]["wrote_instead"] is True
+    assert agent._tool_interrupt_reason == _REASON_HARD_STOP and is_user_stop(agent)
+
+    # The Stop's turn ends; the next turn's cell runs to its end.
+    agent.clear_interrupt(hard_cancel=True)
+    printed, later, _ = _cell(agent, ["tool_call('setup_beat', {'beat': 'theme', 'question': 'Pick one.'})"],
+                              "cell-later", "marker", reset=False)
+    assert printed[0]["answer"] == {"accent": "violet"} and later["kernel"]["reused"] is False
+    assert not agent._interrupt_requested
+
+
+def test_a_stop_pending_when_a_written_past_card_would_end_its_cell_keeps_its_cause_and_python_its_reply(
+        provider_session, onboarding_store, desktop_window, monkeypatch):
+    """A Stop already published when the counted card call would end the turn keeps its own cause, and the
+    call's reply still goes out, so Python is never left waiting for one. The host is held after it sees
+    the Stop, so the cell's authority is still active when the call's end of the turn meets that Stop."""
+    from agent.interrupt_compat import request_hard_interrupt
+    from agent.interrupt_control import _REASON_HARD_STOP, is_user_stop
+    from tools import code_execution_rpc as rpc
+    agent = _onboarding_session(provider_session).agent
+    desktop_window(agent, {"setup_beat": [{"result": {"wrote_instead": True}}]})
+    host = _HostWait(monkeypatch, hold=True)
+    counted, reply, next_call = threading.Event(), threading.Event(), threading.Event()
+    handle = rpc._handle_rpc_request
+
+    def handled(request, **kwargs):
+        if counted.is_set():
+            next_call.set()  # Python sent its next call, so the card call's reply reached it
+            return handle(request, **kwargs)
+        result = handle(request, **kwargs)
+        counted.set()
+        reply.wait(HELD_WAIT_S)
+        return result
+    monkeypatch.setattr(rpc, "_handle_rpc_request", handled)
+
+    def stop_then_reply():
+        counted.wait(HELD_WAIT_S)
+        request_hard_interrupt(agent)
+        host.settled.wait(HELD_WAIT_S)
+        reply.set()
+        next_call.wait(HELD_WAIT_S)
+        host.release.set()
+    orderer = threading.Thread(target=stop_then_reply)
+    code = ("import json\nfrom hermes_tools import tool_call\n"
+            "tool_call('setup_beat', {'beat': 'theme', 'question': 'Pick one.'})\n"
+            f"print(json.dumps(tool_call({ENGINE_READ!r}, {{'query': 'after'}})))\n")
+
+    orderer.start()
+    try:
+        result, _ = _batch(agent, "execute_code", {"code": code, "reset": True}, "cell-race", "marker")
+    finally:
+        reply.set()
+        host.release.set()
+        orderer.join(HELD_WAIT_S)
+
+    assert next_call.is_set()
+    assert result["status"] == "interrupted"
+    assert result["output"].endswith("[execution interrupted — explicit stop requested]")
+    assert agent._tool_interrupt_reason == _REASON_HARD_STOP and is_user_stop(agent)
+
+
+# How the executor gives up on a cell whose host is still disposing of its kernel, and the result it returns: at
+# its sequential deadline at once, on a Stop after its short grace.
+ABANDONED_CELLS = {"stop": "[Tool execution cancelled — execute_code was abandoned: explicit stop requested]",
+                   "deadline": "Error executing tool 'execute_code': timed out after 2.0s"}
+
+
+@pytest.mark.parametrize("abandoned_by", list(ABANDONED_CELLS))
+def test_a_card_call_of_a_cell_the_executor_gave_up_on_never_ends_the_next_turn(
+        provider_session, onboarding_store, monkeypatch, tmp_path, abandoned_by):
+    """The executor gives up on a cell while its host still disposes of the kernel, and the turn ends. The cell's
+    written-past card call, held before it settled, completes only then and ends nothing: the cell's authority
+    ended when its host stopped waiting. The next turn's read runs once."""
+    from agent import tool_executor
+    from agent.interrupt_compat import request_hard_interrupt
+    from tools import code_execution_rpc as rpc
+    from tools import code_kernel
+    deadline = {"timeouts": {"tools": {"sequential_call": 2}}} if abandoned_by == "deadline" else None
+    session = _onboarding_session(provider_session, sections=deadline)
+    agent = session.agent
+    agent.setup_beat_callback = lambda payload: {"wrote_instead": True}
+    held, release, disposing, disposed, served = (threading.Event() for _ in range(5))
+
+    def hold():
+        held.set()
+        release.wait(HELD_WAIT_S)
+    _held(monkeypatch, "card-row", hold)
+    poll = tool_executor._poll_sequential_future
+
+    def poll_once_held(*args):
+        # The deadline still counts from the call's start, but the executor first looks once the card call is
+        # held, so the deadline falls while it is held however long the kernel took to start.
+        held.wait(HELD_WAIT_S)
+        return poll(*args)
+    monkeypatch.setattr(tool_executor, "_poll_sequential_future", poll_once_held)
+    teardown, slow = code_kernel.SessionKernel.teardown, [True]
+
+    def slow_teardown(kernel):
+        # The kernel is gone, but its disposal outlasts the executor's wait (a script's own cleanup on exit).
+        teardown(kernel)
+        if slow:
+            slow.pop()
+            disposing.set()
+            disposed.wait(HELD_WAIT_S)
+    monkeypatch.setattr(code_kernel.SessionKernel, "teardown", slow_teardown)
+    serve = rpc._rpc_server_loop
+
+    def served_loop(*args, **kwargs):
+        try:
+            return serve(*args, **kwargs)
+        finally:
+            served.set()
+    monkeypatch.setattr(rpc, "_rpc_server_loop", served_loop)
+    stopper = threading.Thread(
+        target=lambda: held.wait(HELD_WAIT_S) and abandoned_by == "stop" and request_hard_interrupt(agent))
+    after = tmp_path / "after.json"
+
+    stopper.start()
+    try:
+        abandoned = _run_batch(agent, "execute_code", {"code": _card_cell(after), "reset": True}, "cell-gone", "marker")
+        assert disposing.wait(HELD_WAIT_S)
+        agent._settle_turn_end_steer()  # the turn ends as the turn finalizer ends it
+        release.set()
+        assert served.wait(HELD_WAIT_S)
+        later = _run_batch(agent, "tool_call", _bridged(ENGINE_READ, {"query": "later"}), "later-read", "next turn")
+    finally:
+        release.set()
+        disposed.set()
+        stopper.join(HELD_WAIT_S)
+
+    assert held.is_set() and abandoned[-1]["content"].startswith(ABANDONED_CELLS[abandoned_by])
+    assert [call.args for call in session.engine.calls] == [{"query": "later"}]
+    assert json.JSONDecoder().raw_decode(later[-1]["content"])[0] == {"engine": CodeModeEngine.name, "query": "later"}
+    assert not agent._interrupt_requested and agent._tool_interrupt_reason is None and not after.exists()
+
+
+@pytest.mark.parametrize("abandoned_by, settled", [("deadline", "after-its-batch"), ("deadline", "after-its-turn"),
+                                                   ("stop", "after-its-turn")])
+def test_a_card_call_of_a_cell_given_up_on_before_its_host_looked_again_ends_nothing_and_gets_no_reply(
+        provider_session, onboarding_store, monkeypatch, tmp_path, abandoned_by, settled):
+    """The executor gives up on a cell while its written-past card call is held and before its host looks at the
+    turn again, so the host may only look after the turn ended and cleared the worker's interrupt mark. The call
+    then settles, is counted and ends nothing; Python never goes on past what the model was told. The host still
+    ends the cell, and the next read runs once."""
+    from agent import tool_executor
+    from agent.interrupt_compat import request_hard_interrupt
+    from tests.waiting import wait_until
+    from tools import code_execution_rpc as rpc
+    from tools import code_kernel
+    deadline = {"timeouts": {"tools": {"sequential_call": 2}}} if abandoned_by == "deadline" else None
+    session = _onboarding_session(provider_session, sections=deadline)
+    agent = session.agent
+    agent.setup_beat_callback = lambda payload: {"wrote_instead": True}
+    held, release, decided, look, gone = (threading.Event() for _ in range(5))
+    no_reply = []
+
+    def hold():
+        held.set()
+        release.wait(HELD_WAIT_S)
+    _held(monkeypatch, "card-row", hold)
+    poll, wait, serve = tool_executor._poll_sequential_future, code_kernel._await_cell, rpc._rpc_server_loop
+
+    def poll_once_held(*args):
+        held.wait(HELD_WAIT_S)  # the executor first looks once the call is held, as in the test above
+        return poll(*args)
+    monkeypatch.setattr(tool_executor, "_poll_sequential_future", poll_once_held)
+
+    def unlooked(kernel, timeout, is_interrupted):
+        def next_look():
+            if held.is_set():
+                look.wait(HELD_WAIT_S)  # the host's next look at the turn comes only once the call has settled
+            return is_interrupted()
+        return wait(kernel, timeout, next_look)
+    monkeypatch.setattr(code_kernel, "_await_cell", unlooked)
+
+    def watched(*args, ended_cell, **kwargs):
+        def ended():
+            no_reply.append(ended_cell())
+            decided.set()
+            return no_reply[-1]
+        return serve(*args, ended_cell=ended, **kwargs)
+    monkeypatch.setattr(rpc, "_rpc_server_loop", watched)
+    teardown = code_kernel.SessionKernel.teardown
+
+    def watched_teardown(kernel):
+        teardown(kernel)
+        gone.set()
+    monkeypatch.setattr(code_kernel.SessionKernel, "teardown", watched_teardown)
+    stopper = threading.Thread(
+        target=lambda: held.wait(HELD_WAIT_S) and abandoned_by == "stop" and request_hard_interrupt(agent))
+    after = tmp_path / "after.json"
+
+    stopper.start()
+    try:
+        abandoned = _run_batch(agent, "execute_code", {"code": _card_cell(after), "reset": True}, "cell-late", "marker")
+        if settled == "after-its-turn":
+            agent._settle_turn_end_steer()
+        release.set()
+        assert decided.wait(HELD_WAIT_S)
         assert not agent._interrupt_requested
-    else:
-        assert settled["wrote_instead"] is True and agent._interrupt_requested
+        if no_reply != [True]:
+            wait_until(after.exists)  # a reply lets Python go on: give it that chance before its kernel goes
+        look.set()
+        assert gone.wait(HELD_WAIT_S)
+        later = _run_batch(agent, "tool_call", _bridged(ENGINE_READ, {"query": "later"}), "later-read", "next read")
+    finally:
+        release.set()
+        look.set()
+        stopper.join(HELD_WAIT_S)
+
+    assert held.is_set() and abandoned[-1]["content"].startswith(ABANDONED_CELLS[abandoned_by])
+    assert not after.exists()
+    assert [call.args for call in session.engine.calls] == [{"query": "later"}]
+    assert json.JSONDecoder().raw_decode(later[-1]["content"])[0] == {"engine": CodeModeEngine.name, "query": "later"}
+    assert not agent._interrupt_requested
+
+
+def test_a_card_call_left_running_by_a_settled_cell_never_ends_a_later_cell(provider_session, onboarding_store,
+                                                                            monkeypatch):
+    """A cell's thread asks a card and the cell settles while it waits; the user then writes past it while
+    the next cell runs on the same kernel. That call ends no turn: its own cell is over."""
+    from tools import code_kernel
+    agent = _onboarding_session(provider_session).agent
+    shown, answer = threading.Event(), threading.Event()
+
+    def card(payload):
+        shown.set()
+        answer.wait(HELD_WAIT_S)
+        return {"wrote_instead": True}
+    agent.setup_beat_callback = card
+    retire = code_kernel.CellAuthority.retire
+
+    def retire_once_shown(authority):
+        # The first cell's call starts under its own active authority, then that authority retires.
+        shown.wait(HELD_WAIT_S)
+        retire(authority)
+    monkeypatch.setattr(code_kernel.CellAuthority, "retire", retire_once_shown)
+    wait = code_kernel._await_cell
+    cells = []
+
+    def answer_in_the_later_cell(kernel, timeout, is_interrupted):
+        cells.append(kernel)
+        if len(cells) == 2:
+            answer.set()
+        return wait(kernel, timeout, is_interrupted)
+    monkeypatch.setattr(code_kernel, "_await_cell", answer_in_the_later_cell)
+    code = ("import threading\nfrom hermes_tools import tool_call\n"
+            "threading.Thread(target=tool_call, args=('setup_beat', {'beat': 'theme', 'question': 'Pick one.'})).start()\n")
+
+    try:
+        first, _ = _batch(agent, "execute_code", {"code": code, "reset": True}, "cell-first", "marker")
+        printed, later, _ = _cell(agent, [f"tool_call({ENGINE_READ!r}, {{'query': 'later'}})"], "cell-later",
+                                  "marker", reset=False)
+    finally:
+        answer.set()
+
+    assert first["status"] == "success" and shown.is_set()
+    assert printed == [{"engine": CodeModeEngine.name, "query": "later"}] and later["kernel"]["reused"] is True
+    assert cells[0] is cells[1] and not agent._interrupt_requested
+
+
+def test_a_written_past_card_held_in_one_session_ends_only_that_sessions_cell(provider_session, onboarding_store,
+                                                                              monkeypatch, tmp_path):
+    """Two sessions' cells overlap while one session's written-past card call is held before it settles: the other
+    session's card is answered and its cell runs to its end. The held call then ends only its own session's cell."""
+    from approval import context
+    from agent.code_mode_route import _CardRow
+    agents = {key: _onboarding_session(provider_session).agent for key in ("held", "answered")}
+    agents["held"].setup_beat_callback = lambda payload: {"wrote_instead": True}
+    agents["answered"].setup_beat_callback = lambda payload: {"answer": {"accent": "violet"}}
+    held, release = threading.Event(), threading.Event()
+    finish = _CardRow.finish
+
+    def held_finish(row, result):
+        if row.agent is agents["held"]:
+            held.set()
+            release.wait(HELD_WAIT_S)
+        return finish(row, result)
+    monkeypatch.setattr(_CardRow, "finish", held_finish)
+    outcomes = {}
+
+    def run(key):
+        token = context.set_current_session_key(agents[key].session_id)
+        try:
+            outcomes[key], _ = _batch(agents[key], "execute_code", {"code": _card_cell(tmp_path / key), "reset": True},
+                                      f"cell-{key}", f"batch {key}", task_id=f"task-{key}")
+        finally:
+            context.reset_current_session_key(token)
+
+    pending = threading.Thread(target=run, args=("held",), name="cell-held")
+    pending.start()
+    try:
+        assert held.wait(HELD_WAIT_S)
+        run("answered")
+        while_held = [agent._interrupt_requested for agent in agents.values()]
+    finally:
+        release.set()
+        pending.join(HELD_WAIT_S)
+
+    assert while_held == [False, False]
+    assert outcomes["answered"]["status"] == "success" and outcomes["answered"]["tool_calls_made"] == 1
+    assert json.loads((tmp_path / "answered").read_text())["answer"] == {"accent": "violet"}
+    assert _outcome(outcomes["held"]) == ENDED_BY_CARD and not (tmp_path / "held").exists()
+    assert agents["held"]._interrupt_requested and not agents["answered"]._interrupt_requested
 
 
 # setup_beat calls that record or refuse without asking the user: (arguments, what the cell gets back).
@@ -1523,27 +1580,6 @@ def test_a_terminal_call_from_a_cell_keeps_the_sandbox_terminal_limits(provider_
     assert arrived == [{"command": "echo neutral", "timeout": 5}, {"command": "echo foreground", "timeout": 5}]
 
 
-SKILL_CATEGORIES = ["alpha", "beta"]
-
-
-@pytest.fixture
-def skills_probe(monkeypatch):
-    """skills_list, a core registry tool and so a direct one, with a recording handler and a runtime
-    schema override that narrows ``category`` to an enum its registered schema does not have: the
-    session's definition differs from the generic one."""
-    import copy
-    from tools.registry import invalidate_check_fn_cache, registry
-    entry = registry.get_entry("skills_list")
-    calls = []
-    monkeypatch.setattr(entry, "handler", lambda args, **kw: calls.append(dict(args)) or json.dumps(
-        {"skills": [], "category": args.get("category")}))
-    served = copy.deepcopy(entry.schema["parameters"])
-    served["properties"]["category"] = {**served["properties"]["category"], "enum": SKILL_CATEGORIES}
-    monkeypatch.setattr(entry, "dynamic_schema_overrides", lambda: {"parameters": served})
-    invalidate_check_fn_cache()
-    return SimpleNamespace(entry=entry, calls=calls, served=served)
-
-
 def _definition(agent, name):
     return next(t["function"] for t in agent.tools if t["function"]["name"] == name)
 
@@ -1636,31 +1672,6 @@ def test_the_helper_help_says_tool_call_runs_one_direct_or_deferred_session_tool
     session = provider_session()
     printed, _, _ = _cell(session.agent, ["tool_call.__doc__"], "cell-help", "marker")
     assert printed[0].startswith("Run ONE tool from this session by exact name, direct or deferred")
-
-
-@pytest.fixture
-def core_tool_double():
-    """Give one registered core tool (listed directly when its toolset is on) a recording handler that
-    returns ``result``, so a call reaches nothing outside the test; the real entry is restored after."""
-    import copy
-    from tools.registry import invalidate_check_fn_cache, registry
-    restore = []
-
-    def replace(name, result):
-        entry = registry.get_entry(name)
-        calls = []
-        restore.append((entry, entry.handler, entry.is_async, entry.check_fn))
-        entry.handler = lambda args, **kw: calls.append(dict(args)) or copy.deepcopy(result)
-        entry.is_async, entry.check_fn = False, lambda: True
-        invalidate_check_fn_cache()
-        return calls
-
-    try:
-        yield replace
-    finally:
-        for entry, handler, is_async, check_fn in reversed(restore):
-            entry.handler, entry.is_async, entry.check_fn = handler, is_async, check_fn
-        invalidate_check_fn_cache()
 
 
 IMAGE_RESULT = {"_multimodal": True, "content": [{"type": "text", "text": "chart"}], "text_summary": "chart"}
@@ -1760,46 +1771,6 @@ def _saved_session(provider_session, core_tool_double, route="direct", formatted
         plugins.get_plugin_manager()._hooks["transform_tool_result"] = [lambda tool_name, result, **_: json.dumps(
             json.loads(result), indent=1) if tool_name == "execute_code" else None]
     return agent
-
-
-def _saved_reads(agent):
-    """The desktop's saved-history reads of the session: the latest page with a short tool preview, the same
-    page without one, each tool row's one-message read behind Show all, and the pages around each prompt with
-    the short preview (a timeline jump), keyed by tool call id."""
-    from fastapi import FastAPI
-    from fastapi.testclient import TestClient
-    from hermes_cli.web_routers.sessions import manage_router
-    app = FastAPI()
-    app.include_router(manage_router)
-    url = f"/api/sessions/{agent.session_id}/messages"
-    with TestClient(app) as client:
-        pages = [client.get(f"{url}?limit=120&order=latest&include_compacted=true{query}").json()["messages"]
-                 for query in ("&tool_preview_chars=2048", "")]
-        tools = [{m["tool_call_id"]: m for m in page if m["role"] == "tool"} for page in pages]
-        full = {call_id: client.get(f"{url}/{row['id']}").json()["message"] for call_id, row in tools[0].items()}
-        around = {m["tool_call_id"]: m for prompt in pages[1] if prompt["role"] == "user"
-                  for m in client.get(f"{url}/around?row_id={prompt['id']}&tool_preview_chars=2048").json()["messages"]
-                  if m["role"] == "tool"}
-    return tools[0], tools[1], full, around
-
-
-def _saved_batch(agent, name, args, call_id, marker):
-    """``_run_batch`` with the assistant row that made the call, as a turn stores it (a resumed conversation
-    replays a tool result only after its call)."""
-    messages = [{"role": "user", "content": marker}, {"role": "assistant", "content": "", "tool_calls": [
-        {"id": call_id, "type": "function", "function": {"name": name, "arguments": json.dumps(args)}}]}]
-    call = SimpleNamespace(id=call_id, type="function", function=SimpleNamespace(name=name, arguments=json.dumps(args)))
-    agent._execute_tool_calls(SimpleNamespace(content="", tool_calls=[call]), messages, "code-mode-task")
-    return messages[-1]["content"]
-
-
-def _stored_and_replayed(agent):
-    """Each tool row's stored content and the content a resumed conversation sends the model, by call id."""
-    from tests.fixtures.storage_read import transcript_rows
-    store = agent._get_session_db_for_recall()
-    stored = {r["tool_call_id"]: r["content"] for r in transcript_rows(store, agent.session_id) if r["role"] == "tool"}
-    history = [m.as_openai_message() for m in store.messages.read_resume_conversations(agent.session_id).model]
-    return stored, {m["tool_call_id"]: m["content"] for m in history if m["role"] == "tool"}
 
 
 @pytest.mark.parametrize(("kind", "route", "formatted"), SAVED_CASES)

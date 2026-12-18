@@ -15,8 +15,11 @@ import socket
 import threading
 import time
 # FORK-BEGIN code-mode-bridge-helper-import
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import asdict
-from typing import Any
+from typing import Any, Optional
 
 from tools.context import CallIds
 # FORK-END code-mode-bridge-helper-import
@@ -125,6 +128,75 @@ def _restrict_cell_tool_call(tool_args: dict) -> tuple[dict, str | None]:
         allowed = {key: value for key, value in arguments.items() if key not in _TERMINAL_BLOCKED_PARAMS}
         return {"calls": [{"name": name, "arguments": allowed}]}, None
     return tool_args, None
+
+
+class CellTurnEnd:
+    """How one RPC call of a local kernel cell ends the agent's turn, if it does (a setup card the user wrote
+    past: their message is the next turn). The session's handler only records ``end``; once
+    ``_rpc_server_loop`` has counted and logged the call, the kernel runs it instead of sending the reply
+    (tools.code_kernel.CellAuthority.end_turn), so Python never resumes after the turn ended."""
+
+    def __init__(self) -> None:
+        self.end: Optional[Callable[[], bool]] = None
+
+
+# Bound by the session kernel's CellAuthority around one RPC dispatch, inside the cell's copied context.
+_cell_turn_end: ContextVar[Optional[CellTurnEnd]] = ContextVar("cell_turn_end", default=None)
+
+
+def cell_turn_end() -> Optional[CellTurnEnd]:
+    return _cell_turn_end.get()
+
+
+@contextmanager
+def bound_cell_turn_end(turn_end: Optional[CellTurnEnd]) -> Iterator[None]:
+    token = _cell_turn_end.set(turn_end)
+    try:
+        yield
+    finally:
+        _cell_turn_end.reset(token)
+
+
+class CallAbandonment:
+    """The executor giving up on one tool call (agent/tool_executor.py), for the local execute_code cell that may
+    run it: the cell's authority attaches its ``abandon`` (tools.code_kernel.CellAuthority), and whichever of the
+    two comes second runs it, once. Unlike the worker's interrupt mark, which turn settlement clears, it lasts."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._abandoned = False
+        self._cell: Optional[Callable[[], None]] = None
+
+    def abandon(self) -> None:
+        """Called by the executor before it returns the abandoned result; returns once the cell is abandoned, so a
+        call of it that is ending the turn right now either finished first or ends nothing."""
+        with self._lock:
+            self._abandoned, cell = True, self._cell
+        if cell is not None:
+            cell()
+
+    def attach(self, abandon_cell: Callable[[], None]) -> None:
+        with self._lock:
+            self._cell, abandoned = abandon_cell, self._abandoned
+        if abandoned:
+            abandon_cell()
+
+
+# Bound by the sequential executor around the worker that runs one tool call.
+_call_abandonment: ContextVar[Optional[CallAbandonment]] = ContextVar("call_abandonment", default=None)
+
+
+def call_abandonment() -> Optional[CallAbandonment]:
+    return _call_abandonment.get()
+
+
+@contextmanager
+def bound_call_abandonment(abandonment: CallAbandonment) -> Iterator[None]:
+    token = _call_abandonment.set(abandonment)
+    try:
+        yield
+    finally:
+        _call_abandonment.reset(token)
 # FORK-END code-mode-bridge-helper
 
 
@@ -243,7 +315,10 @@ def tool_errors_since(tool_call_log: list, start: int = 0) -> list:
 
 def _rpc_server_loop(server_sock: socket.socket, task_id: str, tool_call_log: list,
                      tool_call_counter: list, max_tool_calls: int, allowed_tools: frozenset,
-                     stop_event: threading.Event, rpc_token: str, dispatch=None):
+# FORK-BEGIN code-mode-bridge-turn-end-loop
+                     stop_event: threading.Event, rpc_token: str, dispatch=None,
+                     ended_cell: Optional[Callable[[], bool]] = None):
+# FORK-END code-mode-bridge-turn-end-loop
     """Accept one client and serve newline-delimited JSON requests until it disconnects, idles
     300s, or the call limit is reached. ``tool_call_counter`` is a mutable ``[int]``. ``dispatch``
     overrides how an allowed, budgeted call runs: per-call sandboxes use the default (the thread
@@ -288,6 +363,13 @@ def _rpc_server_loop(server_sock: socket.socket, task_id: str, tool_call_log: li
                         max_tool_calls=max_tool_calls, dispatch=dispatch, tool_call_log=tool_call_log,
                         call_start=call_start, where="sandbox",
                     ) if _rpc_token_ok(request, rpc_token) else tool_error("Unauthorized RPC request")
+# FORK-BEGIN code-mode-bridge-turn-end-reply
+                if ended_cell is not None and ended_cell():
+                    # The counted call ended its cell's turn: no reply, so Python never resumes; the host
+                    # kills the kernel. The connection stays open, since a closed one makes the client
+                    # send the call again.
+                    continue
+# FORK-END code-mode-bridge-turn-end-reply
                 conn.sendall((resp + "\n").encode())
     except TimeoutError:
         logger.debug("RPC listener socket timeout")
