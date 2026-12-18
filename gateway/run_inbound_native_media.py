@@ -96,32 +96,43 @@ def consume_native_media(runner, session_key: str) -> dict[str, Any]:
 def native_media_run_content(turn, message: Any, image_paths: list[str], media: dict[str, Any]):
     """The user turn's ``content`` with native images/audio/video, or the text (with a path note per
     clip that could not be prepared) when no media part survived. Runs on the agent worker thread."""
-    from agent.media_input import build_native_media_parts
-
-    audio, video = list(media.get("audio") or ()), list(media.get("video") or ())
-    try:
-        parts, skipped = build_native_media_parts(
-            message, image_paths, audio_paths=audio, video_paths=video, video_audio=bool(media.get("video_audio", True)))
-    except Exception as exc:  # never drop the attachments: fall back to the path notes
+# FORK-BEGIN completion-wake-batches-native-media
+    content, skipped, failure = native_media_content(turn._runner, message, image_paths, media)
+    if failure is not None:  # never drop the attachments: they fell back to the path notes
         # Exception text can carry the user's file paths: only the type at WARNING (gateway logs are shared).
-        logger.warning("Native media attachment failed (%s), falling back to path notes", type(exc).__name__)
-        logger.debug("Native media attachment failure detail", exc_info=True)
-        parts, skipped = [], [(p, "it could not be prepared") for p in (*audio, *video)]
+        logger.warning("Native media attachment failed (%s), falling back to path notes", type(failure).__name__)
     if skipped:
         logger.warning("Native media attachment: skipped %d path(s)", len(skipped))
         logger.debug("Native media attachment skipped: %s", skipped)
+    clips = [(p, r) for p, r in skipped if p in (media.get("audio") or ()) or p in (media.get("video") or ())]
+    if clips:
+        _notify_skipped(turn, clips)
+    return content
+
+
+def native_media_content(runner, message: Any, image_paths: list[str], media: dict[str, Any]):
+    """``(content, skipped, failure)``: ``native_media_run_content``'s content without its log lines or skip notice,
+    every ``(path, reason)`` not sent, and the exception the preparation raised (None when it ran; its detail is
+    logged where it was raised). A completion batch's fit prices this content before the run sends it; both read one
+    preparation of the clips (``completion_batches.native_media_parts``)."""
+    from gateway.completion_batches import native_media_parts
+
+    audio, video = list(media.get("audio") or ()), list(media.get("video") or ())
+    parts, skipped, failure = native_media_parts(message, image_paths, media)
+    if failure is not None:  # never drop the attachments: fall back to the path notes
+        parts, skipped = [], [(p, "it could not be prepared") for p in (*audio, *video)]
     clips = [(p, r) for p, r in skipped if p in audio or p in video]
     if clips:
-        note = turn._runner._prepend_inbound_media_file_notes(
+        note = runner._prepend_inbound_media_file_notes(
             "", [p for p, _ in clips if p in audio], [p for p, _ in clips if p in video]).rstrip()
         note += "\n[Not attached natively: " + "; ".join(f"{os.path.basename(p)}: {r}" for p, r in clips) + "]"
-        _notify_skipped(turn, clips)
         if parts and parts[0].get("type") == "text":
             parts = [{"type": "text", "text": f"{note}\n\n{parts[0]['text']}"}, *parts[1:]]
         message = f"{note}\n\n{message}"
     if any(isinstance(p, dict) and p.get("type") in ("image_url", "input_audio") for p in parts):
-        return parts
-    return message
+        return parts, skipped, failure
+    return message, skipped, failure
+# FORK-END completion-wake-batches-native-media
 
 
 def _notify_skipped(turn, clips: list[tuple[str, str]]) -> None:

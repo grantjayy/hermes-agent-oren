@@ -1596,11 +1596,10 @@ class SessionAuthority:
                 check_api_turn(self, ref, first['payload'])
                 await tracked_write(self, partial(reopen_api_session, self, ref), runner=store.aio.call)
             elif first is not None and live.detached:
-                # The chat's /new ended its row; the app's turn makes it live again, as an API row's
-                # does. A note leaves it closed, as a local one's does (session_completion_notes).
-                from gateway.session_completion_notes import noted_completion, reopen_for_turn
-                if not noted_completion(first):
-                    await reopen_for_turn(self, ref)
+# FORK-BEGIN completion-wake-batches-preclaim
+                from gateway.completion_batches import claim_detached
+                await claim_detached(self, ref, live, first)
+# FORK-END completion-wake-batches-preclaim
             if first is not None and await self._classic_turn_holds(live.route):
                 # A classic turn (fallback wake, CLI handoff, legacy resume) holds the route's slot:
                 # a claim now would hand this row to its busy path and settle it unrun. The head
@@ -1717,7 +1716,10 @@ class SessionAuthority:
                             continue
                         if head is not None:
                             refusing = head, exc.reason
-                            refused = await self._refuse_head(ref, *refusing)
+# FORK-BEGIN completion-wake-batches-recover
+                            from gateway.completion_batches import refuse_owed_head
+                            refused = await refuse_owed_head(self, ref, live, *refusing)
+# FORK-END completion-wake-batches-recover
                             refusing = None
                             if refused:
                                 continue

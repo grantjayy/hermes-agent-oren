@@ -361,6 +361,14 @@
       "tests": [
         "tests/forked/meta/test_quiet_client_events.py"
       ]
+    },
+    {
+      "id": "completion-wake-batches",
+      "outcome": "While a gateway conversation is busy, combine adjacent compatible Kanban and background process completions, including mixtures, into one pending internal turn. Preserve prompt order, isolation, delivery ownership, urgent signals, individual result identities and retry safety. Fit as many results as possible using the active model's remaining context after reserving reply and tool space, not a fixed count or short preview. Prioritize actionable results and preserve overflow for authorized retrieval with an index and explicit instructions. Retire when upstream provides this outcome without a hybrid.",
+      "mode": "core",
+      "tests": [
+        "tests/forked/meta/test_completion_wake_batches.py"
+      ]
     }
   ]
 }

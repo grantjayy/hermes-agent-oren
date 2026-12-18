@@ -403,8 +403,9 @@ async def _run_wakes(home: Path, option, monkeypatch):
                             "chat_type": live.source.chat_type, "user_id": live.source.user_id,
                             "delivery_mode": "wake"}
             notice = _KanbanNotification(runner, dict(
-                sub=subscription, task=SimpleNamespace(title="Verify docs", assignee="fixture", session_id=sid),
-                events=[SimpleNamespace(kind=kind, payload={})], board="default"),
+                sub=subscription,
+                task=SimpleNamespace(title="Verify docs", assignee="fixture", session_id=sid, result=None),
+                events=[SimpleNamespace(id=1 if kind == "completed" else 2, kind=kind, payload={})], board="default"),
                 platform_cls=Platform, sub_fail_counts={})
             notice.adapter, notice.plat = adapter, Platform.LOCAL
             notice.build_wake_text()

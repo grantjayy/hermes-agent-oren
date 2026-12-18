@@ -1404,16 +1404,16 @@ class GatewayNotificationsMixin(GatewayUpdateNotificationsMixin, GatewayNotifica
                 self._completion_notification_batch_tasks.pop(key, None)
             if not entries:
                 return
-            if getattr(self, 'session_authority', None) is not None:
-                from gateway.session_automation import completion_admission, producer_identity
-                entries_to_deliver = [item for item in entries if completion_admission(self, item[1]) is None]
-                if not entries_to_deliver:
-                    delivered = True
-                    return
-            else:
-                entries_to_deliver = entries
+# FORK-BEGIN completion-wake-batches-flush
+            from gateway.completion_batches import flush_entries
+            from gateway.session_automation import producer_identity
+            entries_to_deliver = flush_entries(self, entries)
+            if not entries_to_deliver:
+                delivered = True
+                return
             synth_text = (entries_to_deliver[0][0] if len(entries_to_deliver) == 1
                           else self._format_coalesced_process_completions(entries_to_deliver))
+# FORK-END completion-wake-batches-flush
             from agent.completion_notices.rendering import process_completion_display_text
             display_text = process_completion_display_text([evt for _text, evt, _future in entries_to_deliver])
             # A duplicate primary returns None from the dedupe seam; try the next identity so a fresh

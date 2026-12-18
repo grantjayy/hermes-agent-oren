@@ -968,6 +968,12 @@ class GatewayTurnPrepareMixin:
             from gateway.session_results import record_unexecuted_failure
             return record_unexecuted_failure(t("gateway.errors.history_unavailable")), _session_env_tokens
 
+# FORK-BEGIN completion-wake-batches-fit
+        from gateway.completion_batches import mask_claimed
+        _masked = mask_claimed(event)
+        if _masked is not None:
+            event.text = _masked  # the claim's results wait behind marks while the person's text is prepared
+# FORK-END completion-wake-batches-fit
         await self._hmwa_first_contact_notes(source, history, turn_sidecar_notes, internal=event.internal)
 
         # Voice channel state rides the user message ONLY when changed (in the system prompt it
@@ -987,6 +993,11 @@ class GatewayTurnPrepareMixin:
         message_text, persist_user_message, persist_user_timestamp = (
             self._hmwa_apply_message_timestamp(event, message_text)
         )
+# FORK-BEGIN completion-wake-batches-fit-prepared
+        from gateway.completion_batches import fit_claimed
+        message_text, persist_user_message = await fit_claimed(  # fitted to what the prepared turn leaves
+            self, event, source, session_entry, session_key, history, message_text, persist_user_message)
+# FORK-END completion-wake-batches-fit-prepared
 
         # Stage the notes (one-shot; consumed in run_sync) AFTER the early-out so an aborted turn
         # cannot leak them into the next turn.

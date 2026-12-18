@@ -349,8 +349,11 @@ def revert_steer_input(holder, *, epoch: int, admission_id: str, generation: int
     return holder._execute_write(write)
 
 
-def rehome_queued_inputs(holder, *, epoch: int, old_session_id: str, new_session_id: str,
-                         principal_prefix: str) -> list[str]:
+# FORK-BEGIN completion-wake-batches-rehome-signature
+def rehome_queued_inputs(holder, *, epoch: int, old_session_id: str, new_session_id: str, principal_prefix: str,
+                         carry: Mapping[str, tuple[str, Mapping[str, Any], Mapping[str, Any] | None]] | None = None,
+                         ) -> list[str]:
+# FORK-END completion-wake-batches-rehome-signature
     """Re-target the old owner's still-queued ``principal_prefix*`` admissions onto
     ``new_session_id`` in one transaction (the compression-exhaustion auto-reset). Each row keeps
     its admission id, request id and seq, so FIFO order and retry dedupe survive; the digest is
@@ -373,6 +376,47 @@ def rehome_queued_inputs(holder, *, epoch: int, old_session_id: str, new_session
             conn.execute("UPDATE session_admissions SET target_session_id=?,lineage_json=?,payload_digest=? "
                          "WHERE admission_id=? AND status='queued'",
                          (new_session_id, json.dumps([new_session_id]), digest, row['admission_id']))
+# FORK-BEGIN completion-wake-batches-rehome-carry
+        from ._runtime import retire_replaced_input
+        placed = [(row['seq'], row['admission_id']) for row in rows]  # (FIFO place on the old owner, row now on new)
+        for admission_id, (request_id, payload, remainder) in (carry or {}).items():
+            row = conn.execute("SELECT * FROM session_admissions WHERE admission_id=? AND target_session_id=? "
+                               "AND status='queued'", (admission_id, old_session_id)).fetchone()
+            if row is None:  # claimed, cancelled or replaced since the caller read it: it stays where it is
+                continue
+            stored = _sqlite_payload_json(payload)
+            digest = admission_fingerprint(canonical_target=new_session_id, payload={
+                'input': retry_input(json.loads(stored)), 'intent': row['intent']})
+            if remainder is None:
+                conn.execute("UPDATE session_admissions SET target_session_id=?,lineage_json=?,request_id=?,"
+                             "payload_json=?,payload_digest=? WHERE admission_id=?",
+                             (new_session_id, json.dumps([new_session_id]), request_id, stored, digest, admission_id))
+                placed.append((row['seq'], admission_id))
+                continue
+            # The row keeps its identity and place on the old owner, holding what stays, as an admitted carry leaves
+            # it; what moves is a new row, minted at the FIFO tail and given the row's place below.
+            retire_replaced_input(conn, admission_id, replacement_binding(row['principal_id'], new_session_id,
+                                                                          request_id), remainder)
+            part = uuid.uuid4().hex
+            conn.execute('''INSERT INTO session_admissions(admission_id,request_id,principal_id,
+                target_session_id,lineage_json,payload_json,payload_digest,intent,status,owner_epoch)
+                VALUES(?,?,?,?,?,?,?,?,'queued',?)''',
+                (part, request_id, row['principal_id'], new_session_id, json.dumps([new_session_id]), stored, digest,
+                 row['intent'], epoch))
+            placed.append((row['seq'], part))
+        # ``seq`` is the FIFO order and an AUTOINCREMENT key, so no row can be minted between two others: each row
+        # that would run ahead of a split-off part it followed takes the next ``seq`` instead (never one used before).
+        rows, last = [], 0
+        for _, admission_id in sorted(placed):
+            row = _admission(conn, admission_id)
+            if row['seq'] < last:
+                last = conn.execute('SELECT MAX(seq) FROM session_admissions').fetchone()[0] + 1
+                conn.execute('UPDATE session_admissions SET seq=? WHERE admission_id=?', (last, admission_id))
+                conn.execute("UPDATE sqlite_sequence SET seq=? WHERE name='session_admissions'", (last,))
+                row = _admission(conn, admission_id)
+            rows.append(row)
+            last = row['seq']
+# FORK-END completion-wake-batches-rehome-carry
         if rows:
             for sid in (old_session_id, new_session_id):
                 conn.execute('UPDATE sessions SET runtime_revision=runtime_revision+1 WHERE id=?', (sid,))

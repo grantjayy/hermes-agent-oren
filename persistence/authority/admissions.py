@@ -200,6 +200,12 @@ class QueuedReplacement:
     """``admit`` replaces the still-queued ``admission_id``."""
 
     admission_id: str
+# FORK-BEGIN completion-wake-batches-carry
+    # A carry (``gateway/completion_batches.py``) takes part of the row to another target: given, the row is
+    # not cancelled but keeps its place in its FIFO holding ``remainder`` (what stays), its digest re-keyed;
+    # the condition (still queued, else ``admission_started``) and the binding are the same write's.
+    remainder: Mapping[str, Any] | None = None
+# FORK-END completion-wake-batches-carry
 
 
 @dataclass(frozen=True, slots=True)
@@ -320,8 +326,12 @@ class AdmissionRepository(Protocol):
         """Mark this owner's started admission ``unknown`` after its settlement failed: another owner or generation refuses ``stale_generation``; a terminal or unknown row answers its status; a queued row refuses ``stale_generation``; else the row and every other started member of its execution go ``unknown``, its transfers settle (delivered ones ``interrupted``, others queued again) and the session revision bumps."""
         ...
 
-    def rehome_queued(self, *, epoch: int, old_session_id: str, new_session_id: str, principal_prefix: str) -> builtins.list[str]:
-        """Move the old owner's queued ``principal_prefix*`` admissions to ``new_session_id``, keeping ids, request ids and ``seq``, re-keying their digests; nothing moves behind an ``unknown`` row; both revisions bump when any moved. Returns the moved ids in FIFO order."""
+# FORK-BEGIN completion-wake-batches-rehome-interface
+    def rehome_queued(self, *, epoch: int, old_session_id: str, new_session_id: str, principal_prefix: str,
+                      carry: Mapping[str, tuple[str, Mapping[str, Any], Mapping[str, Any] | None]] | None = None,
+                      ) -> builtins.list[str]:
+        """Move the old owner's queued ``principal_prefix*`` admissions to ``new_session_id``, keeping ids, request ids and ``seq``, re-keying their digests; nothing moves behind an ``unknown`` row; both revisions bump when any moved. Returns the ids now queued on ``new_session_id`` by this write, in FIFO order. ``carry`` maps further queued admission ids of the old owner to ``(request_id, payload, remainder)``, written in the same transaction and at that row's FIFO place: without ``remainder`` the row itself moves holding ``payload`` under ``request_id``; with one it stays where it is holding ``remainder`` (as ``QueuedReplacement.remainder`` leaves it), and a new row holding ``payload`` under ``request_id`` takes its place on ``new_session_id``, the rows this write moves behind it renumbered after it in their order. A carried row no longer queued there stays where it is."""
+# FORK-END completion-wake-batches-rehome-interface
         ...
 
     def retarget_local_automation(self, *, epoch: int, session_id: str, principal_id: str, old_targets: Iterable[str], new_target: str) -> builtins.list[str]:

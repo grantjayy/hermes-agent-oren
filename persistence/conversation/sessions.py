@@ -1286,6 +1286,12 @@ class SessionRepository(Protocol):
         """The session and every row reachable over continuation edges (not delegate, branch, reset or tool children); empty when absent."""
         ...
 
+# FORK-BEGIN completion-wake-batches-reset-children-interface
+    def reset_children(self, session_id: SessionId) -> tuple[SessionEdge, ...]:
+        """The rows route resets created from the row ``session_id``: its children whose reset marker (``_reset_from``) names it too, both set when the child was created; oldest ``started_at`` first (ties: id), empty when none."""
+        ...
+
+# FORK-END completion-wake-batches-reset-children-interface
     def roster_sessions(self, *, owner_user_id: Optional[str], owner: OwnerRule | None) -> RosterSessions:
         """In one read: the canonical Bot Chat (unarchived; unless ``owner_user_id`` is ``None``, its stored owner belongs to ``owner_user_id`` under ``owner``, ``session_rules.legacy_local.same_owner``, without a rule only the equal stamp), the newest visible local chat (stored owner equal to ``owner_user_id`` unless it is ``None``), and the freshest worker. A store force-closed under the handle (a profile delete's sweep, ``persistence_assembly.close_stores_under``) raises :class:`persistence.PermanentStoreError` instead of opening again."""
         ...
