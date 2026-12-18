@@ -58,6 +58,9 @@ from ._store.sessions import (
     update_session_runtime_lock, update_session_tool_names, update_system_prompt,
 )
 from ._store.telegram import list_unlinked_telegram_sessions_for_user
+# FORK-BEGIN quiet-client-events-previews-import
+from ._store.shown_previews import shown_list_rows, shown_picker_facts, shown_previews, shown_roster_message
+# FORK-END quiet-client-events-previews-import
 from ._store.titles import (
     _resolve_title_conflict, get_next_title_in_lineage, get_session_by_title, get_session_title,
     get_session_title_source, resolve_session_by_title, sanitize_title, set_auto_title, set_session_title,
@@ -300,6 +303,9 @@ def _read_bot_sessions(holder, subject, operator, rule):
                 "SELECT content FROM messages WHERE session_id=? AND active=1 "
                 "AND role IN ('user','assistant') AND TRIM(COALESCE(content,''))!='' "
                 "ORDER BY id DESC LIMIT 1", (tip,)).fetchone()
+# FORK-BEGIN quiet-client-events-roster
+            message = shown_roster_message(holder, conn, root['id'], tip, message)
+# FORK-END quiet-client-events-roster
             text = ' '.join(str(message[0] or '').split()) if message else ''
             return {'id': root['id'], 'resolved_id': tip, 'title': target['title'] or '',
                     'root_title': root['title'] or '',
@@ -868,6 +874,9 @@ class SQLiteSessionRepository:
         holder = self._store.holder()
         with refusals(holder):
             roots, segments, replies = stored_reads.picker_session_facts(holder, root_ids, segment_ids, reply_ids)
+# FORK-BEGIN quiet-client-events-picker
+            segments, replies = shown_picker_facts(holder, segments, replies)
+# FORK-END quiet-client-events-picker
         return PickerFacts(
             roots={SessionId(sid): PickerRoot(cwd=row["cwd"], git_repo_root=row["git_repo_root"]) for sid, row in roots.items()},
             segments={SessionId(sid): PickerSegment(preview=_shape_preview(row["_preview_raw"]), git_branch=row["git_branch"],
@@ -915,6 +924,9 @@ class SQLiteSessionRepository:
                 local_created_sources=_optional_list(query.local_created_sources), workspace_key=query.workspace_key,
                 include_preview=include_preview,
             )
+# FORK-BEGIN quiet-client-events-list
+            rows = shown_list_rows(holder, rows)
+# FORK-END quiet-client-events-list
         return tuple(_list_entry(holder, row, compact=compact_rows) for row in rows)
 
     def previews_for(self, session_ids: Sequence[SessionId]) -> dict[SessionId, str]:
@@ -923,6 +935,9 @@ class SQLiteSessionRepository:
         holder = self._store.holder()
         with refusals(holder):
             raw = session_previews_batch(holder, [str(sid) for sid in session_ids])
+# FORK-BEGIN quiet-client-events-tree
+            raw = shown_previews(holder, raw)
+# FORK-END quiet-client-events-tree
         return {SessionId(sid): preview for sid, preview in raw.items()}
 
     def search_sessions(
@@ -959,6 +974,9 @@ class SQLiteSessionRepository:
         holder = self._store.holder()
         with refusals(holder, session_id):
             row = get_session_rich_row(holder, session_id, compact_rows=compact_rows)
+# FORK-BEGIN quiet-client-events-summary
+            row = shown_list_rows(holder, [row])[0] if row else row
+# FORK-END quiet-client-events-summary
         return _list_entry(holder, row, compact=compact_rows) if row else None
 
     def search_by_id(
@@ -976,6 +994,9 @@ class SQLiteSessionRepository:
                 text, limit=limit, include_archived=include_archived, sources=_listed(sources),
                 exclude_sources=_listed(exclude_sources),
             )
+# FORK-BEGIN quiet-client-events-search
+            rows = shown_list_rows(holder, rows)
+# FORK-END quiet-client-events-search
         return tuple(_list_entry(holder, row) for row in rows)
 
     def count_sessions(self, query: SessionCountQuery = SessionCountQuery()) -> int:
@@ -1068,6 +1089,9 @@ class SQLiteSessionRepository:
             rows = list_unlinked_telegram_sessions_for_user(holder,
                 chat_id="", user_id=user_id, profile_name=profile, limit=limit,
             )
+# FORK-BEGIN quiet-client-events-telegram
+            rows = shown_list_rows(holder, rows)
+# FORK-END quiet-client-events-telegram
         return tuple(
             SessionFacetEntry(session=session_record(row), last_active=_last_active(row), preview=row.get("preview") or "")
             for row in rows

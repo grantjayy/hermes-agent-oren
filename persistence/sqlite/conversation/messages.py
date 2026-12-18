@@ -51,6 +51,10 @@ from ._store.rules import DB_ROW_SNAPSHOT, RESTORED_FROM_STORE, SPILLOVER_SQL_FI
 from ._store.search import SUPERSEDED_ORIGINAL_SQL, get_anchored_view
 from ._store.todo import get_latest_todo_result
 from ._store.tool_preview import get_display_message
+# FORK-BEGIN quiet-client-events-copies-import
+from ._store.message_copies import get_answered_prompt, get_message_copies
+from ._store.shown_previews import shown_newest_message
+# FORK-END quiet-client-events-copies-import
 from ._store.transcript_paging import get_messages_page
 from ._store.transcript_repair import _active_logical_message_row, transcript_row_snapshot
 from ._errors import refusals
@@ -678,6 +682,21 @@ class SQLiteMessageRepository:
             row = get_display_message(holder, session_id, int(message_id), include_ancestors=include_lineage)
         return None if row is None else _transcript_row(row)
 
+# FORK-BEGIN quiet-client-events-copies
+    def read_message_copies(self, session_id: SessionId, message_uids: Sequence[str], *,
+                            include_lineage: bool = True) -> tuple[TranscriptRow, ...]:
+        holder = self._store.holder()
+        with _refusals(holder, session_id):
+            rows = get_message_copies(holder, session_id, message_uids, include_ancestors=include_lineage)
+        return tuple(_transcript_row(row) for row in rows)
+
+    def read_answered_prompt(self, message_id: MessageId) -> Optional[TranscriptRow]:
+        holder = self._store.holder()
+        with _refusals(holder):
+            row = get_answered_prompt(holder, int(message_id))
+        return None if row is None else _transcript_row(row)
+
+# FORK-END quiet-client-events-copies
     def latest_conversation_role(self, session_id: SessionId) -> Optional[str]:
         holder = self._store.holder()
         with _refusals(holder, session_id):
@@ -694,6 +713,9 @@ class SQLiteMessageRepository:
                     " AND active = 1 AND content IS NOT NULL AND TRIM(content) != ''"
                     " ORDER BY id DESC LIMIT 1",
                     (session_id,)).fetchone()
+# FORK-BEGIN quiet-client-events-latest
+            row = shown_newest_message(holder, session_id, row)
+# FORK-END quiet-client-events-latest
         return row[0] if row else None
 
     def message_storage_state(self, message_id: MessageId) -> Optional[MessageStorageState]:

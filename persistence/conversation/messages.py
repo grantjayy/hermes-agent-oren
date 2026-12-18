@@ -1361,6 +1361,16 @@ class MessageRepository(Protocol):
         """One display-visible stored row of ``session_id`` (or its resume lineage when ``include_lineage``) with its full, untruncated content; ``None`` when absent, rewound, model-only, or owned by another session."""
         ...
 
+# FORK-BEGIN quiet-client-events-copies
+    def read_message_copies(self, session_id: SessionId, message_uids: Sequence[str], *, include_lineage: bool = True) -> tuple[TranscriptRow, ...]:
+        """Every stored row of ``session_id`` (or its resume lineage when ``include_lineage``) whose ``message_uid`` is one of ``message_uids``, whatever its visibility, in id order: each copy a compaction or a carry made of those messages, the original included."""
+        ...
+
+    def read_answered_prompt(self, message_id: MessageId) -> Optional[TranscriptRow]:
+        """The prompt the row ``message_id`` answers: the newest ``user`` row of the session holding it, before it, that is active or compaction-archived and not ``hidden``; ``None`` when there is none or no row has that id."""
+        ...
+
+# FORK-END quiet-client-events-copies
     def latest_conversation_role(self, session_id: SessionId) -> Optional[str]:
         """The role of the newest active row that is not ``session_meta`` or ``system``, or ``None``."""
         ...

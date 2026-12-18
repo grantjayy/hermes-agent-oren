@@ -79,6 +79,10 @@ def loop_row(cli, now: float | None = None) -> tuple[str, str, str]:
 def _prompt_text(item) -> str:
     if isinstance(item, tuple):  # (text, images) from an image-attached submit
         item = item[0]
+# FORK-BEGIN quiet-client-events-cli-dock
+    if getattr(item, "display_kind", None) == "hidden":
+        return ""  # an internal event the profile hides (display.hide_internal_events) is not a queued prompt
+# FORK-END quiet-client-events-cli-dock
     # TimelineNotification carries a compact title; voice/seeded sentinels wrap their text.
     text = getattr(item, "display_text", None) or getattr(item, "text", None) or str(item)
     return " ".join(str(text).split())

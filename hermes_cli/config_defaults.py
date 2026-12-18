@@ -915,6 +915,11 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # Codex Responses commentary channel: true delivers completed commentary as mid-turn interim
         # updates; false routes it to reasoning (visible only with show_reasoning).
         "show_commentary": True,
+# FORK-BEGIN quiet-client-events-default
+        # Client views hide internal background-process, async-delegation and Kanban events (and the
+        # silence answering them). Display only: those events still run, wake and reach the model.
+        "hide_internal_events": False,
+# FORK-END quiet-client-events-default
         "tool_progress_command": False,  # enable /verbose command in messaging gateway
         # display.tool_progress_overrides is deprecated (use display.platforms); a user-set value is
         # still honored at runtime and folded into platforms by migration.
