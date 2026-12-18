@@ -128,10 +128,15 @@ class SQLiteAdmissionRepository:
             return owner._mark_unknown(self._store.holder(), epoch=epoch, admission_id=admission_id,
                                        generation=generation, transfers=transfers)
 
-    def rehome_queued(self, *, epoch: int, old_session_id: str, new_session_id: str, principal_prefix: str) -> builtins.list[str]:
+# FORK-BEGIN completion-wake-batches-rehome-sqlite
+    def rehome_queued(self, *, epoch: int, old_session_id: str, new_session_id: str, principal_prefix: str,
+                      carry: Mapping[str, tuple[str, Mapping[str, Any], Mapping[str, Any] | None]] | None = None,
+                      ) -> builtins.list[str]:
         with refused():
             return store.rehome_queued_inputs(self._store.holder(), epoch=epoch, old_session_id=old_session_id,
-                                              new_session_id=new_session_id, principal_prefix=principal_prefix)
+                                              new_session_id=new_session_id, principal_prefix=principal_prefix,
+                                              carry=carry)
+# FORK-END completion-wake-batches-rehome-sqlite
 
     def retarget_local_automation(self, *, epoch: int, session_id: str, principal_id: str, old_targets: Iterable[str],
                                   new_target: str) -> builtins.list[str]:

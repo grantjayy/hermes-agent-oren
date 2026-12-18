@@ -179,7 +179,11 @@ class AdmissionWritesMixin:
             rows.bump_revision(authority, row["target_session_id"])
             return "unknown"
 
-    def rehome_queued(self, *, epoch: int, old_session_id: str, new_session_id: str, principal_prefix: str) -> list[str]:
+# FORK-BEGIN completion-wake-batches-rehome-reference
+    def rehome_queued(self, *, epoch: int, old_session_id: str, new_session_id: str, principal_prefix: str,
+                      carry: Mapping[str, tuple[str, Mapping[str, Any], Mapping[str, Any] | None]] | None = None,
+                      ) -> list[str]:
+# FORK-END completion-wake-batches-rehome-reference
         for value in (old_session_id, new_session_id, principal_prefix):
             rows.text(value)
         state = self._state()
@@ -193,6 +197,43 @@ class AdmissionWritesMixin:
             moved = [row for row in old_rows if row["status"] == "queued" and row["principal_id"][:len(principal_prefix)] == principal_prefix]
             for row in moved:
                 row.update(target_session_id=new_session_id, lineage=[new_session_id], digest=rows.digest(new_session_id, row["payload"], row["intent"]))
+# FORK-BEGIN completion-wake-batches-rehome-reference-carry
+            import json
+            import uuid
+            from .admissions_admit import _replacement_binding
+            carried, meta = carry or {}, authority["meta"]
+            placed = [(row["seq"], row) for row in moved]  # (FIFO place on the old owner, row now on new)
+            for row in old_rows:
+                if row["status"] != "queued" or row["admission_id"] not in carried:
+                    continue
+                request_id, payload, remainder = carried[row["admission_id"]]
+                payload = rows.encode(payload)
+                if remainder is None:
+                    row.update(target_session_id=new_session_id, lineage=[new_session_id], request_id=request_id,
+                               payload=payload, digest=rows.digest(new_session_id, payload, row["intent"]))
+                    placed.append((row["seq"], row))
+                    continue
+                kept = rows.encode(remainder)
+                row.update(payload=kept, digest=rows.digest(old_session_id, kept, row["intent"]))
+                meta[_replacement_binding(row["principal_id"], new_session_id, request_id)] = json.dumps(
+                    row["admission_id"])
+                meta["admissions_seq"] = meta.get("admissions_seq", 0) + 1
+                part_id = uuid.uuid4().hex
+                authority["admissions"][part_id] = {
+                    "admission_id": part_id, "request_id": request_id, "principal_id": row["principal_id"],
+                    "target_session_id": new_session_id, "lineage": [new_session_id], "payload": payload,
+                    "digest": rows.digest(new_session_id, payload, row["intent"]), "intent": row["intent"],
+                    "status": "queued", "outcome": None, "owner_epoch": epoch, "generation": None,
+                    "seq": meta["admissions_seq"]}
+                placed.append((row["seq"], authority["admissions"][part_id]))
+            moved, last = [], 0
+            for _, row in sorted(placed, key=lambda item: item[0]):
+                if row["seq"] < last:  # behind a split-off part, minted at the tail to take its batch's place
+                    meta["admissions_seq"] += 1
+                    row["seq"] = meta["admissions_seq"]
+                moved.append(row)
+                last = row["seq"]
+# FORK-END completion-wake-batches-rehome-reference-carry
             if moved:
                 for sid in (old_session_id, new_session_id):
                     rows.bump_revision(authority, sid)

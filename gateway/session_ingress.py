@@ -325,7 +325,11 @@ async def execute_admission(authority, ref, row):
 async def _execute_claimed(authority, ref, row):
     raw = authority.take_admission_raw(row['admission_id'])  # every path below ends the row
     from gateway.session_completion_notes import note_if_unviewed
-    noted = await note_if_unviewed(authority, ref, row)  # #134889 LC-7: no viewer, no turn
+# FORK-BEGIN completion-wake-batches-claim-turn
+    from gateway.completion_batches import claim_turn
+    split = await claim_turn(authority, ref, row)  # a mixed batch's results keep their own close policy
+    noted = None if split else await note_if_unviewed(authority, ref, row)  # #134889 LC-7: no viewer, no turn
+# FORK-END completion-wake-batches-claim-turn
     if noted is not None:
         return noted
     from gateway.session_policy import policy_for_source
@@ -352,6 +356,10 @@ async def _execute_claimed(authority, ref, row):
         if 'local_automation_v1' in row['payload']:
             from gateway.session_automation import restore_local_automation
             event = restore_local_automation(authority, ref, row)
+# FORK-BEGIN completion-wake-batches-origin
+    from gateway.completion_batches import name_claimed_turn
+    name_claimed_turn(event)  # the producer whose results still run, once a carry or a closed chat filtered them
+# FORK-END completion-wake-batches-origin
     # The claim passed the admission gate, which refuses once a drain begins: a wake claimed here was
     # receipted before any drain and is never re-sent, so a drain starting now runs it rather than
     # answering it with the drain notice and settling it completed unrun (#138123, authority route).

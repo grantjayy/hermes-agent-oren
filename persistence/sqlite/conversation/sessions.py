@@ -849,6 +849,18 @@ class SQLiteSessionRepository:
         return tuple(SessionEdge(session_id=SessionId(row[0]), parent_session_id=row[1], started_at=row[2])
                      for row in rows)
 
+# FORK-BEGIN completion-wake-batches-reset-children-sqlite
+    def reset_children(self, session_id: SessionId) -> tuple[SessionEdge, ...]:
+        holder = self._store.holder()
+        with refusals(holder, session_id), holder._read_ctx() as conn:
+            rows = conn.execute(
+                "SELECT id, parent_session_id, started_at FROM sessions WHERE parent_session_id = ? "
+                f"AND {_sql_json_extract('model_config', '$._reset_from')} = ? ORDER BY started_at, id",
+                (session_id, session_id)).fetchall()
+        return tuple(SessionEdge(session_id=SessionId(row[0]), parent_session_id=row[1], started_at=row[2])
+                     for row in rows)
+
+# FORK-END completion-wake-batches-reset-children-sqlite
     def first_session_started_at(self) -> Optional[float]:
         holder = self._store.holder()
         with refusals(holder), holder._read_ctx() as conn:

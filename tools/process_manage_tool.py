@@ -3,6 +3,9 @@ terminal(background=true) processes held by the process registry."""
 
 import json
 
+# FORK-BEGIN completion-wake-batches-held-import
+from gateway.completion_batches import HELD_PREFIX, read_held
+# FORK-END completion-wake-batches-held-import
 from terminal_backends.process_registry import _not_found, _redact_process_result, process_registry
 from terminal_backends.process_registry_wait import process_deadline_floor
 from tools.registry import registry, tool_error
@@ -94,6 +97,11 @@ def _handle_process(args, **kw):
             return tool_error("session_id is required for handoff")
         from tools.process_registry_handoff import handoff_process
         return json.dumps(handoff_process(session_id, args, kw.get("task_id")), ensure_ascii=False)
+# FORK-BEGIN completion-wake-batches-held
+    if action == "log" and session_id.startswith(HELD_PREFIX):
+        # Sanitized when it was admitted: returned as stored, never through the terminal-output hook again.
+        return json.dumps(read_held(session_id, args.get("offset"), args.get("limit", 200)), ensure_ascii=False)
+# FORK-END completion-wake-batches-held
     if action in _SESSION_ACTIONS:
         if not session_id:
             return tool_error(f"session_id is required for {action}")

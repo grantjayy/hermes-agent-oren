@@ -542,6 +542,17 @@ class SessionListingMixin:
             for row in rows
         )
 
+# FORK-BEGIN completion-wake-batches-reset-children-reference
+    def reset_children(self, session_id: SessionId) -> tuple[SessionEdge, ...]:
+        rows = sorted((row for row in self._table(self._backend.scope).values()
+                       if row["parent_session_id"] == session_id and row["model_config"].get("_reset_from") == session_id),
+                      key=lambda row: (row["started_at"], row["session_id"]))
+        return tuple(
+            SessionEdge(session_id=SessionId(row["session_id"]), parent_session_id=row["parent_session_id"], started_at=row["started_at"].timestamp())
+            for row in rows
+        )
+
+# FORK-END completion-wake-batches-reset-children-reference
     # ── the bounded recent browse ─────────────────────────────────────────
 
     @staticmethod

@@ -215,13 +215,24 @@ def replacement_binding(principal_id: str, session_id: str, request_id: str) -> 
                                                       payload={'principal': principal_id, 'request': request_id})
 
 
-def retire_replaced_input(conn, admission_id: str, binding: str) -> None:
+# FORK-BEGIN completion-wake-batches-carry-signature
+def retire_replaced_input(conn, admission_id: str, binding: str, remainder: Mapping[str, Any] | None = None) -> None:
+# FORK-END completion-wake-batches-carry-signature
     """Inside the replacement's own admission write: the replaced row, still queued, is cancelled
     in the same transaction that admits its successor at the FIFO tail, which is bound to it."""
     row = _admission(conn, admission_id)
     if row['status'] != 'queued':
         raise AuthorityRefusal('admission_started')
-    conn.execute(_CANCEL_QUEUED, (admission_id,))
+# FORK-BEGIN completion-wake-batches-carry-keep
+    if remainder is None:
+        conn.execute(_CANCEL_QUEUED, (admission_id,))
+    else:  # a carry (``QueuedReplacement.remainder``): the row stays queued at its seq, holding what stays
+        stored = _sqlite_payload_json(remainder)
+        digest = admission_fingerprint(canonical_target=row['target_session_id'],
+                                       payload={'input': retry_input(json.loads(stored)), 'intent': row['intent']})
+        conn.execute('UPDATE session_admissions SET payload_json=?,payload_digest=? WHERE admission_id=?',
+                     (stored, digest, admission_id))
+# FORK-END completion-wake-batches-carry-keep
     conn.execute('INSERT OR REPLACE INTO state_meta(key,value) VALUES(?,?)', (binding, json.dumps(admission_id)))
 
 

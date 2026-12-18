@@ -118,7 +118,14 @@ class AdmitMixin:
             replaced = rows.admission(authority, replaces.admission_id)
             if replaced["status"] != "queued":
                 raise AuthorityRefusal("admission_started")
-            replaced.update(status="terminal", outcome="cancelled")
+# FORK-BEGIN completion-wake-batches-carry-reference
+            if replaces.remainder is None:
+                replaced.update(status="terminal", outcome="cancelled")
+            else:  # a carry: the row stays queued at its seq, holding what stays
+                remainder = rows.encode(replaces.remainder)
+                replaced.update(payload=remainder, digest=rows.digest(replaced["target_session_id"], remainder,
+                                                                      replaced["intent"]))
+# FORK-END completion-wake-batches-carry-reference
             authority["meta"][_replacement_binding(principal_id, session_id, request_id)] = json.dumps(replaces.admission_id)
         if supersedes is not None:
             # The replaced tick must still be queued on this target.
