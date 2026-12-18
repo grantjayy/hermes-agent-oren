@@ -232,6 +232,10 @@ class CLIStreamMixin:
         from cli import ChatConsole, _accent_hex, _cprint
         from agent.completion_notices.rendering import TimelineNotification
         if isinstance(user_input, TimelineNotification):
+# FORK-BEGIN quiet-client-events-cli-header
+            if user_input.display_kind == "hidden":
+                return  # an internal event the profile hides (display.hide_internal_events): its turn still runs
+# FORK-END quiet-client-events-cli-header
             from gateway.warning_notifications import render_notification
             render_notification(lambda: ChatConsole().print(f"[dim]◈ {_escape(user_input.display_text)}[/dim]"),
                                 platform="cli", diagnostic=user_input.notification_category == "diagnostic")

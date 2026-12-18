@@ -22,6 +22,13 @@ def project_compaction_message_for_display(message: dict[str, Any]) -> Optional[
     """
     if not isinstance(message, dict) or is_compression_continuation_marker(message):
         return None
+# FORK-BEGIN quiet-client-events-carrier
+    if message.get("display_kind") == "hidden" and message.get("display_content") == "":
+        # A display projection decided nothing of this row shows (``gateway.internal_event_display``: an internal
+        # event the profile hides), even when a compaction merged its handoff into the row: the unwrap below
+        # drops the kind and would show the event. A stored row never carries ``display_content``.
+        return None
+# FORK-END quiet-client-events-carrier
     if not is_compaction_summary_message(message):
         return shown_without_replay_frame(message, message.copy())
 

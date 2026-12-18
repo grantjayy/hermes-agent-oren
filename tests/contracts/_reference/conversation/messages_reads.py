@@ -372,6 +372,26 @@ class MessageReadsMixin(MessageBase):
                 return row.as_transcript_row(sid)
         return None
 
+# FORK-BEGIN quiet-client-events-copies
+    def read_message_copies(self, session_id: SessionId, message_uids: Sequence[str], *,
+                            include_lineage: bool = True) -> tuple[TranscriptRow, ...]:
+        scope = self._backend.scope
+        wanted = set(message_uids)
+        pairs = self._pairs(scope, self._ids(scope, session_id, include_lineage))
+        return tuple(row.as_transcript_row(sid) for sid, row in sorted(pairs, key=lambda pair: pair[1].id)
+                     if row.message.message_uid in wanted)
+
+    def read_answered_prompt(self, message_id: MessageId) -> Optional[TranscriptRow]:
+        scope = self._backend.scope
+        for session_id, transcript in self._ns(scope)["transcripts"].items():
+            if transcript.find(int(message_id)) is None:
+                continue
+            prompts = [row for row in transcript.rows if row.id < int(message_id) and row.message.role == "user"
+                       and row.visibility is not RowVisibility.REWOUND and row.message.display_kind != "hidden"]
+            return max(prompts, key=lambda row: row.id).as_transcript_row(session_id) if prompts else None
+        return None
+
+# FORK-END quiet-client-events-copies
     def latest_conversation_role(self, session_id: SessionId) -> Optional[str]:
         scope = self._backend.scope
         transcript = self._transcript(scope, session_id)

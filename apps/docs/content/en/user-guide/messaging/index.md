@@ -1119,6 +1119,46 @@ use their turn policy; independent notifications and deferred deliveries evaluat
 policy at their own delivery boundary. Already delivered messages are not removed.
 Suppression does not fix an underlying failure or add another logging destination.
 
+<!-- FORK-BEGIN quiet-client-events-docs -->
+### Internal events in client views (opt-in)
+
+A finished background process, an async delegation's result and a Kanban card wake the agent
+with an internal message. Client views show those messages in the conversation by default. To
+hide them for a profile:
+
+```yaml
+display:
+  hide_internal_events: true
+```
+
+The setting changes presentation only. The events still run their turns, wake the session and
+reach the model as before; the stored history, the queue, undo and retry are unchanged. Desktop
+and web transcripts, the gateway CLI and TUI, and a resumed conversation (including the CLI's
+`--resume` and `/resume` recap) stop showing the event, and the `[SILENT]` answer the agent gave
+it. The agent's real replies, tool activity, approvals, failure notices and anything you typed or
+pasted stay visible, as do cron results, goal continuations, `/loop` ticks, session heartbeats and
+plugin cards. In the gateway CLI an event's turn still runs as before; only its header line is not
+printed. Events are recognized by how Hermes stored them, never by their wording, including the
+copies an older compaction made.
+
+The pending queue is not filtered. Stop, Resume, Delete and the approvals of a running turn act on
+what it lists, so an event that is queued, running, held by Stop or unconfirmed after a restart
+stays listed with its own notice text in the desktop and web queue, the TUI queue and the gateway
+CLI's pending lines and queue dock, and the TUI can show it as a new message when it starts.
+
+Session lists follow the same setting. Where a list shows a conversation's first prompt, a branch's
+first prompt, its newest reply or its newest message (the desktop and web sidebar and search, the
+project tree, the gateway session picker, `/resume` lists, Telegram topics, the Bots roster, profile
+cards and the prompt timeline), it shows the next prompt or reply you would see in the conversation
+instead of an event or its `[SILENT]` answer. A preview looks at a conversation's first or newest
+eight prompts or messages; when all of them are events, the preview is empty. A search that matches
+only an event, or only the `[SILENT]` answer the agent gave one, finds its conversation with that
+preview. The agent's own session search still reads every message.
+
+A value other than `true` or `false` makes transcript reads fail with an error naming the setting.
+Turns keep running, and session lists and search show every event and log the error.
+
+<!-- FORK-END quiet-client-events-docs -->
 ### Progress bubble cleanup (opt-in)
 
 Tool-progress messages, the "still working…" heartbeat, and status-callback bubbles can also be auto-deleted after the final response lands. Enable per-platform via `display.platforms.<platform>.cleanup_progress`:

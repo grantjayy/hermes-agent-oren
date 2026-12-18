@@ -604,8 +604,15 @@ class SurfaceLabelReader:
 
     def get_resume_conversations(self, session_id):
         resume = self.persistence.messages.read_resume_conversations(session_id)
-        return ([message.as_openai_message() for message in resume.model],
-                [message.as_openai_message() for message in resume.display])
+# FORK-BEGIN quiet-client-events-cli-resume
+        # The recap reads the display half only; the model half is the next turn's history, as stored. A
+        # malformed option is logged and shows every event: a /resume has already switched sessions here.
+        from gateway.internal_event_display import lenient_hides, project_internal_events
+        display = project_internal_events(
+            [message.as_openai_message() for message in resume.display], home=self.persistence.scope.profile_dir,
+            copies=lambda uids: self.persistence.messages.read_message_copies(session_id, uids), hides=lenient_hides)
+        return [message.as_openai_message() for message in resume.model], display
+# FORK-END quiet-client-events-cli-resume
 
     def assert_resume_safe(self, session_id, max_messages=None, *, tip_only=False):
         if max_messages is None:

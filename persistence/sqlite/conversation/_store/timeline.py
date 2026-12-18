@@ -18,6 +18,9 @@ from persistence.sqlite.conversation._store.messages_sql import (
     _DISPLAY_ACTIVE_CLAUSE, DISPLAY_VISIBLE_SQL, _lineage_rows_sql,
 )
 from persistence.sqlite.conversation._store.sql_common import _placeholders
+# FORK-BEGIN quiet-client-events-timeline-import
+from persistence.sqlite.conversation._store.shown_previews import shown_timeline
+# FORK-END quiet-client-events-timeline-import
 from persistence.sqlite.conversation._store.tool_preview import (
     build_tool_preview_select, fetch_rows_by_ids_with_preview,
 )
@@ -261,9 +264,14 @@ def _segment_prompt_page(db, session_id, row_id, limit, tool_preview_chars, extr
 def get_session_timeline(db, session_id, *, limit=500, after_row_id=0):
     """Chronological prompts across the compression lineage /messages shows. Cursor is the first physical
     row id of a logical turn."""
-    found = _lineage_read(db, session_id, lambda lineage: [
+# FORK-BEGIN quiet-client-events-timeline
+    # A lineage reads its whole prompt list: its total and pages count the prompts the profile shows. One segment
+    # pages in SQL, so only its page is checked, after the cursor is taken: its total still counts an older build's
+    # untyped copy of an event (the same shown_timeline proof), the one prompt such a page leaves out.
+    found = _lineage_read(db, session_id, lambda lineage: shown_timeline(db, session_id, [
         {"row_id": row["id"], "sort_id": first_id, "timestamp": row["timestamp"], "preview": preview}
-        for row, first_id in _lineage_display_rows(db, lineage, users_only=True) if (preview := _row_preview(db, row))])
+        for row, first_id in _lineage_display_rows(db, lineage, users_only=True) if (preview := _row_preview(db, row))]))
+# FORK-END quiet-client-events-timeline
     if found is not None:
         (prompts,) = found  # one display-set read: a whole list
         total = len(prompts)
@@ -272,12 +280,19 @@ def get_session_timeline(db, session_id, *, limit=500, after_row_id=0):
         rows, total = _segment_timeline(db, session_id, limit=limit, after_row_id=after_row_id)
     has_more = len(rows) > limit
     page = rows[:limit]
+# FORK-BEGIN quiet-client-events-timeline-page
+    next_cursor = page[-1]["sort_id"] if has_more else None
+    if found is None:
+        page = shown_timeline(db, session_id, page)
+# FORK-END quiet-client-events-timeline-page
     return {
         "entries": [{"row_id": row["row_id"], "preview": row["preview"], "timestamp": row["timestamp"]}
                     for row in page],
         "pagination": {"limit": limit, "after_row_id": after_row_id, "returned": len(page),
                        "total": total, "has_more": has_more,
-                       "next_cursor": page[-1]["sort_id"] if has_more else None},
+# FORK-BEGIN quiet-client-events-timeline-cursor
+                       "next_cursor": next_cursor},
+# FORK-END quiet-client-events-timeline-cursor
     }
 
 

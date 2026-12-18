@@ -878,8 +878,12 @@ class AuthorityConnection:
         history, display = list(snapshot.history), {}
         if params.get('display_projection'):
             # A micro-compaction merge stays in ``messages`` (an undo target); its originals are what shows.
-            display['display_messages'] = display_projection(
-                [row for row in history if not model_only(row)], self.authority.profile_id)
+# FORK-BEGIN quiet-client-events-resume
+            from gateway.internal_event_display import project_resume_history
+            shown = await project_resume_history(
+                self.authority, snapshot.handle.ref, [row for row in history if not model_only(row)])
+            display['display_messages'] = display_projection(shown, self.authority.profile_id)
+# FORK-END quiet-client-events-resume
         return {'session_id': ref.session_id, 'stored_session_id': ref.session_id,
                 **await _resume_transcript(self.authority, ref, snapshot, history, omit), **display,
                 'running': snapshot.handle.execution_state == 'running',

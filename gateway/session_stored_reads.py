@@ -396,8 +396,18 @@ def read_page(store, target, order, after, limit, *, profile_home, inline_images
         def project(taken):
             entries = _entries(rows, handoffs, items[:taken])
             shown = [row for kind, row in entries if kind == ROW_KIND_MESSAGE]
-            return project_entries(entries, lambda marked: display_projection(
-                _call_context(store, shown, segments) + marked, profile_home, image_urls=inline_images))
+# FORK-BEGIN quiet-client-events-transcript
+            from gateway.internal_event_display import project_internal_events
+
+            def answered():
+                first = next((row['_row_id'] for row in shown if isinstance(row.get('_row_id'), int)), None)
+                prompt = None if first is None else store.messages.read_answered_prompt(first)
+                return None if prompt is None else prompt.as_wire_row()
+            return project_entries(entries, lambda marked: display_projection(project_internal_events(
+                _call_context(store, shown, segments) + marked, home=profile_home,
+                copies=lambda uids: store.messages.read_message_copies(target, uids), answered=answered),
+                profile_home, image_urls=inline_images))
+# FORK-END quiet-client-events-transcript
         projected, taken = _fit(project, roles, latest, _take(roles, latest, limit))
         through = max([through, *(rows[index]['_row_id'] for index, _ in items[:taken]
                                   if isinstance(rows[index].get('_row_id'), int))])

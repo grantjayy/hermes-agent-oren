@@ -507,6 +507,10 @@ async def search_sessions(
                         "archived": row.archived})
                 else:
                     payload["id"] = sid
+# FORK-BEGIN quiet-client-events-rest-search-snippet
+                if payload["snippet"] is None:  # the hit was an internal event: the conversation's shown preview
+                    payload["snippet"] = payload.get("preview") or ""
+# FORK-END quiet-client-events-rest-search-snippet
                 seen[root] = payload
 
             def hit_payload(snippet: str, role, source, model, session_started, last_active=None) -> dict:
@@ -536,16 +540,39 @@ async def search_sessions(
                 for tok in re.findall(r'"[^"]*"|\S+', q.strip()))
             # Over-fetch so lineage dedup can still surface `limit` distinct
             # conversations when several hits collapse onto one root.
+# FORK-BEGIN quiet-client-events-rest-search
             matches = store.search.search_messages(
                 prefix_query, source_filter=include_sources,
                 exclude_sources=exclude_list or None, limit=max(safe_limit * 5, 50),
-                fields=("session_id", "role", "snippet", "source", "model", "session_started"))
+                fields=("id", "session_id", "role", "snippet", "source", "model", "session_started"))
+            from gateway.internal_event_display import HIDDEN, lenient_hides
+            hides_hits = lenient_hides(_history_profile_home(profile))
+
+            def hidden_hit(m) -> bool:
+                """A hit on a row the profile's transcript hides (``display.hide_internal_events``): the single-row
+                read's decision (``_shown_wire_rows``), so an event is proven by its stored row or a stored copy and
+                a silence by the prompt it answers, never by the snippet's text. A row no transcript shows (a
+                model-only join of turns micro-compaction left adjacent, whose originals are shown instead) counts
+                too: its text can join a hidden event to a person's words. A row stored ``hidden`` is not the
+                option's. Read only for a hit that would open a result."""
+                if not hides_hits or compression_root(m.session_id) in seen:
+                    return False
+                row = store.messages.read_display_message(m.session_id, m.message_id, include_lineage=False)
+                if row is None:
+                    return True
+                if row.display_kind == HIDDEN:
+                    return False
+                # The option was read above, once for the search.
+                [shown] = _shown_wire_rows(store, m.session_id, [row], profile, hides=lambda _home: True)
+                return shown.get("display_kind") == HIDDEN
             for m in matches:
                 if len(seen) >= safe_limit:
                     break
-                add_lineage_result(
-                    m.session_id,
-                    hit_payload(m.snippet, m.role, m.source, m.model, m.session_started))
+                payload = hit_payload(m.snippet, m.role, m.source, m.model, m.session_started)
+                if hidden_hit(m):
+                    payload["snippet"] = None  # add_lineage_result snippets the conversation's shown preview
+                add_lineage_result(m.session_id, payload)
+# FORK-END quiet-client-events-rest-search
 
             # Title matches fill any remaining slots (#66242): the FTS index
             # only covers message content, so a term that lives solely in a
@@ -811,6 +838,22 @@ def _history_profile_home(profile):
     return get_hermes_home()
 
 
+# FORK-BEGIN quiet-client-events-rest
+def _shown_wire_rows(store, read_sid: str, rows, profile, *, hides=None) -> list:
+    """Stored *rows* of *read_sid*'s lineage (display order) as wire rows the profile shows
+    (``gateway.internal_event_display``), whatever page, single row or search hit they are. *hides*: the
+    option's reader, the strict one unless the caller already read it."""
+    from gateway.internal_event_display import hides_internal_events, project_internal_events
+
+    def answered():
+        prompt = store.messages.read_answered_prompt(rows[0].id)
+        return None if prompt is None else prompt.as_wire_row()
+    return project_internal_events([row.as_wire_row() for row in rows], home=_history_profile_home(profile),
+                                   copies=lambda uids: store.messages.read_message_copies(read_sid, uids),
+                                   answered=answered, hides=hides or hides_internal_events)
+
+
+# FORK-END quiet-client-events-rest
 def _session_files_dir(profile) -> Path:
     """Transcript dir of the profile whose store a delete targets: a delete only unlinks the
     session's on-disk artifacts when handed this, and a row-only delete leaves the
@@ -1007,7 +1050,10 @@ async def get_session_messages(
             view=view, limit=_limit, offset=offset, latest=latest_page,
             before_cursor=parsed_cursor, include_lineage=True,
             tool_preview_chars=tool_preview_chars))
-        return sid, _limit, latest_page, [row.as_wire_row() for row in page.rows], page.has_more, page.next_cursor
+# FORK-BEGIN quiet-client-events-rest-page
+        rows = _shown_wire_rows(store, read_sid, page.rows, profile)
+        return sid, _limit, latest_page, rows, page.has_more, page.next_cursor
+# FORK-END quiet-client-events-rest-page
 
     try:
         result = await _on_transcript_pool(_with_db, profile, _read, read_only=True)
@@ -1100,7 +1146,9 @@ async def get_session_messages_around(
         if page is None:
             raise HTTPException(status_code=404, detail="Prompt not found")
         return {"session_id": sid, "profile": owner,
-                "messages": [row.as_wire_row() for row in page.messages],
+# FORK-BEGIN quiet-client-events-rest-around
+                "messages": _shown_wire_rows(store, read_sid, page.messages, profile),
+# FORK-END quiet-client-events-rest-around
                 "pagination": {"row_id": page.row_id, "limit": page.limit, "returned": page.returned,
                                "order": "oldest", "offset": page.offset, "total": page.total,
                                "has_older": page.has_older, "has_newer": page.has_newer}}
@@ -1130,7 +1178,9 @@ async def get_session_message(
         row = store.messages.read_display_message(read_sid, message_id, include_lineage=True)
         if row is None:
             return None
-        return sid, row.as_wire_row()
+# FORK-BEGIN quiet-client-events-rest-message
+        return sid, _shown_wire_rows(store, read_sid, [row], profile)[0]
+# FORK-END quiet-client-events-rest-message
 
     result = await _on_transcript_pool(_with_db, profile, _read, read_only=True)
     if result is None:

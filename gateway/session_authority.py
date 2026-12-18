@@ -1,3 +1,6 @@
+# FORK-BEGIN quiet-client-events-health
+# health: allow FILE_LINES -- private fork fences for the message.start card (requirement quiet-client-events); the fork cannot split this upstream file to offset the growth
+# FORK-END quiet-client-events-health
 """Gateway-owned live sessions and canonical durable FIFO scheduling.
 
 Only the runtime bootstrap holding profile ownership may initialize this service.
@@ -1632,12 +1635,16 @@ class SessionAuthority:
                     'authority_epoch': self.epoch, 'execution_generation': row['generation'],
                     'admission_id': row['admission_id']}
                 self.executing[ref.session_id] = row['generation']
-                from gateway.session_automation import admission_display
+# FORK-BEGIN quiet-client-events-start-import
+                from gateway.internal_event_display import start_display
+# FORK-END quiet-client-events-start-import
                 from tui_gateway.stream_segments import TurnSegments, stamp_reply_frame
                 segments = TurnSegments()
                 live.event_stream.turn_segments, live.event_stream.settled_turn = (row['generation'], segments), None
+# FORK-BEGIN quiet-client-events-start
                 start_payload = stamp_reply_frame(
-                    segments, 'message.start', admission_display(row.get('payload') or {}))
+                    segments, 'message.start', start_display(ref.profile_id, row.get('payload') or {}))
+# FORK-END quiet-client-events-start
                 live.event_stream.publish(ref.session_id, start_payload, event_type='message.start')
             self._publish_pending(ref)  # reads storage: after the lock (persistence.core.io_guard)
         return row
