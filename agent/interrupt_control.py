@@ -244,6 +244,9 @@ class InterruptControlMixin:
     def interrupt(
         self, message: Optional[str] = None, *, hard_cancel: bool = False,
         tool_reason: Optional[str] = None, require_generation: Optional[int] = None,
+# FORK-BEGIN code-mode-bridge-turn-end-flag
+        unless_pending: bool = False,
+# FORK-END code-mode-bridge-turn-end-flag
     ) -> bool:
         """Request the agent to interrupt its current tool-calling loop (call from another thread).
 
@@ -294,6 +297,13 @@ class InterruptControlMixin:
         # claim edge (redirect lock still held); the destructive pending-commit cancel runs AFTER the claim
         # survives (#99758 P1).
         with _ic_lock(self, "_pending_redirect_lock"):
+# FORK-BEGIN code-mode-bridge-turn-end-pending
+            # unless_pending: returns False without publishing when an interrupt is already pending, checked
+            # under the lock every publisher holds, so the user's Stop, message or redirect keeps its own cause
+            # (a card call of an execute_code cell ending the turn, agent/code_mode_route.py).
+            if unless_pending and getattr(self, "_interrupt_requested", False):
+                return False
+# FORK-END code-mode-bridge-turn-end-pending
             _fence_cancel_before_commit(
                 _fence(), when_in_flight=True, failure_log="Compression hard-cancel fence wait failed"
             )

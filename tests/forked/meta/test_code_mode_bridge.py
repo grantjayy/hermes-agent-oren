@@ -1210,6 +1210,95 @@ def _onboarding_session(provider_session):
     return session
 
 
+def _card_cell(after, beat="theme"):
+    """A cell that asks one setup card and then writes what it got to ``after``: the file exists only if
+    Python went on after the call."""
+    return ("import json, pathlib\nfrom hermes_tools import tool_call\n"
+            f"settled = tool_call('setup_beat', {{'beat': {beat!r}, 'question': 'Pick one.'}})\n"
+            f"pathlib.Path({str(after)!r}).write_text(json.dumps(settled))\n")
+
+
+# A cell its card call ended: the call settled and counted, then the turn ended as a new message ends it,
+# with no reply Python could go on from.
+ENDED_BY_CARD = {"status": "interrupted", "output": "[execution interrupted — user sent a new message]",
+                 "exit_code": -1, "tool_calls_made": 1}
+
+
+def _outcome(result):
+    return {key: result.get(key) for key in ENDED_BY_CARD}
+
+
+# Bounds the waits of the held-call tests below. Each wait ends on its event within a host poll (50 ms) or
+# one tool call; the bound only stops a broken order well inside the cells' configured 120 s timeout.
+HELD_WAIT_S = 60
+
+
+class _HostWait:
+    """The execute_code host's wait on its cell (``tools.code_kernel._await_cell``), watched for a test that
+    holds a cell's tool call: ``next_look()`` reports what the host does from that moment. With ``hold``, a
+    host that has settled (``settled``) returns only after ``release``, so its cell authority stays active."""
+
+    def __init__(self, monkeypatch, *, hold=False):
+        from tools import code_kernel
+        native = code_kernel._await_cell
+        self.kernels, self.looks, self.returned = [], [], []
+        self.changed = threading.Condition()
+        self.settled, self.release = threading.Event(), threading.Event()
+
+        def wait(kernel, timeout, is_interrupted):
+            def look():
+                interrupted = is_interrupted()
+                with self.changed:
+                    self.looks.append(interrupted)
+                    self.changed.notify_all()
+                return interrupted
+            self.kernels.append(kernel)
+            status = native(kernel, timeout, look)
+            self.settled.set()
+            if hold:
+                self.release.wait(HELD_WAIT_S)
+            with self.changed:
+                self.returned.append(status[0])
+                self.changed.notify_all()
+            return status
+        monkeypatch.setattr(code_kernel, "_await_cell", wait)
+
+    def next_look(self):
+        """``"waiting"`` when the host's next look at the turn finds no interrupt, ``"stopped"`` when it finds
+        one or the host has already returned; ``"no look"`` past the bound. Called on the held call's thread,
+        so it reports instead of raising into that call."""
+        with self.changed:
+            seen = len(self.looks)
+            if not self.changed.wait_for(lambda: len(self.looks) > seen or self.returned, timeout=HELD_WAIT_S):
+                return "no look"
+            return "waiting" if len(self.looks) > seen and not self.looks[seen] else "stopped"
+
+
+def _held(monkeypatch, at, hold):
+    """Run ``hold()`` once, on the first card call of the test's first cell, at ``at``: ``"card-row"`` before
+    its desktop row completes, ``"reply"`` once the RPC server has counted it and before its reply is due."""
+    from agent.code_mode_route import _CardRow
+    from tools import code_execution_rpc as rpc
+    pending = [hold]
+    if at == "card-row":
+        finish = _CardRow.finish
+
+        def held_finish(row, result):
+            if pending:
+                pending.pop()()
+            return finish(row, result)
+        monkeypatch.setattr(_CardRow, "finish", held_finish)
+        return
+    handle = rpc._handle_rpc_request
+
+    def held_handle(request, **kwargs):
+        result = handle(request, **kwargs)
+        if pending:
+            pending.pop()()
+        return result
+    monkeypatch.setattr(rpc, "_handle_rpc_request", held_handle)
+
+
 def test_a_cell_setup_beat_settles_through_the_sessions_card_and_keeps_the_turn(provider_session, onboarding_store):
     from agent import onboarding_record
     session = _onboarding_session(provider_session)
@@ -1227,18 +1316,26 @@ def test_a_cell_setup_beat_settles_through_the_sessions_card_and_keeps_the_turn(
     assert not agent._interrupt_requested
 
 
-def test_a_cell_setup_beat_the_user_wrote_past_ends_the_turn_as_at_the_top_level(provider_session, onboarding_store):
+def test_a_cell_setup_beat_the_user_wrote_past_ends_the_turn_as_at_the_top_level(provider_session, onboarding_store,
+                                                                                  monkeypatch, tmp_path):
+    from agent.interrupt_control import _REASON_NEW_MESSAGE, is_user_stop
     session = _onboarding_session(provider_session)
     agent = session.agent
     agent.setup_beat_callback = _thread_recorder(lambda payload: {"wrote_instead": True})
+    completed = []
+    monkeypatch.setattr(agent, "tool_complete_callback", lambda *row: completed.append(row))
+    after = tmp_path / "after.json"
 
-    code = ("import json\nfrom hermes_tools import tool_call\n"
-            "print(json.dumps(tool_call('setup_beat', {'beat': 'layout'})))\n")
-    result, _ = _batch(agent, "execute_code", {"code": code, "reset": True}, "cell-beat-end", "marker")
-    printed = [json.loads(line) for line in result.get("output", "").splitlines() if line.strip()]
+    result, _ = _batch(agent, "execute_code", {"code": _card_cell(after, "layout"), "reset": True}, "cell-beat-end",
+                       "marker")
 
-    assert printed and printed[0]["wrote_instead"] is True and "wrote a message instead" in printed[0]["reminder"]
-    assert agent._interrupt_requested
+    # The call settles before its cell ends: its result goes to its own row, never to Python.
+    assert [row[:2] for row in completed] == [("cell-beat-end#1", "setup_beat"), ("cell-beat-end", "execute_code")]
+    wrote = json.loads(completed[0][3])
+    assert wrote["beat"] == "layout" and wrote["wrote_instead"] is True and "said" not in wrote
+    assert "wrote a message instead" in wrote["reminder"]
+    assert _outcome(result) == ENDED_BY_CARD and not after.exists()
+    assert agent._tool_interrupt_reason == _REASON_NEW_MESSAGE and not is_user_stop(agent)
 
 
 UI_SESSION = "codemode-ui"
@@ -1404,17 +1501,47 @@ def test_a_cell_picker_row_completes_with_the_result_the_transform_hook_made(pro
     assert window.payloads("cell-reworded#1")["tool.complete"]["result"] == reworded
 
 
-@pytest.mark.parametrize("reply", [{"answer": {"accent": "violet"}}, {"wrote_instead": True}],
-                         ids=["answered", "wrote-instead"])
+# (beat, the desktop's reply, the answer the cell gets, the next beat): a pick, and words typed while the name
+# card waits, which are the name rather than a message sent instead.
+SETTLED_CARDS = {
+    "answered": ("theme", {"answer": {"accent": "violet"}}, {"accent": "violet"}, "name"),
+    "name-typed": ("name", {"said": "Ada"}, {"name": "Ada"}, "theme"),
+}
+
+
+@pytest.mark.parametrize("card", list(SETTLED_CARDS))
 def test_a_cell_setup_card_gets_its_own_desktop_row_and_settles_it(provider_session, onboarding_store,
-                                                                    desktop_window, reply):
+                                                                    desktop_window, card):
+    beat, reply, answer, next_beat = SETTLED_CARDS[card]
     agent = _onboarding_session(provider_session).agent
     window = desktop_window(agent, {"setup_beat": [{"result": reply}]})
     code = ("import json\nfrom hermes_tools import tool_call\n"
-            "print(json.dumps(tool_call('setup_beat', {'beat': 'theme', 'question': 'Pick one.'})))\n")
+            f"print(json.dumps(tool_call('setup_beat', {{'beat': {beat!r}, 'question': 'Pick one.'}})))\n")
 
     result, _ = _batch(agent, "execute_code", {"code": code, "reset": True}, "cell-card", "marker")
     (settled,) = [json.loads(line) for line in result["output"].splitlines() if line.strip()]
+
+    assert window.rows() == [
+        ("tool.start", "cell-card", "execute_code"), ("tool.start", "cell-card#1", "setup_beat"),
+        ("setup_beat", "cell-card#1", beat), ("tool.complete", "cell-card#1", "setup_beat"),
+        ("tool.complete", "cell-card", "execute_code")]
+    row = window.payloads("cell-card#1")
+    assert row["tool.start"]["args"] == row["tool.complete"]["args"] == {"beat": beat, "question": "Pick one."}
+    assert row["tool.complete"]["result"] == settled
+    assert settled["answer"] == answer and settled["next"] == next_beat
+    assert not agent._interrupt_requested
+
+
+def test_a_cell_setup_card_the_user_wrote_past_settles_its_row_and_counts_before_the_cell_ends(
+        provider_session, onboarding_store, desktop_window, monkeypatch, tmp_path):
+    from agent.interrupt_control import _REASON_NEW_MESSAGE, is_user_stop
+    agent = _onboarding_session(provider_session).agent
+    window = desktop_window(agent, {"setup_beat": [{"result": {"wrote_instead": True}},
+                                                   {"result": {"answer": {"accent": "violet"}}}]})
+    host = _HostWait(monkeypatch)
+    after = tmp_path / "after.json"
+
+    result, _ = _batch(agent, "execute_code", {"code": _card_cell(after), "reset": True}, "cell-card", "marker")
 
     assert window.rows() == [
         ("tool.start", "cell-card", "execute_code"), ("tool.start", "cell-card#1", "setup_beat"),
@@ -1422,12 +1549,196 @@ def test_a_cell_setup_card_gets_its_own_desktop_row_and_settles_it(provider_sess
         ("tool.complete", "cell-card", "execute_code")]
     row = window.payloads("cell-card#1")
     assert row["tool.start"]["args"] == row["tool.complete"]["args"] == {"beat": "theme", "question": "Pick one."}
-    assert row["tool.complete"]["result"] == settled
-    if "answer" in reply:
-        assert settled["answer"] == {"accent": "violet"} and settled["next"] == "name"
-        assert not agent._interrupt_requested
-    else:
-        assert settled["wrote_instead"] is True and agent._interrupt_requested
+    settled = row["tool.complete"]["result"]
+    assert settled["beat"] == "theme" and settled["wrote_instead"] is True and "said" not in settled
+    assert "wrote a message instead" in settled["reminder"]
+    # Python never went on: nothing printed or written after the call, which the RPC server logged once.
+    assert _outcome(result) == ENDED_BY_CARD and not after.exists()
+    (kernel,) = host.kernels
+    assert [entry["tool"] for entry in kernel.tool_call_log[kernel.cell_log_start:]] == ["tool_call"]
+    assert agent._tool_interrupt_reason == _REASON_NEW_MESSAGE and not is_user_stop(agent)
+
+    # The user's message is the next turn: its cell runs in a fresh kernel and a card answer resumes Python.
+    agent.clear_interrupt()
+    printed, later, _ = _cell(agent, ["tool_call('setup_beat', {'beat': 'theme', 'question': 'Pick one.'})"],
+                              "cell-next", "marker", reset=False)
+    assert printed[0]["answer"] == {"accent": "violet"} and later["kernel"]["reused"] is False
+    assert not agent._interrupt_requested
+
+
+@pytest.mark.parametrize("at", ["card-row", "reply"])
+def test_a_cell_card_the_user_wrote_past_ends_its_cell_only_once_the_call_settled_and_counted(
+        provider_session, onboarding_store, desktop_window, monkeypatch, tmp_path, at):
+    """Held before the call's row completes, or after the RPC server counted it and before its reply, the
+    host's next look at the turn finds no interrupt yet; the card ends the cell after both."""
+    agent = _onboarding_session(provider_session).agent
+    window = desktop_window(agent, {"setup_beat": [{"result": {"wrote_instead": True}}]})
+    host = _HostWait(monkeypatch)
+    looks = []
+    _held(monkeypatch, at, lambda: looks.append(host.next_look()))
+    after = tmp_path / "after.json"
+
+    result, _ = _batch(agent, "execute_code", {"code": _card_cell(after), "reset": True}, "cell-held", "marker")
+
+    assert looks == ["waiting"]
+    assert [row for row in window.rows() if row[0] == "tool.complete"] == [
+        ("tool.complete", "cell-held#1", "setup_beat"), ("tool.complete", "cell-held", "execute_code")]
+    assert _outcome(result) == ENDED_BY_CARD and not after.exists()
+
+
+@pytest.mark.parametrize("at", ["card-row", "reply"])
+def test_a_stop_while_a_written_past_card_call_is_held_ends_the_cell_at_once_and_stays_a_stop(
+        provider_session, onboarding_store, desktop_window, monkeypatch, tmp_path, at):
+    """The user's own Stop never waits for a held card call: the parent ends first and may count nothing.
+    The held call then completes its row once and its late end of the turn neither relabels the Stop nor
+    reaches a later cell, though its own cell is gone."""
+    from agent.interrupt_compat import request_hard_interrupt
+    from agent.interrupt_control import _REASON_HARD_STOP, is_user_stop
+    from tools import code_execution_rpc as rpc
+    agent = _onboarding_session(provider_session).agent
+    window = desktop_window(agent, {"setup_beat": [{"result": {"wrote_instead": True}},
+                                                   {"result": {"answer": {"accent": "violet"}}}]})
+    held, release, served = threading.Event(), threading.Event(), threading.Event()
+    order = []
+
+    def hold():
+        order.append("held")
+        held.set()
+        release.wait(HELD_WAIT_S)
+        order.append("released")
+    _held(monkeypatch, at, hold)
+    serve = rpc._rpc_server_loop
+
+    def served_loop(*args, **kwargs):
+        try:
+            return serve(*args, **kwargs)
+        finally:
+            served.set()
+    monkeypatch.setattr(rpc, "_rpc_server_loop", served_loop)
+    stopper = threading.Thread(target=lambda: held.wait(HELD_WAIT_S) and request_hard_interrupt(agent))
+    after = tmp_path / "after.json"
+
+    stopper.start()
+    try:
+        result, _ = _batch(agent, "execute_code", {"code": _card_cell(after), "reset": True}, "cell-held", "marker")
+        order.append("parent returned")
+    finally:
+        release.set()
+        stopper.join(HELD_WAIT_S)
+    # The RPC server gets through the held call and its end of the turn after the cell is gone: no deadlock.
+    assert served.wait(HELD_WAIT_S)
+
+    assert order == ["held", "parent returned", "released"]
+    assert {key: result[key] for key in ("status", "output", "exit_code", "tool_calls_made")} == {
+        "status": "interrupted", "output": "[execution interrupted — explicit stop requested]", "exit_code": -1,
+        "tool_calls_made": 0 if at == "card-row" else 1}
+    assert not after.exists()
+    child = [row for row in window.rows() if row[1] == "cell-held#1"]
+    assert child == [("tool.start", "cell-held#1", "setup_beat"), ("setup_beat", "cell-held#1", "theme"),
+                     ("tool.complete", "cell-held#1", "setup_beat")]
+    assert window.payloads("cell-held#1")["tool.complete"]["result"]["wrote_instead"] is True
+    assert agent._tool_interrupt_reason == _REASON_HARD_STOP and is_user_stop(agent)
+
+    # The Stop's turn ends; the next turn's cell runs to its end.
+    agent.clear_interrupt(hard_cancel=True)
+    printed, later, _ = _cell(agent, ["tool_call('setup_beat', {'beat': 'theme', 'question': 'Pick one.'})"],
+                              "cell-later", "marker", reset=False)
+    assert printed[0]["answer"] == {"accent": "violet"} and later["kernel"]["reused"] is False
+    assert not agent._interrupt_requested
+
+
+def test_a_stop_pending_when_a_written_past_card_would_end_its_cell_keeps_its_cause_and_python_its_reply(
+        provider_session, onboarding_store, desktop_window, monkeypatch):
+    """A Stop already published when the counted card call would end the turn keeps its own cause, and the
+    call's reply still goes out, so Python is never left waiting for one. The host is held after it sees
+    the Stop, so the cell's authority is still active when the call's end of the turn meets that Stop."""
+    from agent.interrupt_compat import request_hard_interrupt
+    from agent.interrupt_control import _REASON_HARD_STOP, is_user_stop
+    from tools import code_execution_rpc as rpc
+    agent = _onboarding_session(provider_session).agent
+    desktop_window(agent, {"setup_beat": [{"result": {"wrote_instead": True}}]})
+    host = _HostWait(monkeypatch, hold=True)
+    counted, reply, next_call = threading.Event(), threading.Event(), threading.Event()
+    handle = rpc._handle_rpc_request
+
+    def handled(request, **kwargs):
+        if counted.is_set():
+            next_call.set()  # Python sent its next call, so the card call's reply reached it
+            return handle(request, **kwargs)
+        result = handle(request, **kwargs)
+        counted.set()
+        reply.wait(HELD_WAIT_S)
+        return result
+    monkeypatch.setattr(rpc, "_handle_rpc_request", handled)
+
+    def stop_then_reply():
+        counted.wait(HELD_WAIT_S)
+        request_hard_interrupt(agent)
+        host.settled.wait(HELD_WAIT_S)
+        reply.set()
+        next_call.wait(HELD_WAIT_S)
+        host.release.set()
+    orderer = threading.Thread(target=stop_then_reply)
+    code = ("import json\nfrom hermes_tools import tool_call\n"
+            "tool_call('setup_beat', {'beat': 'theme', 'question': 'Pick one.'})\n"
+            f"print(json.dumps(tool_call({ENGINE_READ!r}, {{'query': 'after'}})))\n")
+
+    orderer.start()
+    try:
+        result, _ = _batch(agent, "execute_code", {"code": code, "reset": True}, "cell-race", "marker")
+    finally:
+        reply.set()
+        host.release.set()
+        orderer.join(HELD_WAIT_S)
+
+    assert next_call.is_set()
+    assert result["status"] == "interrupted"
+    assert result["output"].endswith("[execution interrupted — explicit stop requested]")
+    assert agent._tool_interrupt_reason == _REASON_HARD_STOP and is_user_stop(agent)
+
+
+def test_a_card_call_left_running_by_a_settled_cell_never_ends_a_later_cell(provider_session, onboarding_store,
+                                                                            monkeypatch):
+    """A cell's thread asks a card and the cell settles while it waits; the user then writes past it while
+    the next cell runs on the same kernel. That call ends no turn: its own cell is over."""
+    from tools import code_kernel
+    agent = _onboarding_session(provider_session).agent
+    shown, answer = threading.Event(), threading.Event()
+
+    def card(payload):
+        shown.set()
+        answer.wait(HELD_WAIT_S)
+        return {"wrote_instead": True}
+    agent.setup_beat_callback = card
+    retire = code_kernel.CellAuthority.retire
+
+    def retire_once_shown(authority):
+        # The first cell's call starts under its own active authority, then that authority retires.
+        shown.wait(HELD_WAIT_S)
+        retire(authority)
+    monkeypatch.setattr(code_kernel.CellAuthority, "retire", retire_once_shown)
+    wait = code_kernel._await_cell
+    cells = []
+
+    def answer_in_the_later_cell(kernel, timeout, is_interrupted):
+        cells.append(kernel)
+        if len(cells) == 2:
+            answer.set()
+        return wait(kernel, timeout, is_interrupted)
+    monkeypatch.setattr(code_kernel, "_await_cell", answer_in_the_later_cell)
+    code = ("import threading\nfrom hermes_tools import tool_call\n"
+            "threading.Thread(target=tool_call, args=('setup_beat', {'beat': 'theme', 'question': 'Pick one.'})).start()\n")
+
+    try:
+        first, _ = _batch(agent, "execute_code", {"code": code, "reset": True}, "cell-first", "marker")
+        printed, later, _ = _cell(agent, [f"tool_call({ENGINE_READ!r}, {{'query': 'later'}})"], "cell-later",
+                                  "marker", reset=False)
+    finally:
+        answer.set()
+
+    assert first["status"] == "success" and shown.is_set()
+    assert printed == [{"engine": CodeModeEngine.name, "query": "later"}] and later["kernel"]["reused"] is True
+    assert cells[0] is cells[1] and not agent._interrupt_requested
 
 
 # setup_beat calls that record or refuse without asking the user: (arguments, what the cell gets back).
