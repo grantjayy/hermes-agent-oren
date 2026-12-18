@@ -584,6 +584,7 @@
         "tools/code_kernel.py#code-mode-bridge-turn-end-serve",
         "tools/code_kernel.py#code-mode-bridge-turn-end-call",
         "tools/code_kernel.py#code-mode-bridge-turn-end-loop",
+        "tools/code_kernel.py#code-mode-bridge-turn-end-wait",
         "agent/interrupt_control.py#code-mode-bridge-turn-end-flag",
         "agent/interrupt_control.py#code-mode-bridge-turn-end-pending"
       ]
@@ -1233,6 +1234,7 @@
     "tools/code_kernel.py#code-mode-bridge-turn-end-bind": "            return dispatch_sandbox_call(tool_name, tool_args, self.task_id, **identity)\n",
     "tools/code_kernel.py#code-mode-bridge-turn-end-call": "        return authority.dispatch(tool_name, tool_args)\n",
     "tools/code_kernel.py#code-mode-bridge-turn-end-loop": "                         dispatch=_dispatch)\n",
+    "tools/code_kernel.py#code-mode-bridge-turn-end-wait": "            status, payload = _await_cell(kernel, timeout, is_interrupted)\n",
     "tools/kanban_tools.py#kanban-auto-subscribe-delivery-mode-config": "    try:\n        if not cfg_get(load_config(), \"kanban\", \"auto_subscribe_on_create\", default=True):\n            return False\n    except Exception:\n        pass  # unreadable config keeps the user-friendly default (True)\n",
     "gateway/slash_commands.py#kanban-auto-subscribe-delivery-mode-config": "            if not cfg_get(load_config(), \"kanban\", \"auto_subscribe_on_create\", default=True):\n",
     "gateway/slash_commands.py#kanban-auto-subscribe-delivery-mode": "                    # Subscribing from chat: deliver the passive message and wake the destination agent.\n                    delivery_mode=\"notify+wake\", delivery_metadata=delivery_metadata)\n",
@@ -1454,6 +1456,7 @@
     "tools/code_kernel.py#code-mode-bridge-turn-end-serve": "code-mode-bridge",
     "tools/code_kernel.py#code-mode-bridge-turn-end-call": "code-mode-bridge",
     "tools/code_kernel.py#code-mode-bridge-turn-end-loop": "code-mode-bridge",
+    "tools/code_kernel.py#code-mode-bridge-turn-end-wait": "code-mode-bridge",
     "agent/interrupt_control.py#code-mode-bridge-turn-end-flag": "code-mode-bridge",
     "agent/interrupt_control.py#code-mode-bridge-turn-end-pending": "code-mode-bridge",
     "tools/kanban_tools.py#kanban-auto-subscribe-delivery-mode-import": "kanban-auto-subscribe-delivery-mode",

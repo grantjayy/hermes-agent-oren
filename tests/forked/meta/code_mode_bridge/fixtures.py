@@ -383,11 +383,11 @@ def onboarding_store(monkeypatch):
     monkeypatch.setattr("tools.setup_beat_tool._connector_slugs", lambda: None)
 
 
-def _onboarding_session(provider_session):
+def _onboarding_session(provider_session, **options):
     from agent import onboarding_record
     from session_rules.onboarding_flow import Facts
     session = provider_session([*PROVIDER_TOOLSETS, "onboarding"], defer=(ENGINE_READ, MEMORY_SEARCH, "setup_beat"),
-                               platform="desktop")
+                               platform="desktop", **options)
     agent = session.agent
     from tests.fixtures.storage_seed import seed_session
     store = agent._get_session_db_for_recall()  # opens the isolated home's store as the session's own

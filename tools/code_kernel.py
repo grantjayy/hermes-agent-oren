@@ -1289,7 +1289,15 @@ def _run_cell(kernel: SessionKernel, key: tuple, code: str, *, task_id: str, chi
             cell_cwd = child_cwd or kernel.tmpdir  # already physical and absolute
             kernel.proc.stdin.write((json.dumps({"id": uuid.uuid4().hex, "code": code, "cwd": cell_cwd}) + "\n").encode("utf-8"))
             kernel.proc.stdin.flush()
-            status, payload = _await_cell(kernel, timeout, is_interrupted)
+# FORK-BEGIN code-mode-bridge-turn-end-wait
+            try:
+                status, payload = _await_cell(kernel, timeout, is_interrupted)
+            finally:
+                # Retired as the host stops waiting, before the kernel is disposed of: the executor may already
+                # have given up on this call and the turn moved on, so a call of the cell that settles while the
+                # kernel shuts down must not end a later turn (CellAuthority.end_turn).
+                authority.retire()
+# FORK-END code-mode-bridge-turn-end-wait
             result = _cell_result(
                 kernel, key, status, payload,
                 timeout=timeout, sandbox_tools=sandbox_tools, reused=reused,

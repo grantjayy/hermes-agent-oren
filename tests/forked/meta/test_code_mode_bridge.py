@@ -1070,6 +1070,47 @@ def test_a_cell_setup_card_the_user_wrote_past_settles_its_row_and_counts_before
     assert not agent._interrupt_requested
 
 
+# What a setup call gets once setup moved outside the conversation: before the call asked anything, or while its
+# card waited.
+MOVED_OUT = {"before": "Setup now runs outside conversations. This conversation and its history are unchanged.",
+             "during": "Setup moved outside this conversation; this card is retired."}
+
+
+@pytest.mark.parametrize("moved", list(MOVED_OUT))
+def test_a_cell_setup_call_that_finds_setup_moved_out_ends_the_turn_once_it_settled(
+        provider_session, onboarding_store, monkeypatch, tmp_path, moved):
+    """The call ends the turn as a card the user wrote past ends it, once settled and counted, with no reply
+    for Python. Only a call that showed its card draws a row."""
+    from agent import onboarding_record
+    from agent.interrupt_control import _REASON_NEW_MESSAGE, is_user_stop
+    from session_rules.onboarding_flow import End
+    agent = _onboarding_session(provider_session).agent
+
+    def move_out():
+        onboarding_record.advance(agent._session_db, agent.session_id, End(sessionless=True),
+                                  persistence=agent._session_db)
+
+    def card(payload):
+        move_out()
+        return {"answer": {"accent": "violet"}}
+    agent.setup_beat_callback = card
+    if moved == "before":
+        move_out()
+    rows = []
+    monkeypatch.setattr(agent, "tool_start_callback", lambda *row: rows.append(("start", *row[:2])))
+    monkeypatch.setattr(agent, "tool_complete_callback", lambda *row: rows.append(("complete", *row[:2])))
+    after = tmp_path / "after.json"
+
+    result, _ = _batch(agent, "execute_code", {"code": _card_cell(after), "reset": True}, "cell-moved", "marker")
+
+    child = [] if moved == "before" else [("start", "cell-moved#1", "setup_beat"),
+                                          ("complete", "cell-moved#1", "setup_beat")]
+    assert rows == [("start", "cell-moved", "execute_code"), *child, ("complete", "cell-moved", "execute_code")]
+    assert result["tool_errors"] == [{"tool": "tool_call", "error": MOVED_OUT[moved]}]
+    assert _outcome(result) == ENDED_BY_CARD and not after.exists()
+    assert agent._tool_interrupt_reason == _REASON_NEW_MESSAGE and not is_user_stop(agent)
+
+
 @pytest.mark.parametrize("at", ["card-row", "reply"])
 def test_a_cell_card_the_user_wrote_past_ends_its_cell_only_once_the_call_settled_and_counted(
         provider_session, onboarding_store, desktop_window, monkeypatch, tmp_path, at):
@@ -1201,6 +1242,81 @@ def test_a_stop_pending_when_a_written_past_card_would_end_its_cell_keeps_its_ca
     assert agent._tool_interrupt_reason == _REASON_HARD_STOP and is_user_stop(agent)
 
 
+# How the executor gives up on a cell whose host is still disposing of its kernel, and the result it returns: at
+# its sequential deadline at once, on a Stop after its short grace.
+ABANDONED_CELLS = {"stop": "[Tool execution cancelled — execute_code was abandoned: explicit stop requested]",
+                   "deadline": "Error executing tool 'execute_code': timed out after 2.0s"}
+
+
+@pytest.mark.parametrize("abandoned_by", list(ABANDONED_CELLS))
+def test_a_card_call_of_a_cell_the_executor_gave_up_on_never_ends_the_next_turn(
+        provider_session, onboarding_store, monkeypatch, tmp_path, abandoned_by):
+    """The executor gives up on a cell while its host still disposes of the kernel, and the turn ends. The cell's
+    written-past card call, held before it settled, completes only then and ends nothing: the cell's authority
+    ended when its host stopped waiting. The next turn's read runs once."""
+    from agent import tool_executor
+    from agent.interrupt_compat import request_hard_interrupt
+    from tools import code_execution_rpc as rpc
+    from tools import code_kernel
+    deadline = {"timeouts": {"tools": {"sequential_call": 2}}} if abandoned_by == "deadline" else None
+    session = _onboarding_session(provider_session, sections=deadline)
+    agent = session.agent
+    agent.setup_beat_callback = lambda payload: {"wrote_instead": True}
+    held, release, disposing, disposed, served = (threading.Event() for _ in range(5))
+
+    def hold():
+        held.set()
+        release.wait(HELD_WAIT_S)
+    _held(monkeypatch, "card-row", hold)
+    poll = tool_executor._poll_sequential_future
+
+    def poll_once_held(*args):
+        # The deadline still counts from the call's start, but the executor first looks once the card call is
+        # held, so the deadline falls while it is held however long the kernel took to start.
+        held.wait(HELD_WAIT_S)
+        return poll(*args)
+    monkeypatch.setattr(tool_executor, "_poll_sequential_future", poll_once_held)
+    teardown, slow = code_kernel.SessionKernel.teardown, [True]
+
+    def slow_teardown(kernel):
+        # The kernel is gone, but its disposal outlasts the executor's wait (a script's own cleanup on exit).
+        teardown(kernel)
+        if slow:
+            slow.pop()
+            disposing.set()
+            disposed.wait(HELD_WAIT_S)
+    monkeypatch.setattr(code_kernel.SessionKernel, "teardown", slow_teardown)
+    serve = rpc._rpc_server_loop
+
+    def served_loop(*args, **kwargs):
+        try:
+            return serve(*args, **kwargs)
+        finally:
+            served.set()
+    monkeypatch.setattr(rpc, "_rpc_server_loop", served_loop)
+    stopper = threading.Thread(
+        target=lambda: held.wait(HELD_WAIT_S) and abandoned_by == "stop" and request_hard_interrupt(agent))
+    after = tmp_path / "after.json"
+
+    stopper.start()
+    try:
+        abandoned = _run_batch(agent, "execute_code", {"code": _card_cell(after), "reset": True}, "cell-gone", "marker")
+        assert disposing.wait(HELD_WAIT_S)
+        agent._settle_turn_end_steer()  # the turn ends as the turn finalizer ends it
+        release.set()
+        assert served.wait(HELD_WAIT_S)
+        later = _run_batch(agent, "tool_call", _bridged(ENGINE_READ, {"query": "later"}), "later-read", "next turn")
+    finally:
+        release.set()
+        disposed.set()
+        stopper.join(HELD_WAIT_S)
+
+    assert abandoned[-1]["content"].startswith(ABANDONED_CELLS[abandoned_by])
+    assert [call.args for call in session.engine.calls] == [{"query": "later"}]
+    assert json.JSONDecoder().raw_decode(later[-1]["content"])[0] == {"engine": CodeModeEngine.name, "query": "later"}
+    assert not agent._interrupt_requested and agent._tool_interrupt_reason is None and not after.exists()
+
+
 def test_a_card_call_left_running_by_a_settled_cell_never_ends_a_later_cell(provider_session, onboarding_store,
                                                                             monkeypatch):
     """A cell's thread asks a card and the cell settles while it waits; the user then writes past it while
@@ -1243,6 +1359,51 @@ def test_a_card_call_left_running_by_a_settled_cell_never_ends_a_later_cell(prov
     assert first["status"] == "success" and shown.is_set()
     assert printed == [{"engine": CodeModeEngine.name, "query": "later"}] and later["kernel"]["reused"] is True
     assert cells[0] is cells[1] and not agent._interrupt_requested
+
+
+def test_a_written_past_card_held_in_one_session_ends_only_that_sessions_cell(provider_session, onboarding_store,
+                                                                              monkeypatch, tmp_path):
+    """Two sessions' cells overlap while one session's written-past card call is held before it settles: the other
+    session's card is answered and its cell runs to its end. The held call then ends only its own session's cell."""
+    from approval import context
+    from agent.code_mode_route import _CardRow
+    agents = {key: _onboarding_session(provider_session).agent for key in ("held", "answered")}
+    agents["held"].setup_beat_callback = lambda payload: {"wrote_instead": True}
+    agents["answered"].setup_beat_callback = lambda payload: {"answer": {"accent": "violet"}}
+    held, release = threading.Event(), threading.Event()
+    finish = _CardRow.finish
+
+    def held_finish(row, result):
+        if row.agent is agents["held"]:
+            held.set()
+            release.wait(HELD_WAIT_S)
+        return finish(row, result)
+    monkeypatch.setattr(_CardRow, "finish", held_finish)
+    outcomes = {}
+
+    def run(key):
+        token = context.set_current_session_key(agents[key].session_id)
+        try:
+            outcomes[key], _ = _batch(agents[key], "execute_code", {"code": _card_cell(tmp_path / key), "reset": True},
+                                      f"cell-{key}", f"batch {key}", task_id=f"task-{key}")
+        finally:
+            context.reset_current_session_key(token)
+
+    pending = threading.Thread(target=run, args=("held",), name="cell-held")
+    pending.start()
+    try:
+        assert held.wait(HELD_WAIT_S)
+        run("answered")
+        while_held = [agent._interrupt_requested for agent in agents.values()]
+    finally:
+        release.set()
+        pending.join(HELD_WAIT_S)
+
+    assert while_held == [False, False]
+    assert outcomes["answered"]["status"] == "success" and outcomes["answered"]["tool_calls_made"] == 1
+    assert json.loads((tmp_path / "answered").read_text())["answer"] == {"accent": "violet"}
+    assert _outcome(outcomes["held"]) == ENDED_BY_CARD and not (tmp_path / "held").exists()
+    assert agents["held"]._interrupt_requested and not agents["answered"]._interrupt_requested
 
 
 # setup_beat calls that record or refuse without asking the user: (arguments, what the cell gets back).
