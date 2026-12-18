@@ -804,6 +804,7 @@
     "tests/forked/meta/test_gateway_human_turn_unarchive.py": "gateway-human-turn-unarchive",
     "tests/forked/meta/test_skill_review_lesson_policy.py": "skill-review-lesson-policy",
     "tests/forked/meta/test_code_mode_bridge.py": "code-mode-bridge",
+    "tests/forked/meta/code_mode_bridge/fixtures.py": "code-mode-bridge",
     "agent/code_mode_route.py": "code-mode-bridge",
     "agent/code_mode_display.py": "code-mode-bridge",
     "tests/forked/meta/test_kanban_auto_subscribe_delivery_mode.py": "kanban-auto-subscribe-delivery-mode",
