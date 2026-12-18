@@ -10,7 +10,7 @@ list of the batch whose cell runs. The kernel process itself only ever receives 
 
 What the top-level executor does around a tool's result, a routed call gets too: a card tool's own
 desktop row (``_CardRow``), and the external-data envelope on the model-facing result of a cell that
-fed external content to Python (``cell_result_content``).
+fed external content to Python (``cell_result_source``).
 """
 
 from __future__ import annotations
@@ -215,19 +215,10 @@ class _CardRow:
                            self.call_id, self.name, self.shown, result)
 
 
-def cell_result_content(call_id: str, content: Any) -> Any:
-    """The model-facing content of one tool result message of this batch (agent/tool_dispatch_helpers.py
-    make_tool_result_message). When it is the result of a cell whose routed tool_call ran a tool that returns
-    external content, the content gets that tool's native result formatting (elision notice, external-data
-    envelope), as the same tool's own result would; anything else is returned unchanged. Python, the cell's
-    JSON and the UI see the result without it."""
+def cell_result_source(call_id: str) -> Optional[str]:
+    """Use the native untrusted-output path for a cell that received external content."""
     route = sandbox_session_route()
-    source = route.external_source(call_id) if isinstance(route, CellToolRoute) and call_id else None
-    if source is None:
-        return content
-    # health: allow PLC0415 -- loads only for such a cell
-    from agent.tool_dispatch_helpers import _maybe_append_elision_notice, _maybe_wrap_untrusted
-    return _maybe_wrap_untrusted(source, _maybe_append_elision_notice(source, content))
+    return route.external_source(call_id) if isinstance(route, CellToolRoute) and call_id else None
 
 
 def _is_error_body(text: str) -> bool:

@@ -1,7 +1,7 @@
 # FORK-FILE code-mode-bridge
 """The saved-history view of a local execute_code cell whose result the model reads in the external-data envelope.
 
-``agent/code_mode_route.py`` ``cell_result_content`` stores such a cell's result as the model reads it: the cell's
+``agent/code_mode_route.py`` supplies the external source for the native tool-result writer. It stores the cell's
 JSON inside the envelope of the external-content tool its tool_call ran, so every replay keeps the warning. The
 cell's JSON is the first line of the envelope body. Native notices for the model follow it: the elision notice or a
 tool-loop warning inside the envelope, a plugin or editor note after it. The desktop draws an execute_code row from

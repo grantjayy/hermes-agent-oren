@@ -2270,7 +2270,7 @@ def _ensure_compressed_has_user_turn(original_messages: list, compressed: list) 
     # transcript — a real ``role=user`` turn or a steer marker riding inside a ``role=tool`` result. See
     # #100053.
 # FORK-BEGIN compaction-live-wake-inflight-anchor
-    from agent.turn_empty_response import _MACHINERY_DISPLAY_KINDS
+    from session_rules.display_kinds import MACHINERY_DISPLAY_KINDS
 
     replied = False
 # FORK-END compaction-live-wake-inflight-anchor
@@ -2280,7 +2280,7 @@ def _ensure_compressed_has_user_turn(original_messages: list, compressed: list) 
             replied = replied or (
                 bool(_message_text(message).strip()) and not ContextCompressor._is_context_summary_message(message)
             )
-        if replied and isinstance(message, dict) and message.get("display_kind") in _MACHINERY_DISPLAY_KINDS:
+        if replied and isinstance(message, dict) and message.get("display_kind") in MACHINERY_DISPLAY_KINDS:
             # A notification a later reply (even [SILENT]) answered is finished machinery, not human intent; the
             # in-flight scan restates one still being worked. Restored here it came back after the summary, and
             # between turns it merged into the todo row after the final answer and opened the next question.
@@ -2989,10 +2989,10 @@ def _fold_todo_snapshot(agent: Any, compressed: list) -> None:
             _probe["content"] = _stripped
 # FORK-BEGIN compaction-live-wake-inflight-fold-identity
             from agent.conversation_compression_scaffolding import has_scaffolding_flag
-            from agent.turn_empty_response import _MACHINERY_DISPLAY_KINDS
+            from session_rules.display_kinds import MACHINERY_DISPLAY_KINDS
 
             if (
-                _tail.get("display_kind") in _MACHINERY_DISPLAY_KINDS and not has_scaffolding_flag(_tail)
+                _tail.get("display_kind") in MACHINERY_DISPLAY_KINDS and not has_scaffolding_flag(_tail)
                 and not _is_real_user_message(_probe) and _message_text(_probe).strip()
             ):
                 # A typed single process completion opens with the process prefix that marks untyped
@@ -3316,7 +3316,6 @@ def _finish_compaction_boundary(
     agent: Any, compressed: list, *, new_system_prompt: str, old_session_id: Optional[str], in_place: bool,
     compacted_in_place: bool, session_commit_succeeded: bool, defer_context_engine_notification: bool,
     compression_made_progress: bool, compression_used_fallback: bool, compression_feasibility_skip: bool,
-    task_id: str,
 ) -> int:
     """Post-commit bookkeeping: notify engines/providers/hooks, re-arm usage tracking.
     Returns the rough post-compression token estimate (diagnostics only)."""
@@ -3404,7 +3403,6 @@ def _finish_compaction_boundary(
             )
         else:
             compressor._verify_compaction_cleared_threshold = True
-    _reset_read_dedup_caches(task_id, session_id=agent.session_id or "")
     return _compressed_est
 
 
@@ -4166,7 +4164,7 @@ def compress_context(
             session_commit_succeeded=commit.session_commit_succeeded,
             defer_context_engine_notification=defer_context_engine_notification,
             compression_made_progress=commit.made_progress, compression_used_fallback=_compression_used_fallback,
-            compression_feasibility_skip=_compression_feasibility_skip, task_id=task_id,
+            compression_feasibility_skip=_compression_feasibility_skip,
         )
         logger.info(
             "context compression done: session=%s messages=%d->%d rough_tokens=~%s awaiting_real_usage=true",
@@ -4178,6 +4176,7 @@ def compress_context(
         # A rewrite that survived a later bookkeeping failure is still what the model sees: count it as saved.
         rewritten = commit.compacted_in_place or compressed is not messages
         if rewritten or lifecycle.commit_status == "committed":
+            _reset_read_dedup_caches(task_id, session_id=agent.session_id or "")
             _record_committed_attempt_effect(agent, effect_messages_before, compressed, verbatim_tail, split_status)
         _emit_compression_attempt_telemetry(
             agent, started_at=attempt.started_at, commit_status=lifecycle.commit_status, split_status=split_status,

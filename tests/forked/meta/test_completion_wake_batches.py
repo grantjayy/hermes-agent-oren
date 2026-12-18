@@ -747,6 +747,36 @@ def test_a_carry_keeps_the_row_queued_with_its_remainder_in_the_write_that_admit
     assert (untouched.status, untouched.payload) == ('queued', {'text': 'BEFORE'})
 
 
+@pytest.mark.parametrize('split', [False, True])
+@pytest.mark.parametrize('method', ['admit', 'rehome'])
+def test_a_carried_batch_preserves_the_source_hold_under_its_new_identity(admissions_backend, split, method):
+    from persistence.authority.admissions import QueuedReplacement
+    from persistence.core.errors import AuthorityRefusal
+    store, epoch = admissions_backend
+    repo = store.admissions
+    row, _ = repo.admit(epoch=epoch, principal_id='automation:route', session_id='sess-old',
+                        request_id='batch', payload={'text': 'job and card'})
+    repo.hold_queue(epoch=epoch, session_id='sess-old', request_ids=['batch'])
+    remainder = {'text': 'job'} if split else None
+    payload = {'text': 'card'}
+    if method == 'admit':
+        moved, _ = repo.admit(epoch=epoch, principal_id='automation:route', session_id='sess-new',
+                              request_id='card', payload=payload, inherits_hold_from='sess-old',
+                              replaces=QueuedReplacement(row.admission_id, remainder))
+    else:
+        moved_id, = repo.rehome_queued(epoch=epoch, old_session_id='sess-old', new_session_id='sess-new',
+                                       principal_prefix='messaging:', carry={row.admission_id: ('card', payload, remainder)})
+        moved = repo.get(admission_id=moved_id)
+    assert (moved.request_id, moved.payload) == ('card', payload)
+    assert repo.queue_hold(session_id='sess-new') == {'card'}
+    with pytest.raises(AuthorityRefusal, match='^queue_held$'):
+        repo.claim(epoch=epoch, session_id='sess-new')
+    if split:
+        assert repo.get(admission_id=row.admission_id).payload == remainder
+        with pytest.raises(AuthorityRefusal, match='^queue_held$'):
+            repo.claim(epoch=epoch, session_id='sess-old')
+
+
 async def _rotation(monkeypatch, kinds, exhausted=False, previous=False, app=False):
     """A busy Discord DM, its first turn waiting, whose old conversation holds one queued batch of *kinds* (``process``/
     ``kanban`` in arrival order; a ``diagnostic`` card takes its own) at ``/new``; turns record ``(text, session id)``.

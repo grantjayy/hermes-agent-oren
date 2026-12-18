@@ -270,19 +270,17 @@ def process_batch(event, evt):
     event.metadata[BATCH_KEY] = batch['members']
 
 
-def flush_entries(runner, entries):
+def flush_entries(runner, entries, *, route: str):
     """The short-window flush's entries to deliver (``_flush_process_completion_batch``). With a session
     authority: one per producer identity (a repeated completion of one incarnation is the same result,
     and its waiter settles with the batch), none an earlier admission holds, and, with several left, each
-    carrying the whole batch for the FIFO admission (``process_batch``). Without one, every entry, as
-    before."""
-    if getattr(runner, 'session_authority', None) is None:
-        return entries
+    carrying the whole batch for the FIFO admission (``process_batch``). The caller binds the profile
+    and resolves the pinned conversation before checking its admissions."""
     from gateway.session_automation import completion_admission, producer_identity
     seen, unique = set(), []
     for item in entries:
         identity = producer_identity(runner, item[1])
-        if identity not in seen and completion_admission(runner, item[1]) is None:
+        if identity not in seen and completion_admission(runner, item[1], route=route) is None:
             unique.append(item)
         seen.add(identity)
     if len(unique) < 2:
@@ -826,9 +824,10 @@ async def _carry(authority, store, row, old, new, session_key, owed, successors)
     from functools import partial
     from gateway.session_authority import LiveSession, admission_row
     from gateway.session_automation import _heartbeat_lock
+    from gateway.session_queue_hold import inherit_stored
     from gateway.session_detached import lane_source
     from gateway.session_runtime_workers import tracked_write
-    from persistence.authority.admissions import QueuedReplacement
+    from persistence.authority.admissions import AdmissionHold, QueuedReplacement
     async with _heartbeat_lock(authority.runner):
         accepted = await asyncio.to_thread(_accepted, store, successors)
         missing = [m for m in kanban if m['identity'] not in accepted]
@@ -843,7 +842,10 @@ async def _carry(authority, store, row, old, new, session_key, owed, successors)
         authority.sessions.setdefault(new.session_id, LiveSession(lane_source(authority.sessions[old.session_id].source),
                                                                   session_key))
 
-        def moved(admitted):
+        def moved(result):
+            admitted, held = result
+            inherit_stored(authority, new, admitted['request_id'],
+                           held or row.request_id in authority.sessions[old.session_id].held_requests)
             if pinned:
                 authority._publish_pending(old)  # the row stays queued there, holding what stays
             else:
@@ -855,9 +857,12 @@ async def _carry(authority, store, row, old, new, session_key, owed, successors)
             if entry is None or authority.logical_owner(entry.session_id) != new.session_id:
                 raise AuthorityRefusal('stale_generation', field='route',
                                        detail='the route moved on before the carry; it is read again')
-            return admission_row(store.admissions.admit(
+            decision = AdmissionHold()
+            admission, _created = store.admissions.admit(
                 epoch=authority.epoch, principal_id=row.principal_id, session_id=new.session_id,
-                request_id=request_id, payload=payload, gate=authority.gate_refusal(), replaces=replaces)[0])
+                request_id=request_id, payload=payload, gate=authority.gate_refusal(), replaces=replaces,
+                inherits_hold_from=old.session_id, hold_result=decision)
+            return admission_row(admission), decision.held
         await tracked_write(authority, write, then=moved, ordered=True, after=partial(authority._schedule_admitted, new),
                             refused=partial(authority._wake_full_fifo, new))
     logger.info('Batch %s: %d Kanban results carried from %s to %s, %s', row.admission_id, len(missing),

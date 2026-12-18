@@ -38,7 +38,7 @@ from agent.context_compressor_durable import DurableStateMixin
 from agent.context_compressor_prellm import PreLlmSkipMixin
 from agent.context_compressor_window import CompactionWindowMixin, summary_tail_offset, summary_view
 from agent.context_compressor_prune import (
-    ProactivePruneMixin, delegate_stub, fallback_tool_action, stub_arguments, terminal_stub, tool_output_text,
+    ProactivePruneMixin, delegate_stub, fallback_tool_action, search_stub, stub_arguments, terminal_stub, tool_output_text,
 )
 from agent.context_compressor_summary import SummaryDispatchMixin
 from agent.context_compressor_sampling import SummaryInputSamplingMixin
@@ -1555,11 +1555,7 @@ def _sum_write_file(name, args, content, content_len, line_count):
 
 
 def _sum_search_files(name, args, content, content_len, line_count):
-    count = m.group(1) if (m := re.search(r'"total_count"\s*:\s*(\d+)', content)) else "?"
-    return (
-        f"[search_files] {args.get('target', 'content')} search for "
-        f"'{args.get('pattern', '?')}' in {args.get('path', '.')} -> {count} matches"
-    )
+    return search_stub(args, content)
 
 
 def _sum_browser(name, args, content, content_len, line_count):
@@ -4231,10 +4227,10 @@ Write only the summary body. Do not include any preamble or prefix."""
         whether the store holds a newer one. Without a refilled store it is the only list left.
         """
         from agent.conversation_compression_scaffolding import _strip_stale_todo_snapshot, has_scaffolding_flag
-        from agent.turn_empty_response import _MACHINERY_DISPLAY_KINDS
+        from session_rules.display_kinds import MACHINERY_DISPLAY_KINDS
 
         if (
-            not isinstance(message, dict) or message.get("display_kind") not in _MACHINERY_DISPLAY_KINDS
+            not isinstance(message, dict) or message.get("display_kind") not in MACHINERY_DISPLAY_KINDS
             or has_scaffolding_flag(message) or not cls._is_context_summary_message(message)
             or cls._has_merged_inflight_replay(message)
         ):
@@ -4318,7 +4314,7 @@ Write only the summary body. Do not include any preamble or prefix."""
 # FORK-BEGIN compaction-live-wake-inflight
         from agent.conversation_compression_reply_anchor import _is_todo_snapshot_row
         from agent.conversation_compression_scaffolding import has_scaffolding_flag
-        from agent.turn_empty_response import _MACHINERY_DISPLAY_KINDS
+        from session_rules.display_kinds import MACHINERY_DISPLAY_KINDS
 
         newest_user_seen = wake_selected = False
 # FORK-END compaction-live-wake-inflight
@@ -4337,7 +4333,7 @@ Write only the summary body. Do not include any preamble or prefix."""
                 # earlier compaction merged into the wake's own row leaves the wake after its end marker
                 # and is still the task: without it the next compaction restated nothing.
                 wake_selected = (
-                    msg.get("display_kind") in _MACHINERY_DISPLAY_KINDS
+                    msg.get("display_kind") in MACHINERY_DISPLAY_KINDS
                     and not has_scaffolding_flag(msg)
                     and not cls._is_context_summary_message(msg)
                     and bool(_content_text_for_contains(msg.get("content")).strip())
@@ -4418,14 +4414,14 @@ Write only the summary body. Do not include any preamble or prefix."""
                 return compressed
 # FORK-BEGIN compaction-live-wake-inflight-tail
             from agent.conversation_compression import _messages_match_scoped_identity
-            from agent.turn_empty_response import _MACHINERY_DISPLAY_KINDS
+            from session_rules.display_kinds import MACHINERY_DISPLAY_KINDS
 
             # The selected wake itself survived after the summary, behind the answer that precedes it, so it
             # is already actionable; the real-turn check above rejects a typed row. Restating it would move
             # the wake ahead of that answer or show it twice. Match uids when both rows carry one, else
             # role, content and timestamp.
             msg_uid, inflight_uid = _turns.message_uid_or_none(msg), _turns.message_uid_or_none(inflight)
-            if inflight.get("display_kind") in _MACHINERY_DISPLAY_KINDS and (
+            if inflight.get("display_kind") in MACHINERY_DISPLAY_KINDS and (
                 msg_uid == inflight_uid if msg_uid and inflight_uid
                 else _messages_match_scoped_identity(msg, inflight)
             ):
