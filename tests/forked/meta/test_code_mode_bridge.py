@@ -1311,7 +1311,7 @@ def test_a_card_call_of_a_cell_the_executor_gave_up_on_never_ends_the_next_turn(
         disposed.set()
         stopper.join(HELD_WAIT_S)
 
-    assert abandoned[-1]["content"].startswith(ABANDONED_CELLS[abandoned_by])
+    assert held.is_set() and abandoned[-1]["content"].startswith(ABANDONED_CELLS[abandoned_by])
     assert [call.args for call in session.engine.calls] == [{"query": "later"}]
     assert json.JSONDecoder().raw_decode(later[-1]["content"])[0] == {"engine": CodeModeEngine.name, "query": "later"}
     assert not agent._interrupt_requested and agent._tool_interrupt_reason is None and not after.exists()
