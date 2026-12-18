@@ -586,7 +586,11 @@
         "tools/code_kernel.py#code-mode-bridge-turn-end-loop",
         "tools/code_kernel.py#code-mode-bridge-turn-end-wait",
         "agent/interrupt_control.py#code-mode-bridge-turn-end-flag",
-        "agent/interrupt_control.py#code-mode-bridge-turn-end-pending"
+        "agent/interrupt_control.py#code-mode-bridge-turn-end-pending",
+        "agent/tool_executor.py#code-mode-bridge-abandon-handle",
+        "agent/tool_executor.py#code-mode-bridge-abandon-bind",
+        "agent/tool_executor.py#code-mode-bridge-abandon",
+        "agent/tool_executor.py#code-mode-bridge-health-executor"
       ]
     },
     {
@@ -1235,6 +1239,7 @@
     "tools/code_kernel.py#code-mode-bridge-turn-end-call": "        return authority.dispatch(tool_name, tool_args)\n",
     "tools/code_kernel.py#code-mode-bridge-turn-end-loop": "                         dispatch=_dispatch)\n",
     "tools/code_kernel.py#code-mode-bridge-turn-end-wait": "            status, payload = _await_cell(kernel, timeout, is_interrupted)\n",
+    "agent/tool_executor.py#code-mode-bridge-abandon-bind": "        with _registered_tool_worker(agent) as tid:\n",
     "tools/kanban_tools.py#kanban-auto-subscribe-delivery-mode-config": "    try:\n        if not cfg_get(load_config(), \"kanban\", \"auto_subscribe_on_create\", default=True):\n            return False\n    except Exception:\n        pass  # unreadable config keeps the user-friendly default (True)\n",
     "gateway/slash_commands.py#kanban-auto-subscribe-delivery-mode-config": "            if not cfg_get(load_config(), \"kanban\", \"auto_subscribe_on_create\", default=True):\n",
     "gateway/slash_commands.py#kanban-auto-subscribe-delivery-mode": "                    # Subscribing from chat: deliver the passive message and wake the destination agent.\n                    delivery_mode=\"notify+wake\", delivery_metadata=delivery_metadata)\n",
@@ -1459,6 +1464,10 @@
     "tools/code_kernel.py#code-mode-bridge-turn-end-wait": "code-mode-bridge",
     "agent/interrupt_control.py#code-mode-bridge-turn-end-flag": "code-mode-bridge",
     "agent/interrupt_control.py#code-mode-bridge-turn-end-pending": "code-mode-bridge",
+    "agent/tool_executor.py#code-mode-bridge-abandon-handle": "code-mode-bridge",
+    "agent/tool_executor.py#code-mode-bridge-abandon-bind": "code-mode-bridge",
+    "agent/tool_executor.py#code-mode-bridge-abandon": "code-mode-bridge",
+    "agent/tool_executor.py#code-mode-bridge-health-executor": "code-mode-bridge",
     "tools/kanban_tools.py#kanban-auto-subscribe-delivery-mode-import": "kanban-auto-subscribe-delivery-mode",
     "tools/kanban_tools.py#kanban-auto-subscribe-delivery-mode-config": "kanban-auto-subscribe-delivery-mode",
     "gateway/slash_commands.py#kanban-auto-subscribe-delivery-mode-config": "kanban-auto-subscribe-delivery-mode",

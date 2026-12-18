@@ -41,7 +41,7 @@ from agent import deadline as agent_deadline
 from agent.delegation_context import current_delegation_id, is_delegated_child_context
 from tools.code_execution_rpc import dispatch_sandbox_call
 # FORK-BEGIN code-mode-bridge-turn-end-import
-from tools.code_execution_rpc import CellTurnEnd, bound_cell_turn_end
+from tools.code_execution_rpc import CellTurnEnd, bound_cell_turn_end, call_abandonment
 # FORK-END code-mode-bridge-turn-end-import
 from tools.context import prompt_callback_accessors
 from tools.terminal_tool_result import _cwd_fallback_note
@@ -379,8 +379,13 @@ class CellAuthority:
         self.ctx = contextvars.copy_context()
         self.active = True
 # FORK-BEGIN code-mode-bridge-turn-end-lock
-        # Held by retire() and by a call ending the turn (end_turn), so a call never ends a later turn.
+        # Held by retire(), abandon() and a call ending the turn (end_turn), so a call never ends a later turn.
         self._settling = threading.Lock()
+        # The executor gave up on this cell's call while its host still waited (abandon): the cell ends for good.
+        self.abandoned = False
+        abandonment = call_abandonment()
+        if abandonment is not None:
+            abandonment.attach(self.abandon)
 # FORK-END code-mode-bridge-turn-end-lock
         # ((getter, setter), captured value) per thread-local prompt callback (approval, sudo, vault unlock…)
         self._callbacks: list = []
@@ -395,14 +400,23 @@ class CellAuthority:
         with self._settling:
             self.active = False
 
+    def abandon(self) -> None:
+        """The executor gave up on this cell's call (tools.code_execution_rpc.CallAbandonment). A cell its host still
+        waits on is then abandoned for good, whatever clears the worker's interrupt mark later: its host ends it at
+        the next look and disposes of its kernel, and a call of it that would end the turn ends nothing and gets
+        no reply, so Python never goes on past the result the model was given."""
+        with self._settling:
+            if self.active:
+                self.abandoned = True
+
     def end_turn(self, turn_end: CellTurnEnd) -> bool:
         """End the turn as one of this cell's calls asked, after the RPC server counted it; True when it did,
-        and that call gets no reply. A call whose cell has settled ends nothing: the cell retires under the
-        same lock, and the turn it belonged to may be over."""
+        and that call gets no reply. A call whose cell has settled or was abandoned ends nothing: the cell
+        retires and is abandoned under the same lock, and the turn it belonged to may be over."""
         if turn_end.end is None:
             return False
         with self._settling:
-            return self.active and turn_end.end()
+            return self.active and not self.abandoned and turn_end.end()
 
     def dispatch(self, tool_name: str, tool_args: dict, turn_end: Optional[CellTurnEnd] = None) -> str:
 # FORK-END code-mode-bridge-turn-end-retire
@@ -730,10 +744,13 @@ def _rpc_forever(kernel: SessionKernel, max_tool_calls: int,
     served: list[tuple[CellAuthority, CellTurnEnd]] = []
 
     def _ended_cell() -> bool:
+        """True when the call gets no reply: it ended its cell's turn, or it would have and its cell was abandoned,
+        so Python never goes on past what the model was told (the host disposes of that kernel). A call declined
+        for a pending Stop or message, or after its cell settled, gets its reply."""
         if not served:  # refused before dispatch
             return False
         authority, turn_end = served.pop()
-        return authority.end_turn(turn_end)
+        return authority.end_turn(turn_end) or (turn_end.end is not None and authority.abandoned)
 # FORK-END code-mode-bridge-turn-end-serve
     def _dispatch(tool_name: str, tool_args: dict) -> str:
         authority = kernel.cell_authority
@@ -1291,12 +1308,17 @@ def _run_cell(kernel: SessionKernel, key: tuple, code: str, *, task_id: str, chi
             kernel.proc.stdin.flush()
 # FORK-BEGIN code-mode-bridge-turn-end-wait
             try:
-                status, payload = _await_cell(kernel, timeout, is_interrupted)
+                # An abandoned cell ends at the next look, even once turn settlement cleared the worker's mark.
+                status, payload = _await_cell(kernel, timeout, lambda: authority.abandoned or is_interrupted())
             finally:
                 # Retired as the host stops waiting, before the kernel is disposed of: the executor may already
                 # have given up on this call and the turn moved on, so a call of the cell that settles while the
                 # kernel shuts down must not end a later turn (CellAuthority.end_turn).
                 authority.retire()
+            if authority.abandoned:
+                # Its kernel goes even when its reply came in as it was abandoned: a call of it may be left without
+                # a reply (_rpc_forever), so the kernel must not be reused.
+                status = "interrupted"
 # FORK-END code-mode-bridge-turn-end-wait
             result = _cell_result(
                 kernel, key, status, payload,

@@ -155,6 +155,48 @@ def bound_cell_turn_end(turn_end: Optional[CellTurnEnd]) -> Iterator[None]:
         yield
     finally:
         _cell_turn_end.reset(token)
+
+
+class CallAbandonment:
+    """The executor giving up on one tool call (agent/tool_executor.py), for the local execute_code cell that may
+    run it: the cell's authority attaches its ``abandon`` (tools.code_kernel.CellAuthority), and whichever of the
+    two comes second runs it, once. Unlike the worker's interrupt mark, which turn settlement clears, it lasts."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._abandoned = False
+        self._cell: Optional[Callable[[], None]] = None
+
+    def abandon(self) -> None:
+        """Called by the executor before it returns the abandoned result; returns once the cell is abandoned, so a
+        call of it that is ending the turn right now either finished first or ends nothing."""
+        with self._lock:
+            self._abandoned, cell = True, self._cell
+        if cell is not None:
+            cell()
+
+    def attach(self, abandon_cell: Callable[[], None]) -> None:
+        with self._lock:
+            self._cell, abandoned = abandon_cell, self._abandoned
+        if abandoned:
+            abandon_cell()
+
+
+# Bound by the sequential executor around the worker that runs one tool call.
+_call_abandonment: ContextVar[Optional[CallAbandonment]] = ContextVar("call_abandonment", default=None)
+
+
+def call_abandonment() -> Optional[CallAbandonment]:
+    return _call_abandonment.get()
+
+
+@contextmanager
+def bound_call_abandonment(abandonment: CallAbandonment) -> Iterator[None]:
+    token = _call_abandonment.set(abandonment)
+    try:
+        yield
+    finally:
+        _call_abandonment.reset(token)
 # FORK-END code-mode-bridge-helper
 
 

@@ -1317,6 +1317,87 @@ def test_a_card_call_of_a_cell_the_executor_gave_up_on_never_ends_the_next_turn(
     assert not agent._interrupt_requested and agent._tool_interrupt_reason is None and not after.exists()
 
 
+@pytest.mark.parametrize("abandoned_by, settled", [("deadline", "after-its-batch"), ("deadline", "after-its-turn"),
+                                                   ("stop", "after-its-turn")])
+def test_a_card_call_of_a_cell_given_up_on_before_its_host_looked_again_ends_nothing_and_gets_no_reply(
+        provider_session, onboarding_store, monkeypatch, tmp_path, abandoned_by, settled):
+    """The executor gives up on a cell while its written-past card call is held and before its host looks at the
+    turn again, so the host may only look after the turn ended and cleared the worker's interrupt mark. The call
+    then settles, is counted and ends nothing; Python never goes on past what the model was told. The host still
+    ends the cell, and the next read runs once."""
+    from agent import tool_executor
+    from agent.interrupt_compat import request_hard_interrupt
+    from tests.waiting import wait_until
+    from tools import code_execution_rpc as rpc
+    from tools import code_kernel
+    deadline = {"timeouts": {"tools": {"sequential_call": 2}}} if abandoned_by == "deadline" else None
+    session = _onboarding_session(provider_session, sections=deadline)
+    agent = session.agent
+    agent.setup_beat_callback = lambda payload: {"wrote_instead": True}
+    held, release, decided, look, gone = (threading.Event() for _ in range(5))
+    no_reply = []
+
+    def hold():
+        held.set()
+        release.wait(HELD_WAIT_S)
+    _held(monkeypatch, "card-row", hold)
+    poll, wait, serve = tool_executor._poll_sequential_future, code_kernel._await_cell, rpc._rpc_server_loop
+
+    def poll_once_held(*args):
+        held.wait(HELD_WAIT_S)  # the executor first looks once the call is held, as in the test above
+        return poll(*args)
+    monkeypatch.setattr(tool_executor, "_poll_sequential_future", poll_once_held)
+
+    def unlooked(kernel, timeout, is_interrupted):
+        def next_look():
+            if held.is_set():
+                look.wait(HELD_WAIT_S)  # the host's next look at the turn comes only once the call has settled
+            return is_interrupted()
+        return wait(kernel, timeout, next_look)
+    monkeypatch.setattr(code_kernel, "_await_cell", unlooked)
+
+    def watched(*args, ended_cell, **kwargs):
+        def ended():
+            no_reply.append(ended_cell())
+            decided.set()
+            return no_reply[-1]
+        return serve(*args, ended_cell=ended, **kwargs)
+    monkeypatch.setattr(rpc, "_rpc_server_loop", watched)
+    teardown = code_kernel.SessionKernel.teardown
+
+    def watched_teardown(kernel):
+        teardown(kernel)
+        gone.set()
+    monkeypatch.setattr(code_kernel.SessionKernel, "teardown", watched_teardown)
+    stopper = threading.Thread(
+        target=lambda: held.wait(HELD_WAIT_S) and abandoned_by == "stop" and request_hard_interrupt(agent))
+    after = tmp_path / "after.json"
+
+    stopper.start()
+    try:
+        abandoned = _run_batch(agent, "execute_code", {"code": _card_cell(after), "reset": True}, "cell-late", "marker")
+        if settled == "after-its-turn":
+            agent._settle_turn_end_steer()
+        release.set()
+        assert decided.wait(HELD_WAIT_S)
+        assert not agent._interrupt_requested
+        if no_reply != [True]:
+            wait_until(after.exists)  # a reply lets Python go on: give it that chance before its kernel goes
+        look.set()
+        assert gone.wait(HELD_WAIT_S)
+        later = _run_batch(agent, "tool_call", _bridged(ENGINE_READ, {"query": "later"}), "later-read", "next read")
+    finally:
+        release.set()
+        look.set()
+        stopper.join(HELD_WAIT_S)
+
+    assert held.is_set() and abandoned[-1]["content"].startswith(ABANDONED_CELLS[abandoned_by])
+    assert not after.exists()
+    assert [call.args for call in session.engine.calls] == [{"query": "later"}]
+    assert json.JSONDecoder().raw_decode(later[-1]["content"])[0] == {"engine": CodeModeEngine.name, "query": "later"}
+    assert not agent._interrupt_requested
+
+
 def test_a_card_call_left_running_by_a_settled_cell_never_ends_a_later_cell(provider_session, onboarding_store,
                                                                             monkeypatch):
     """A cell's thread asks a card and the cell settles while it waits; the user then writes past it while
