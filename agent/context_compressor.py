@@ -4243,6 +4243,11 @@ Write only the summary body. Do not include any preamble or prefix."""
 # FORK-END compaction-live-wake-inflight
         for i in range(len(messages) - 1, -1, -1):
             msg = messages[i]
+# FORK-BEGIN completion-batch-steering-inflight
+            from session_rules.steered_results import joined_running_turn
+            if joined_running_turn(msg) and not cls._is_context_summary_message(msg):
+                continue  # results a running turn took: the turn's task is the request before them
+# FORK-END completion-batch-steering-inflight
 # FORK-BEGIN compaction-live-wake-inflight-scan
             if not newest_user_seen and isinstance(msg, dict) and msg.get("role") == "user":
                 # A machinery wake (kanban, background-process or delegation notification) that is
@@ -4871,6 +4876,12 @@ Write only the summary body. Do not include any preamble or prefix."""
     ) -> None:
         """Fold the summary into a carried tail row (in place) when no standalone role alternates."""
         old_content = msg.get("content", "")
+# FORK-BEGIN completion-batch-steering-merge
+        from session_rules.steered_results import joined_running_turn
+        # Results a running turn took are not the request it answers: they go before the summary as prior context, so
+        # the text after the end marker stays the in-flight request's place, as a restatement fills it.
+        force_user_leading = force_user_leading and not joined_running_turn(msg)
+# FORK-END completion-batch-steering-merge
         if force_user_leading and summary_role == "user":
             # Anthropic/Bedrock: summary must lead the first visible message; the real request
             # follows the end marker.

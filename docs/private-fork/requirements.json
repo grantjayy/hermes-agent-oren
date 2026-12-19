@@ -369,6 +369,14 @@
       "tests": [
         "tests/forked/meta/test_completion_wake_batches.py"
       ]
+    },
+    {
+      "id": "completion-batch-steering",
+      "outcome": "With display.steer_background_results on (default false), the batchable Kanban and background process results queued for a gateway conversation join its running turn at the turn's next tool boundary, when that turn runs an in-process owner agent: the results waiting at the head of the queue go in as one internal-notification user row after the tool results, fitted to what the request leaves below the compaction trigger with actionable results first and the rest held behind the same read handles. A result taken into the turn never runs again as its own turn; one the turn did not take (it ended first, a Stop, a crash, a restart) stays queued and runs as before. A taken result is not person input: it does not mark the turn as joined by a person, end a plugin's background wait or lift a Stop's hold, and a row a Stop holds is never taken. Client views show the same machine cards and no new chat posts. With the setting off, behavior is unchanged. Retire when upstream provides this outcome without a hybrid.",
+      "mode": "core",
+      "tests": [
+        "tests/forked/meta/test_completion_batch_steering.py"
+      ]
     }
   ]
 }
