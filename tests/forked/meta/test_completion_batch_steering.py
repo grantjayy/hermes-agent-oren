@@ -495,3 +495,98 @@ async def test_a_batch_over_the_room_left_delivers_only_its_index_and_read_handl
     finally:
         s.gate.release.set()
         await s.g.stop()
+
+
+
+def _empty_reply():
+    from tests.agent.test_run_agent import _mock_response
+    return _mock_response(content='', finish_reason='stop')
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('on', [True, False])
+async def test_an_empty_reply_after_taken_results_gets_the_recovery_of_one_after_a_tool(tmp_path, monkeypatch, board,
+                                                                                        on):
+    """The taken row is not the turn's input: an empty reply after it is retried as after the tool round, not
+    taken for a notification turn's quiet "nothing to add" (setting off: the same turn without the row)."""
+    s = await _steering(tmp_path, monkeypatch, on=on)
+    try:
+        later = []
+
+        def model(api_kwargs):
+            later.append([dict(m) for m in api_kwargs['messages']])
+            return _empty_reply() if len(later) == 1 else _reply(content='FINAL_ANSWER')
+        s.agents['launch']._interruptible_api_call = model
+        await _card(s, 0)
+        await _queued(s, 1)
+        await _finish(s)
+        result = s.results['launch']
+        assert ('background results arrived while you were working' in str(later[0][-1].get('content'))) is on
+        assert len(later) == 2 and result['final_response'] == 'FINAL_ANSWER'
+        assert result.get('turn_exit_reason') != 'notification_no_reply'
+        await s.g.settled(s.a, s.sid, len(_rows(s)))
+        assert len(s.turns) == (1 if on else 2)
+    finally:
+        s.gate.release.set()
+        await s.g.stop()
+
+
+@pytest.mark.parametrize('steered', [True, False])
+def test_compaction_after_taken_results_restates_the_persons_request(steered):
+    """A compaction after the turn took results restates the person's request as the active one, as it does
+    without them; the results row is never taken for the request."""
+    from agent.context_compressor import ContextCompressor, _SUMMARY_END_MARKER, SUMMARY_PREFIX
+    from agent.conversation_compression import _ensure_compressed_has_user_turn
+    from gateway.completion_steering import _message
+    from tests.forked.meta.test_compaction_live_wake_inflight import (
+        HUMAN_ASK, _compress, _compressor, _text, _tool_pairs)
+    member = {'kind': 'kanban', 'actionable': False, 'label': 'Kanban task t_x completed', 'identity': 'id-1'}
+    body = 'STEERED_RESULT card t_x completed, all checks passed'
+    text = body + '\n'
+    taken = [{'request_id': 'id-1', 'admission_id': 'adm-1', 'payload': {
+        'text': text, 'local_automation_v1': {'batch': [{**member, 'span': [0, len(body)]}]}}}]
+    row, _members = _message(taken, 5000)
+    assert row['display_metadata']['joined_running_turn'] is True
+    messages = [{'role': 'system', 'content': 'You are Hermes.'},
+                {'role': 'user', 'content': 'OLDER_ASK finished long ago'},
+                {'role': 'assistant', 'content': 'That earlier work is finished.'},
+                {'role': 'user', 'content': HUMAN_ASK}, *_tool_pairs(15),
+                *([row] if steered else []), *_tool_pairs(25, start=15)]
+    picked = ContextCompressor._find_inflight_user_task(messages)
+    assert _text(picked) == HUMAN_ASK
+    compressed = _compress(_compressor(), [dict(m) for m in messages])
+    _ensure_compressed_has_user_turn(messages, compressed)
+    idx = max(i for i, m in enumerate(compressed)
+              if SUMMARY_PREFIX[:60] in _text(m) or _SUMMARY_END_MARKER in _text(m))
+    after = _text(compressed[idx]).split(_SUMMARY_END_MARKER)[-1] + ''.join(
+        _text(m) for m in compressed[idx + 1:] if m.get('role') == 'user')
+    assert HUMAN_ASK in after and 'STEERED_RESULT' not in after
+
+
+@pytest.mark.asyncio
+async def test_taken_results_are_stored_before_the_next_model_request(tmp_path, monkeypatch, board):
+    """A process that dies during the request that follows the take leaves the results in the transcript."""
+    s = await _steering(tmp_path, monkeypatch)
+    try:
+        agent = s.agents['launch']
+        stored, real = [], agent._flush_messages_to_session_db
+
+        def flush(messages, conversation_history=None):
+            stored.append(any('background results arrived while you were working' in str(m.get('content'))
+                              for m in messages if isinstance(m, dict) and m.get('role') == 'user'))
+            return real(messages, conversation_history)
+        agent._flush_messages_to_session_db = flush
+        at_request = []
+
+        def model(api_kwargs):
+            at_request.append(any(stored))
+            return _reply(content='done')
+        agent._interruptible_api_call = model
+        await _card(s, 0)
+        await _queued(s, 1)
+        stored.clear()
+        await _finish(s)
+        assert at_request == [True], 'the row was written before the request that carries it'
+    finally:
+        s.gate.release.set()
+        await s.g.stop()

@@ -51,6 +51,11 @@ def _notification_turn_without_tool_round(messages: list[dict[str, Any]]) -> boo
     for msg in reversed(messages):
         if not isinstance(msg, dict):
             continue
+# FORK-BEGIN completion-batch-steering-quiet-exit
+        from session_rules.steered_results import joined_running_turn
+        if joined_running_turn(msg):
+            continue  # results the turn took at a tool boundary: the tool round before them decides
+# FORK-END completion-batch-steering-quiet-exit
         if msg.get("role") == "tool":
             return False
         if msg.get("role") == "user":

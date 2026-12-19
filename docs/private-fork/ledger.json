@@ -759,11 +759,16 @@
       "status": "implemented",
       "paths": [
         "gateway/completion_steering.py",
+        "session_rules/steered_results.py",
         "tests/forked/meta/test_completion_batch_steering.py"
       ],
       "brackets": [
+        "agent/context_compressor.py#completion-batch-steering-inflight",
+        "agent/conversation_compression.py#completion-batch-steering-anchor",
         "agent/tool_executor.py#completion-batch-steering-boundary",
+        "agent/turn_empty_response.py#completion-batch-steering-quiet-exit",
         "apps/docs/content/en/user-guide/messaging/index.md#completion-batch-steering-docs",
+        "gateway/run_startup.py#completion-batch-steering-crash-reply",
         "gateway/session_authority.py#completion-batch-steering-arm",
         "hermes_cli/config_defaults.py#completion-batch-steering-default"
       ]
@@ -842,7 +847,8 @@
     "tests/forked/meta/test_completion_wake_batch_resets.py": "completion-wake-batches",
     "gateway/completion_batches.py": "completion-wake-batches",
     "gateway/completion_steering.py": "completion-batch-steering",
-    "tests/forked/meta/test_completion_batch_steering.py": "completion-batch-steering"
+    "tests/forked/meta/test_completion_batch_steering.py": "completion-batch-steering",
+    "session_rules/steered_results.py": "completion-batch-steering"
   },
   "deletions": {},
   "external": {
@@ -1596,6 +1602,10 @@
     "agent/tool_executor.py#completion-batch-steering-boundary": "completion-batch-steering",
     "apps/docs/content/en/user-guide/messaging/index.md#completion-batch-steering-docs": "completion-batch-steering",
     "gateway/session_authority.py#completion-batch-steering-arm": "completion-batch-steering",
-    "hermes_cli/config_defaults.py#completion-batch-steering-default": "completion-batch-steering"
+    "hermes_cli/config_defaults.py#completion-batch-steering-default": "completion-batch-steering",
+    "agent/context_compressor.py#completion-batch-steering-inflight": "completion-batch-steering",
+    "agent/conversation_compression.py#completion-batch-steering-anchor": "completion-batch-steering",
+    "agent/turn_empty_response.py#completion-batch-steering-quiet-exit": "completion-batch-steering",
+    "gateway/run_startup.py#completion-batch-steering-crash-reply": "completion-batch-steering"
   }
 }

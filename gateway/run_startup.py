@@ -823,6 +823,10 @@ class GatewayStartupMixin:
                 or (coerce_epoch(last.get("timestamp")) or 0) < started):
             return None
         prompt = next((m for m in reversed(visible) if m.get("role") == "user"), {})
+# FORK-BEGIN completion-batch-steering-crash-reply
+        from session_rules.steered_results import joined_running_turn
+        prompt = next((m for m in reversed(visible) if m.get("role") == "user" and not joined_running_turn(m)), {})
+# FORK-END completion-batch-steering-crash-reply
         if is_machinery_display_kind(prompt.get("display_kind")):
             try:  # the owning profile's display policy, as the adapter reads it at delivery
                 scope = self._media_delivery_scope_for_source(origin)

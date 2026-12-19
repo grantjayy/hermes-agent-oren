@@ -26,7 +26,10 @@ together to what the live request leaves below the compaction trigger after the 
 
 A taken result is not person input: the turn's origin, its person-joined state, a plugin's background wait and a
 Stop's hold are left as they are. The agent's ``steer`` is never used: it marks the turn as one a person joined and
-frames the text as the person's.
+frames the text as the person's. Nor is it the turn's own input: the row is marked (``session_rules.steered_results``),
+so the readers that take the newest machine-typed user row for the turn's task (a notification turn's quiet empty
+exit, the compaction in-flight scan and anchor, a crash-left reply) read the row before it. The row is written to the
+transcript as soon as it is taken, before the next model request.
 """
 
 from __future__ import annotations
@@ -78,6 +81,9 @@ def arm(authority, session_id, generation, agent):
     from gateway.session_busy_controls import adopts_owner_agent
     from gateway.session_contract import SessionRef
     ref = SessionRef(authority.profile_id, session_id)
+    if session_id not in authority.sessions:  # no live entry (``adopt_agent`` tolerates it): nothing to steer into
+        slots.pop(INTAKE, None)
+        return
     try:
         on = adopts_owner_agent(authority, ref) and steering_enabled(authority.profile_id)
     except Exception:
@@ -117,8 +123,18 @@ def intake(authority, ref, generation, agent, messages):
     except Exception:
         logger.warning('Completion steering: the tool boundary of %s took no results', ref.session_id, exc_info=True)
         return
-    if row is not None:
-        messages.append(row)
+    if row is None:
+        return
+    messages.append(row)
+    # The row is the turn's now: its admission settles with the claim and never runs again. Store it before the next
+    # model request, so a process that dies during that request leaves the results in the transcript.
+    try:
+        if agent._flush_messages_to_session_db(messages) is False:
+            logger.warning('Completion steering: the results row of %s waits for the next transcript write',
+                           ref.session_id)
+    except Exception:
+        logger.warning('Completion steering: the results row of %s waits for the next transcript write',
+                       ref.session_id, exc_info=True)
 
 
 def _intake(authority, ref, generation, agent, messages):
@@ -260,6 +276,7 @@ async def _take(authority, ref, generation, agent, room, ticket):
     if (message is not None and entry is not None and entry[0] == generation
             and all(row['admission_id'] in entry[1] for row in taken)
             and _receiving_agent(authority, ref.session_id, generation) is agent and live.hold_stops == stops
+            and not getattr(agent, '_interrupt_requested', False)  # a Stop that does not hold the queue ends the turn
             and not any(is_held(live, row['request_id']) for row in taken) and _here(authority, ref, live)
             and ticket.accept()):
         with live.event_stream.lock:
@@ -354,22 +371,27 @@ def _message(taken, room):
 
 def _card(taken, count):
     """The row's display: the machine card the queued turn of these rows would have stored (``display_kind_for_event``:
-    a producer's async-result card with its text, else ``internal_notification``)."""
+    a producer's async-result card with its text, else ``internal_notification``; ``diagnostic`` when every row is),
+    marked as a row that joined a running turn (``session_rules.steered_results``)."""
     from agent.completion_notices.rendering import process_completion_display_text
     from session_rules.automation import automation_descriptor
     from session_rules.display_kinds import INTERNAL_NOTIFICATION_DISPLAY_KIND, PRODUCER_NOTICE_DISPLAY_KINDS
-    cards = []
+    from session_rules.steered_results import JOINED_RUNNING_TURN
+    cards, categories = [], set()
     for row in taken:
         descriptor = automation_descriptor(row['payload'])
         kind, text = descriptor.get('display_kind'), descriptor.get('display_text')
         producer = kind in PRODUCER_NOTICE_DISPLAY_KINDS and isinstance(text, str) and bool(text.strip())
         cards.append((kind, text) if producer else (INTERNAL_NOTIFICATION_DISPLAY_KIND, None))
+        categories.add(descriptor.get('notification_category', 'result'))
+    metadata = {JOINED_RUNNING_TURN: True, **({'notification_category': 'diagnostic'}
+                                              if categories == {'diagnostic'} else {})}
     kinds = {kind for kind, _text in cards}
     if len(kinds) != 1 or INTERNAL_NOTIFICATION_DISPLAY_KIND in kinds or (len(cards) > 1
                                                                          and kinds != {'process_complete'}):
-        return {'display_kind': INTERNAL_NOTIFICATION_DISPLAY_KIND}
+        return {'display_kind': INTERNAL_NOTIFICATION_DISPLAY_KIND, 'display_metadata': metadata}
     text = cards[0][1] if len(cards) == 1 else process_completion_display_text([{}] * count)
-    return {'display_kind': kinds.pop(), 'display_metadata': {'display_text': text}}
+    return {'display_kind': kinds.pop(), 'display_metadata': {'display_text': text, **metadata}}
 
 
 def _announce(authority, ref, generation, taken, members, message, room):

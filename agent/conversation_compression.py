@@ -2278,6 +2278,11 @@ def _ensure_compressed_has_user_turn(original_messages: list, compressed: list) 
     replied = False
 # FORK-END compaction-live-wake-inflight-anchor
     for message in reversed(original_messages):
+# FORK-BEGIN completion-batch-steering-anchor
+        from session_rules.steered_results import joined_running_turn
+        if joined_running_turn(message):
+            continue  # results a running turn took are not the request it answers
+# FORK-END completion-batch-steering-anchor
 # FORK-BEGIN compaction-live-wake-inflight-anchor-scan
         if isinstance(message, dict) and message.get("role") == "assistant" and not message.get("tool_calls"):
             replied = replied or (
