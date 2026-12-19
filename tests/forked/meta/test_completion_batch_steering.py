@@ -14,6 +14,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from tests.forked.meta.test_compaction_live_wake_inflight import live_agent
 from tests.forked.meta.test_completion_wake_batches import _complete, _job, _notify, _subscribe, board
 from tests.gateway.test_local_producer_admission import _Gateway
 from tests.waiting import async_wait_until
@@ -498,6 +499,16 @@ async def test_a_batch_over_the_room_left_delivers_only_its_index_and_read_handl
 
 
 
+def _taken_row():
+    """The row a running turn takes for one Kanban result, as ``gateway.completion_steering`` composes it."""
+    from gateway.completion_steering import _message
+    member = {'kind': 'kanban', 'actionable': False, 'label': 'Kanban task t_x completed', 'identity': 'id-1'}
+    body = 'STEERED_RESULT card t_x completed, all checks passed'
+    taken = [{'request_id': 'id-1', 'admission_id': 'adm-1', 'payload': {
+        'text': body + '\n', 'local_automation_v1': {'batch': [{**member, 'span': [0, len(body)]}]}}}]
+    return _message(taken, 5000)[0]
+
+
 def _empty_reply():
     from tests.agent.test_run_agent import _mock_response
     return _mock_response(content='', finish_reason='stop')
@@ -537,15 +548,9 @@ def test_compaction_after_taken_results_restates_the_persons_request(steered):
     without them; the results row is never taken for the request."""
     from agent.context_compressor import ContextCompressor, _SUMMARY_END_MARKER, SUMMARY_PREFIX
     from agent.conversation_compression import _ensure_compressed_has_user_turn
-    from gateway.completion_steering import _message
     from tests.forked.meta.test_compaction_live_wake_inflight import (
         HUMAN_ASK, _compress, _compressor, _text, _tool_pairs)
-    member = {'kind': 'kanban', 'actionable': False, 'label': 'Kanban task t_x completed', 'identity': 'id-1'}
-    body = 'STEERED_RESULT card t_x completed, all checks passed'
-    text = body + '\n'
-    taken = [{'request_id': 'id-1', 'admission_id': 'adm-1', 'payload': {
-        'text': text, 'local_automation_v1': {'batch': [{**member, 'span': [0, len(body)]}]}}}]
-    row, _members = _message(taken, 5000)
+    row = _taken_row()
     assert row['display_metadata']['joined_running_turn'] is True
     messages = [{'role': 'system', 'content': 'You are Hermes.'},
                 {'role': 'user', 'content': 'OLDER_ASK finished long ago'},
@@ -590,3 +595,45 @@ async def test_taken_results_are_stored_before_the_next_model_request(tmp_path, 
     finally:
         s.gate.release.set()
         await s.g.stop()
+
+
+
+@pytest.mark.parametrize('ask', ['person', 'wake'])
+@pytest.mark.parametrize('taken', [True, False])
+def test_every_compaction_after_taken_results_restates_the_turns_own_request(live_agent, taken, ask):
+    """Through the agent's own compaction path (a real agent and store, the trigger of a 100k model), a turn that took
+    results and then compacts three times restates its own request (a person's, or the wake it answers) after every
+    handoff, as it does without the row, also when a compaction folds its summary into the results row."""
+    from agent.context_compressor import _INFLIGHT_TASK_REPLAY_HEADER, _SUMMARY_END_MARKER, SUMMARY_PREFIX
+    from agent.turn_iteration_prep import prepare_iteration
+    from agent.turn_preflight import compress_after_tool_results
+    from persistence.conversation.messages import NewMessage
+    from tests.forked.meta.test_compaction_live_wake_inflight import (
+        HUMAN_ASK, LIVE_WAKE, _after_handoff, _over_the_threshold, _report_usage, _request, _stamped, _text, _wake)
+    request, row = (HUMAN_ASK, {'role': 'user', 'content': HUMAN_ASK}) if ask == 'person' else (LIVE_WAKE, _wake(LIVE_WAKE))
+    db, agent = live_agent
+    history = _stamped([{'role': 'user', 'content': 'OLDER_ASK finished long ago'},
+                        {'role': 'assistant', 'content': 'That earlier work is finished.'}])
+    db.messages.compact('sid', [NewMessage.from_live(m) for m in history])
+    agent._persist_user_message_idx = len(history)
+    messages = [*history, *_stamped([row])]
+    conversation_history, idx, folded = history, len(history), []
+    for n in range(3):
+        rounds = _over_the_threshold(agent, messages, start=200 + 400 * n, saves=(n == 0))
+        if n == 0 and taken:
+            rounds = [*rounds[:-2], *_stamped([_taken_row()]), *rounds[-2:]]
+        _report_usage(agent, [*messages, *rounds[:-2]])
+        verdict = compress_after_tool_results(
+            agent, messages=[*messages, *rounds], system_message='', user_message=request, active_system_prompt='',
+            conversation_history=conversation_history, compression_attempts=0, max_compression_attempts=3,
+            effective_task_id='sid', final_response=None, turn_exit_reason=None, current_turn_user_idx=idx)
+        rows = verdict.messages
+        at = max(i for i, m in enumerate(rows) if SUMMARY_PREFIX[:60] in _text(m) or _SUMMARY_END_MARKER in _text(m))
+        folded.append('STEERED_RESULT' in _text(rows[at]))
+        ready = prepare_iteration(agent, messages=rows, api_call_count=1, user_message=request,
+                                  current_turn_user_idx=verdict.current_turn_user_idx)
+        sent = _after_handoff(_request(agent, ready))
+        assert _INFLIGHT_TASK_REPLAY_HEADER in sent, (n, sent[:400])
+        assert sent.split(_INFLIGHT_TASK_REPLAY_HEADER, 1)[1].strip().startswith(request), (n, sent[:400])
+        messages, conversation_history, idx = rows, verdict.conversation_history, verdict.current_turn_user_idx
+    assert any(folded) is taken, 'the run reaches the layout where a summary folds into the results row'

@@ -4876,6 +4876,12 @@ Write only the summary body. Do not include any preamble or prefix."""
     ) -> None:
         """Fold the summary into a carried tail row (in place) when no standalone role alternates."""
         old_content = msg.get("content", "")
+# FORK-BEGIN completion-batch-steering-merge
+        from session_rules.steered_results import joined_running_turn
+        # Results a running turn took are not the request it answers: they go before the summary as prior context, so
+        # the text after the end marker stays the in-flight request's place, as a restatement fills it.
+        force_user_leading = force_user_leading and not joined_running_turn(msg)
+# FORK-END completion-batch-steering-merge
         if force_user_leading and summary_role == "user":
             # Anthropic/Bedrock: summary must lead the first visible message; the real request
             # follows the end marker.

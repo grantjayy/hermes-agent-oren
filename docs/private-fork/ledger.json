@@ -764,6 +764,7 @@
       ],
       "brackets": [
         "agent/context_compressor.py#completion-batch-steering-inflight",
+        "agent/context_compressor.py#completion-batch-steering-merge",
         "agent/conversation_compression.py#completion-batch-steering-anchor",
         "agent/tool_executor.py#completion-batch-steering-boundary",
         "agent/turn_empty_response.py#completion-batch-steering-quiet-exit",
@@ -1606,6 +1607,7 @@
     "agent/context_compressor.py#completion-batch-steering-inflight": "completion-batch-steering",
     "agent/conversation_compression.py#completion-batch-steering-anchor": "completion-batch-steering",
     "agent/turn_empty_response.py#completion-batch-steering-quiet-exit": "completion-batch-steering",
-    "gateway/run_startup.py#completion-batch-steering-crash-reply": "completion-batch-steering"
+    "gateway/run_startup.py#completion-batch-steering-crash-reply": "completion-batch-steering",
+    "agent/context_compressor.py#completion-batch-steering-merge": "completion-batch-steering"
   }
 }
