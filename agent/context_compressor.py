@@ -4190,7 +4190,7 @@ Write only the summary body. Do not include any preamble or prefix."""
         """
         if (carried := cls._carried_notification(inflight)) is not None:
             summary_fields = (COMPRESSED_SUMMARY_METADATA_KEY, COMPRESSED_SUMMARY_HAS_USER_TURN_KEY,
-                              MICRO_COMPACT_MARKER_KEY)
+                              _turns.MICRO_COMPACT_MARKER_KEY)
             row = {key: value for key, value in inflight.items() if key not in summary_fields}
             row["content"] = carried
             return row, carried
