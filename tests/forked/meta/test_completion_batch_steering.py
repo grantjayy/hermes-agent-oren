@@ -8,6 +8,7 @@ batch finalizer takes them; the next model request shows what it took, and the c
 """
 import asyncio
 import json
+import re
 import threading
 from types import SimpleNamespace
 
@@ -63,8 +64,9 @@ def _reply(content=None, tool=False):
     return _mock_response(content=content or 'done', finish_reason='stop')
 
 
-async def _steering(tmp_path, monkeypatch, *, on=True, threshold=None):
-    """A Desktop session whose launched turn runs a real agent, held inside its one tool call."""
+async def _steering(tmp_path, monkeypatch, *, on=True, threshold=None, tool=True):
+    """A Desktop session whose launched turn runs a real agent, held inside its one tool call (or, without
+    *tool*, inside its one model request, which then answers with no tool call)."""
     from gateway.run import GatewayRunner
     from unittest.mock import patch
     g = _Gateway(tmp_path, monkeypatch)
@@ -74,13 +76,14 @@ async def _steering(tmp_path, monkeypatch, *, on=True, threshold=None):
         (home / 'config.yaml').write_text(json.dumps(config))
     gate = SimpleNamespace(arrived=threading.Event(), release=threading.Event())
     _tool_gates['current'] = gate
-    s = SimpleNamespace(g=g, gate=gate, requests=[], results={}, agents={}, turns=[], interrupt=None)
+    s = SimpleNamespace(g=g, gate=gate, requests=[], results={}, agents={}, turns=[])
 
     def model(api_kwargs):
         s.requests.append([dict(m) for m in api_kwargs['messages']])
-        if s.interrupt is not None and len(s.requests) == 2:
-            s.interrupt()
-        return _reply(tool=len(s.requests) == 1)
+        if not tool:
+            gate.arrived.set()
+            assert gate.release.wait(30), 'the test never released the model request'
+        return _reply(tool=tool and len(s.requests) == 1)
 
     async def run_agent(runner, message, context_prompt, history, source, session_id, **kwargs):
         s.turns.append(message)
@@ -113,7 +116,7 @@ async def _steering(tmp_path, monkeypatch, *, on=True, threshold=None):
     started = await viewer.dispatch({'id': 'launch', 'method': 'prompt.submit',
                                      'params': {'session_id': s.sid, 'input_id': 'launch', 'text': 'launch'}})
     assert 'result' in started, started
-    assert await asyncio.to_thread(gate.arrived.wait, 30), 'the launched turn never reached its tool'
+    assert await asyncio.to_thread(gate.arrived.wait, 30), 'the launched turn never reached its hold'
     live = a.sessions[s.sid]
     s.a, s.viewer, s.live, s.source, s.route = a, viewer, live, live.source, live.route
     return s
@@ -135,7 +138,7 @@ async def _discord_steering(tmp_path, monkeypatch, *, on=True, shared=False):
     (tmp_path / 'config.yaml').write_text(json.dumps({'display': {'steer_background_results': on}}))
     gate = SimpleNamespace(arrived=threading.Event(), release=threading.Event())
     _tool_gates['current'] = gate
-    s = SimpleNamespace(gate=gate, requests=[], results={}, turns=[], interrupt=None)
+    s = SimpleNamespace(gate=gate, requests=[], results={}, turns=[])
 
     def model(api_kwargs):
         s.requests.append([dict(m) for m in api_kwargs['messages']])
@@ -441,3 +444,54 @@ async def test_on_a_shared_route_another_senders_result_keeps_its_own_turn(tmp_p
     finally:
         s.gate.release.set()
         s.authority.persistence.close()
+
+
+
+@pytest.mark.asyncio
+async def test_a_turn_that_ends_before_a_tool_boundary_leaves_the_result_to_its_own_turn_once(tmp_path, monkeypatch,
+                                                                                            board):
+    s = await _steering(tmp_path, monkeypatch, tool=False)
+    try:
+        await _card(s, 0)
+        await _queued(s, 1)
+        [batch] = [r for r in _automation(s) if r.status == 'queued']
+        await _finish(s)
+        assert len(s.requests) == 1 and 'CARD_00' not in json.dumps(s.requests[0])
+        await async_wait_until(lambda: s.a.persistence.admissions.get(admission_id=batch.admission_id).outcome
+                               == 'completed', timeout=30, what='the result to run as its own turn')
+        assert len(s.turns) == 2 and sum('CARD_00' in t for t in s.turns) == 1
+    finally:
+        s.gate.release.set()
+        await s.g.stop()
+
+
+@pytest.mark.asyncio
+async def test_a_batch_over_the_room_left_delivers_only_its_index_and_read_handles(tmp_path, monkeypatch, board):
+    from agent.model_metadata import CHARS_PER_TOKEN
+    from gateway.session_authorities import owner_scope
+    from gateway.session_context import scoped_current_session_id
+    from tests.forked.meta.test_completion_wake_batches import _read
+    from tools.results import budget_for_context_window
+
+    def threshold(agent):
+        compressor = agent.context_compressor
+        return 700 + budget_for_context_window(compressor.context_length).turn_budget // CHARS_PER_TOKEN
+    s = await _steering(tmp_path, monkeypatch, threshold=threshold)
+    try:
+        for n in range(3):
+            await _card(s, n, 'evidence ' * 400)
+        await _queued(s, 3)
+        await _finish(s)
+        text = _second_request_tail(s)['content']
+        assert '3 background results arrived while you were working. 0 are in this message in full' in text
+        assert 'evidence evidence' not in text
+        handles = [line.split()[1] for line in text.splitlines() if line.startswith('- held:')]
+        assert len(handles) == 3
+        with owner_scope(s.a), scoped_current_session_id(s.sid):
+            bodies = [_read(handle, limit=3000)['output'] for handle in handles]
+        assert [re.search(r'CARD_\d\d', body)[0] for body in bodies] == ['CARD_00', 'CARD_01', 'CARD_02']
+        await s.g.settled(s.a, s.sid, len(_rows(s)))
+        assert s.turns == ['launch']
+    finally:
+        s.gate.release.set()
+        await s.g.stop()
