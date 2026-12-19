@@ -1271,6 +1271,12 @@ def _finalize_tool_batch(agent, messages: list, effective_task_id: str, num_tool
     record_tool_batch(agent, batch, contents_before)
     release_replaced_skill_views(effective_task_id, batch, contents_before)
     agent._apply_pending_steer_to_tool_results(messages, num_tools)
+# FORK-BEGIN completion-batch-steering-boundary
+    # A gateway turn that steers queued background results takes them here (gateway/completion_steering.py).
+    intake = getattr(agent, "__dict__", {}).get("_background_result_intake")
+    if intake is not None:
+        intake(agent, messages)
+# FORK-END completion-batch-steering-boundary
 
 
 def _tool_progress_enabled(agent) -> bool:

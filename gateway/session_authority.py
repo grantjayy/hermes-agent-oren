@@ -1441,6 +1441,10 @@ class SessionAuthority:
             latched, steers = self.pending_steers.pop(session_id, (None, ()))
             for text, voice in steers if latched == generation else ():
                 agent.steer(text, **({'voice': voice} if voice else {}))
+# FORK-BEGIN completion-batch-steering-arm
+        from gateway.completion_steering import arm
+        arm(self, session_id, generation, agent)  # outside the stream lock: it reads the profile's config file
+# FORK-END completion-batch-steering-arm
 
     def check_approval_generation(self, session_id, generation):
         handle = self._handle(SessionRef(self.profile_id, session_id))

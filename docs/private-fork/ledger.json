@@ -753,6 +753,20 @@
         "persistence/sqlite/conversation/sessions.py#completion-wake-batches-reset-children-sqlite",
         "tests/contracts/_reference/conversation/sessions_listing.py#completion-wake-batches-reset-children-reference"
       ]
+    },
+    {
+      "id": "completion-batch-steering",
+      "status": "implemented",
+      "paths": [
+        "gateway/completion_steering.py",
+        "tests/forked/meta/test_completion_batch_steering.py"
+      ],
+      "brackets": [
+        "agent/tool_executor.py#completion-batch-steering-boundary",
+        "apps/docs/content/en/user-guide/messaging/index.md#completion-batch-steering-docs",
+        "gateway/session_authority.py#completion-batch-steering-arm",
+        "hermes_cli/config_defaults.py#completion-batch-steering-default"
+      ]
     }
   ],
   "files": {
@@ -826,7 +840,9 @@
     "tests/forked/meta/test_quiet_client_events.py": "quiet-client-events",
     "tests/forked/meta/test_completion_wake_batches.py": "completion-wake-batches",
     "tests/forked/meta/test_completion_wake_batch_resets.py": "completion-wake-batches",
-    "gateway/completion_batches.py": "completion-wake-batches"
+    "gateway/completion_batches.py": "completion-wake-batches",
+    "gateway/completion_steering.py": "completion-batch-steering",
+    "tests/forked/meta/test_completion_batch_steering.py": "completion-batch-steering"
   },
   "deletions": {},
   "external": {
@@ -1576,6 +1592,10 @@
     "gateway/run_inbound_native_media.py#completion-wake-batches-native-media": "completion-wake-batches",
     "persistence/conversation/sessions.py#completion-wake-batches-reset-children-interface": "completion-wake-batches",
     "persistence/sqlite/conversation/sessions.py#completion-wake-batches-reset-children-sqlite": "completion-wake-batches",
-    "tests/contracts/_reference/conversation/sessions_listing.py#completion-wake-batches-reset-children-reference": "completion-wake-batches"
+    "tests/contracts/_reference/conversation/sessions_listing.py#completion-wake-batches-reset-children-reference": "completion-wake-batches",
+    "agent/tool_executor.py#completion-batch-steering-boundary": "completion-batch-steering",
+    "apps/docs/content/en/user-guide/messaging/index.md#completion-batch-steering-docs": "completion-batch-steering",
+    "gateway/session_authority.py#completion-batch-steering-arm": "completion-batch-steering",
+    "hermes_cli/config_defaults.py#completion-batch-steering-default": "completion-batch-steering"
   }
 }

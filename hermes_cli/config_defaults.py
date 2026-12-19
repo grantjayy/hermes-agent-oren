@@ -822,6 +822,11 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # steer mode: false hides only the "Steered into current run" bubble; steering itself still
         # happens.
         "busy_steer_ack_enabled": True,
+# FORK-BEGIN completion-batch-steering-default
+        # Queued Kanban and background-process results join the running gateway turn at its next tool
+        # boundary instead of waiting for it to end (gateway/completion_steering.py).
+        "steer_background_results": False,
+# FORK-END completion-batch-steering-default
         # Classic CLI multiline beyond Alt+Enter: Ctrl+J newline, trailing backslash+Enter
         # continues, Shift+Enter reported distinctly. False restores the c-j submit fallback for
         # POSIX PTYs whose plain Enter arrives as LF.

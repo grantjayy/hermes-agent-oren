@@ -1403,14 +1403,14 @@ def _build_native_media(message, inputs):
     return parts, skipped, None
 
 
-def fit(batches, room):
+def fit(batches, room, header=_FIT_HEADER):
     """The texts of *batches* (``(admission id, entries)`` in FIFO order) fitted together to *room* tokens (None:
     no reading). One selection spans them all: bodies in priority order (actionable first, then arrival) while
     the whole still fits, each shown at its own batch's position; then the held ones are listed in arrival
     order as far as room allows, a prefix per batch, and the rest of each batch are named by index reads of
-    their durable indices (``_pages``). The header leads the first batch; the index, read instructions and provenance footer
-    close the last. Selection prices each part by itself as the request carries it (``_record_tokens``), an upper
-    bound of the joined text's price."""
+    their durable indices (``_pages``). The *header* (formatted with count, shown and held) leads the first batch;
+    the index, read instructions and provenance footer close the last. Selection prices each part by itself as the
+    request carries it (``_record_tokens``), an upper bound of the joined text's price."""
     from gateway.run_notifications import INTERNAL_NOTIFICATION_FOOTER
     estimate = _record_tokens
     count = sum(len(entries) for _admission_id, entries in batches)
@@ -1429,7 +1429,7 @@ def fit(batches, room):
         return _pages(f'{HELD_PREFIX}{batches[pos][0]}', indices)
 
     def cost(shown, listed):
-        total = footer + estimate(_FIT_HEADER.format(count=count, shown=len(shown), held=count - len(shown))) + 1
+        total = footer + estimate(header.format(count=count, shown=len(shown), held=count - len(shown))) + 1
         total += sum(cost_of[key] for key in shown) + (estimate(_READ) + 1 if len(shown) < count else 0)
         paged = False
         for pos in range(len(batches)):
@@ -1451,7 +1451,7 @@ def fit(batches, room):
                 if cost(shown, trial) > room:
                     break
                 listed = trial
-    return _render(batches, shown, listed, count, page)
+    return _render(batches, shown, listed, count, page, header)
 
 
 def _pages(handle, indices):
@@ -1466,7 +1466,7 @@ def _pages(handle, indices):
     return [_PAGE.format(handle=handle, offset=start, limit=end - start) for start, end in runs]
 
 
-def _render(batches, shown, listed, count, page):
+def _render(batches, shown, listed, count, page, header=_FIT_HEADER):
     from gateway.run_notifications import _mark_internal_notification
     texts, index, pages, unlisted = [], [], [], 0
     for pos, (admission_id, entries) in enumerate(batches):
@@ -1476,7 +1476,7 @@ def _render(batches, shown, listed, count, page):
         if listed[pos] < len(rest):
             unlisted += len(rest) - listed[pos]
             pages += page(pos, [i for i, _m in rest[listed[pos]:]])
-    texts[0].insert(0, _FIT_HEADER.format(count=count, shown=len(shown), held=count - len(shown)))
+    texts[0].insert(0, header.format(count=count, shown=len(shown), held=count - len(shown)))
     if count > len(shown):
         texts[-1].append('\n'.join([_READ, *index]))
     if pages:

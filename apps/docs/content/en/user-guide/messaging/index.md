@@ -1163,6 +1163,28 @@ A value other than `true` or `false` makes transcript reads fail with an error n
 Turns keep running, and session lists and search show every event and log the error.
 
 <!-- FORK-END quiet-client-events-docs -->
+<!-- FORK-BEGIN completion-batch-steering-docs -->
+### Background results during a running turn (opt-in)
+
+A finished background process or a Kanban card that reaches a busy conversation waits in the queue
+until the running turn ends. To let the running turn take those results at its next tool call
+instead, as a `/steer` message joins it:
+
+```yaml
+display:
+  steer_background_results: true
+```
+
+The results at the head of the queue join the turn as one internal notification after the tool
+results, fitted to the context the model has left; the rest stay readable through the
+`process_manage` handles the message lists. A result the turn takes does not run again as its own
+turn. A result the turn does not reach (it ended first, you pressed Stop, the gateway restarted)
+stays in the queue and runs as before. Nothing passes a message you queued, and a queue that Stop
+holds is not touched. The joined results are not your input: they do not lift a Stop and need no
+reply. Chat platforms get no extra posts. The setting is off by default, and a value other than
+`true` or `false` is logged and reads as off.
+
+<!-- FORK-END completion-batch-steering-docs -->
 ### Progress bubble cleanup (opt-in)
 
 Tool-progress messages, the "still working…" heartbeat, and status-callback bubbles can also be auto-deleted after the final response lands. Enable per-platform via `display.platforms.<platform>.cleanup_progress`:
