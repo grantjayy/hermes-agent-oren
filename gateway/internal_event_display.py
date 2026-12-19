@@ -10,7 +10,8 @@ named by the admission identity the row was written under (``platform_message_id
 of the completion note it is, or a producer async-result kind (``PRODUCER_NOTICE_DISPLAY_KINDS``). A
 compaction copy that lost those fields is proven by a stored copy of the same ``message_uid``
 (``MessageRepository.read_message_copies``). The model's deliberate silence answering such a row goes
-with it, as the live turn already delivers nothing for it.
+with it, as the live turn already delivers nothing for it. The context summary the LCM plugin stores as a
+user row has no provenance, so it is proven by its leading LCM header (``_lcm_summary``).
 
 A projection marks those rows ``display_kind: "hidden"`` with an empty ``display_content``, the kind every
 client already skips and the gateway's history projection drops; nothing of the row is left for a client
@@ -34,6 +35,7 @@ every event, as the default does, and is logged: a typo in a display option neve
 """
 
 import logging
+import re
 from functools import partial
 
 from gateway.response_filters import (
@@ -47,6 +49,11 @@ from hermes_cli.config_store import ConfigLayer, ConfigStore
 
 HIDDEN = 'hidden'
 logger = logging.getLogger(__name__)
+# The headers the LCM context engine starts its stored context summary with: a summary node
+# (``[Depth-3 Summary (d3, node 5884)]``) or the objective it preserves from compacted history.
+_LCM_SUMMARY_HEAD = re.compile(
+    r'\[(?:Recent|Session Arc|Durable|Depth-\d+) Summary \(d\d+, node \d+\)\]\n'
+    r'|\[Current user objective preserved from compacted history\]\n')
 
 
 def hides_internal_events(home) -> bool:
@@ -88,6 +95,14 @@ def proves_internal(row) -> bool:
             or (isinstance(note, list) and any(_internal_identity(identity) for identity in note)))
 
 
+def _lcm_summary(row) -> bool:
+    """*row* is the context summary the LCM plugin stores for the model. It carries no provenance (no
+    display kind or admission identity), so its leading header is the proof."""
+    content = row.get('content')
+    return (row.get('role') == 'user' and row.get('display_kind') is None
+            and isinstance(content, str) and _LCM_SUMMARY_HEAD.match(content) is not None)
+
+
 def _copy_proven_uids(rows, copies) -> frozenset:
     """The uids of the user rows of *rows* that prove nothing themselves but a stored copy does."""
     unproven = sorted({row['message_uid'] for row in rows if row.get('role') == 'user' and row.get('message_uid')
@@ -108,7 +123,8 @@ def _hide(rows, proven_uids) -> list:
     shown, answering = [], False
     for row in rows:
         if row.get('role') == 'user' and row.get('display_kind') != HIDDEN:
-            answering = hide = proves_internal(row) or row.get('message_uid') in proven_uids
+            answering = hide = (proves_internal(row) or row.get('message_uid') in proven_uids
+                                or _lcm_summary(row))
         else:
             hide = answering and _silence(row)
         shown.append({**row, 'display_kind': HIDDEN, 'display_content': ''} if hide else row)
