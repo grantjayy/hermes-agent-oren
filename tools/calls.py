@@ -125,7 +125,7 @@ class RoutedCall:
     """A cell tool_call that the calling session's own handler runs (agent/code_mode_route.py): the
     resolved tool, its arguments, and the handler that replaces the registry dispatch at the end of
     that tool's nested call (None: the registry handler itself). ``direct``: the session lists the tool
-    directly. ``finish``, when set, receives once the result the cell gets."""
+    directly. ``finish``, when set, receives the call's result once, before the RPC server counts the call."""
     name: str
     args: dict[str, Any]
     execute: Optional[Callable[[dict[str, Any]], Any]]

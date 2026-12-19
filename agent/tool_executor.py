@@ -1,3 +1,6 @@
+# FORK-BEGIN code-mode-bridge-health-executor
+# health: allow FILE_LINES -- private fork fences for the execute_code abandonment handoff (requirement code-mode-bridge); the fork cannot split this upstream file to offset the growth
+# FORK-END code-mode-bridge-health-executor
 """Tool-call execution: sequential and concurrent dispatch, extracted from AIAgent.
 
 Functions take the parent ``AIAgent`` first; ``run_agent`` keeps thin wrappers and is
@@ -952,9 +955,16 @@ def _run_sequential_tool_execution_middleware(
         authorization_gate = _ConcurrentToolAuthorizationGate()
         worker_tid: list[int] = []
         post_claim = _TerminalPostClaim()
+# FORK-BEGIN code-mode-bridge-abandon-handle
+    # This call's abandonment, for the local execute_code cell its worker may run (CellAuthority.abandon).
+    from tools.code_execution_rpc import CallAbandonment, bound_call_abandonment  # health: allow PLC0415 -- call-time, as the pool
+    abandonment = CallAbandonment()
+# FORK-END code-mode-bridge-abandon-handle
 
     def _run() -> _ManagedToolResult:
-        with _registered_tool_worker(agent) as tid, _bound_post_claim(post_claim):
+# FORK-BEGIN code-mode-bridge-abandon-bind
+        with _registered_tool_worker(agent) as tid, _bound_post_claim(post_claim), bound_call_abandonment(abandonment):
+# FORK-END code-mode-bridge-abandon-bind
             worker_tid.append(tid)
             return _run_agent_tool_execution_middleware(agent, authorization_gate=authorization_gate, **kwargs)
 
@@ -996,6 +1006,12 @@ def _run_sequential_tool_execution_middleware(
             )
         abandoned = True
         post_claim.abandoned.set()
+# FORK-BEGIN code-mode-bridge-abandon
+        # A cell its host still waits on is abandoned for good, before a timeout raises the worker's interrupt mark
+        # below (turn settlement may clear that mark before the host sees it): it ends no turn and Python gets no
+        # further reply from it.
+        abandonment.abandon()
+# FORK-END code-mode-bridge-abandon
         if prepared is not None:
             # A timed-out shell may still be unwinding. Never release a later
             # prepared command into overlapping execution.

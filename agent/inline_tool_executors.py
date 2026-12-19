@@ -130,6 +130,9 @@ class InlineToolContext:
     # draws that call's desktop row there (agent/code_mode_route.py), so a call that records, skips or
     # refuses without asking draws none.
     before_card: Optional[Callable[[], None]] = None
+    # Called instead of ending the turn at once. A local execute_code cell's tool_call ends it only after the
+    # call settled and was counted, with no reply for Python to go on from (agent/code_mode_route.py).
+    end_turn: Optional[Callable[[], None]] = None
 
     def card_callback(self, callback: Optional[Callable[[dict], Any]]) -> Optional[Callable[[dict], Any]]:
         """The agent's card ``callback``, running ``before_card`` first when both are set."""
@@ -342,8 +345,8 @@ def _setup_beat(agent, args: dict, ctx: InlineToolContext) -> Any:
         session_id=getattr(agent, "session_id", None) or "",
 # FORK-BEGIN code-mode-bridge-card-callback
         tool_call_id=ctx.tool_call_id or "", callback=ctx.card_callback(getattr(agent, "setup_beat_callback", None)),
+        end_turn=ctx.end_turn or (lambda: agent.interrupt(tool_reason=_REASON_NEW_MESSAGE)),
 # FORK-END code-mode-bridge-card-callback
-        end_turn=lambda: agent.interrupt(tool_reason=_REASON_NEW_MESSAGE),
     )
 
 

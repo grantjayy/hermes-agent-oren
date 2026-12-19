@@ -178,5 +178,8 @@ async def test_bang_m_keeps_its_alias_when_both_plugins_run(gateway):
     assert rewritten is not None and rewritten.text == "hi"
     assert _effective(runner, thread)[0] == "alpha-model"
     assert gateway.jev.calls == []
-    # The router posts nothing for !m. The only post allowed is the shortcut's own notice.
-    assert all(call.args[1].endswith("(!m)") for call in adapter.send.await_args_list)
+    # The shortcut sends one notice. The router must not send a second one.
+    adapter.send.assert_awaited_once_with(
+        thread.chat_id, "Router: alpha-model:high (!m)",
+        metadata=runner._thread_metadata_for_source(thread),
+    )

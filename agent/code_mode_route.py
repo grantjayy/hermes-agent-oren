@@ -23,6 +23,7 @@ from contextlib import contextmanager
 from typing import Any, Optional
 
 from tools.calls import RoutedCall, bound_sandbox_session_route, sandbox_bridge_scope, sandbox_session_route
+from tools.code_execution_rpc import cell_turn_end
 from tools.registry import tool_error
 
 logger = logging.getLogger(__name__)
@@ -136,13 +137,15 @@ class CellToolRoute:
 
     def _inline(self, name: str, task_id: str, call_id: Optional[str], row: Optional[_CardRow]) -> ToolExecutor | None:
         """The agent's own inline executor (agent/inline_tool_executors.py), with the cell's task id, its
-        child call id, this batch's live messages and a card tool's row start at its card request."""
+        child call id, this batch's live messages, a card tool's row start at its card request and the
+        kernel's end of the turn for this call."""
         from agent.inline_tool_executors import INLINE_TOOL_EXECUTORS, InlineToolContext  # health: allow PLC0415 -- agent-side table loads only on a routed call
         inline = INLINE_TOOL_EXECUTORS.get(name)
         if inline is None:
             return None
         agent = self.agent
-        context = InlineToolContext(task_id, call_id, self.messages, before_card=row.start if row is not None else None)
+        context = InlineToolContext(task_id, call_id, self.messages, before_card=row.start if row is not None else None,
+                                    end_turn=_kernel_turn_end(agent))
         return lambda args: inline(agent, args, context)
 
     def _context_engine(self, name: str) -> ToolExecutor:
@@ -181,9 +184,10 @@ class _CardRow:
     executor fires (agent/tool_executor.py), under the call's child id and its display arguments (the final
     ones, after the call's hooks, middleware and approval). Started when the session's handler asks the user
     through its card, before the card is sent: setup_beat at its card request (InlineToolContext.before_card),
-    after its own checks; set_theme for a picker, its only card. Completed once with the result the cell
-    receives. A call that asks nothing (a blocked call, a recorded, skipped or refused beat, applied theme
-    values) draws no row."""
+    after its own checks; set_theme for a picker, its only card. Completed once with the call's result, before
+    the cell receives it or, for a card the user wrote past, before the call ends the cell's turn
+    (``_kernel_turn_end``). A call that asks nothing (a blocked call, a recorded, skipped or refused beat,
+    applied theme values) draws no row."""
 
     def __init__(self, agent: Any, name: str, call_id: Optional[str]) -> None:
         self.agent, self.name, self.call_id = agent, name, call_id
@@ -213,6 +217,24 @@ class _CardRow:
             from agent.tool_executor import _safe_callback  # health: allow PLC0415 -- see start()
             _safe_callback(getattr(self.agent, "tool_complete_callback", None), "Tool complete",
                            self.call_id, self.name, self.shown, result)
+
+
+def _kernel_turn_end(agent: Any) -> Optional[Callable[[], None]]:
+    """How a call of a local kernel cell ends the turn, as a new message ends it at the top level (a setup card
+    the user wrote past): recorded on the call's ``CellTurnEnd``, and done by the kernel after the RPC server
+    has counted the call, in place of its reply (tools/code_kernel.py). Python never resumes, so it cannot
+    show another card while the user's message waits for the turn to end. None outside such a call: the
+    executor then ends the turn at once."""
+    turn_end = cell_turn_end()
+    if turn_end is None:
+        return None
+    from agent.interrupt_control import _REASON_NEW_MESSAGE  # health: allow PLC0415 -- agent-side helpers load only on a routed call
+
+    def request() -> None:
+        # unless_pending: an interrupt already pending (the user's Stop, their message, a redirect) keeps its
+        # cause; the kernel then sends the reply as usual, and that interrupt ends the cell.
+        turn_end.end = lambda: agent.interrupt(tool_reason=_REASON_NEW_MESSAGE, unless_pending=True)
+    return request
 
 
 def cell_result_source(call_id: str) -> Optional[str]:
