@@ -1391,15 +1391,17 @@ def run_suites(
         }
 
     def order(call: SuiteCall) -> tuple[int, int]:
-        # The plan holds the files measured longest, with more chunks for longer files,
-        # so its chunks start first; other calls follow by the runner's own size
-        # estimate (`def test_` occurrences, as in run_tests_parallel's
-        # _approximately_count_tests). This orders work, nothing more.
+        # The runner's test count underestimates real audio decoding and vault
+        # setup. Run them just after the chunks so neither ends the run alone.
         source = root / call.file if call.repository is None else (
             staged_suites[call.repository][1] / call.file
         )
         tests = source.read_text(encoding="utf-8-sig").count("def test_")
-        return (-(call.chunk[1] if call.chunk else 1), -tests)
+        costly = (call.repository, call.file) in {
+            ("hermes-parakeet-transcription", "tests/test_parakeet.py"),
+            ("hermes-browser-credentials", "tests/test_browser_credentials.py"),
+        }
+        return (-(call.chunk[1] if call.chunk else int(costly)), -tests)
 
     calls = sorted(labels, key=order)
     with ThreadPoolExecutor(max_workers=workers) as pool:

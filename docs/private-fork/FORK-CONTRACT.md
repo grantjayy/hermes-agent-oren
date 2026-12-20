@@ -239,7 +239,9 @@ by repository. Without `--fork-plugins`, implemented plugin requirements fail st
 Plugin suite calls run side by side, and the plugin half starts beside the host runner
 call instead of after it. At most `--test-workers N` plugin calls run at once; without
 the option the bound is the runner's own default worker count (`os.cpu_count()`, or 4).
-Host chunk calls share that pool and its bound. Planned chunks start first, files with more chunks before files with fewer; the other
+Host chunk calls share that pool and its bound. Planned chunks start first, files
+with more chunks before files with fewer. The real audio and vault setup suites
+come next because their few tests take longer than the count suggests. Other
 calls follow by the runner's own `def test_` count, most first.
 All calls of one repository read the same staged tree, which is sealed read-only
 before the first call starts. Calls share no writable state: each has its own HOME,
