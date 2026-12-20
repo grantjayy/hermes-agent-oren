@@ -43,6 +43,9 @@ from agent.process_bootstrap import _install_safe_stdio
 from agent.subdirectory_hints import SubdirectoryHintTracker
 from agent.agent_init_memory_provider import _memory_provider_init_kwargs, resolve_memory_provider
 from agent.agent_init_session import _publish_session_id, stand_in_interface
+# FORK-BEGIN kanban-role-guidance-import
+from agent.system_prompt import kanban_worker_guidance
+# FORK-END kanban-role-guidance-import
 from agent.think_scrubber import StreamingThinkScrubber
 from agent.tool_guardrails import (
     ToolCallGuardrailConfig, ToolCallGuardrailController
@@ -996,14 +999,9 @@ def _load_tools(agent, enabled_toolsets, disabled_toolsets):
     agent.tools = agent_tool_surface(agent, tool_schemas.get_tool_definitions(
         enabled_toolsets=enabled_toolsets, disabled_toolsets=disabled_toolsets, quiet_mode=agent.quiet_mode) or [])
     agent.valid_tool_names = {tool["function"]["name"] for tool in agent.tools} if agent.tools else set()
-    # Kanban guidance is session-static for the dispatcher-owned worker only. Profiles may
-    # expose kanban_show interactively, and children/cron runs inherit the env var, without
-    # owning a task.
-    from agent.delegation_context import owned_kanban_task
-    from agent.prompt_builder import KANBAN_GUIDANCE
-    agent._kanban_worker_guidance = (
-        KANBAN_GUIDANCE if owned_kanban_task() and "kanban_show" in agent.valid_tool_names else ""
-    )
+# FORK-BEGIN kanban-role-guidance
+    agent._kanban_worker_guidance = kanban_worker_guidance(agent)
+# FORK-END kanban-role-guidance
     if agent.quiet_mode:
         return
     if agent.tools:

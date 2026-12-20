@@ -36,6 +36,12 @@ import time
 import uuid
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple, TypedDict
+# FORK-BEGIN active-kernel-scratch-import
+from typing import BinaryIO
+
+from hermes_constants_scratch import KERNEL_LEASE, kernel_in_use
+from pm.filesystem import lock_fd
+# FORK-END active-kernel-scratch-import
 
 from agent import deadline as agent_deadline
 from agent.delegation_context import current_delegation_id, is_delegated_child_context
@@ -506,6 +512,9 @@ class SessionKernel:
         self.proc: Optional[subprocess.Popen] = None
         self.tmpdir = self.rpc_token = self.sentinel = ""
         self.sock_path: Optional[str] = None
+# FORK-BEGIN active-kernel-scratch-lease
+        self.scratch_lease: BinaryIO | None = None
+# FORK-END active-kernel-scratch-lease
         self.server_sock: Optional[socket.socket] = None
         self.stop_event = threading.Event()
         self.tool_call_log = RpcLog()
@@ -549,6 +558,10 @@ class SessionKernel:
                 os.unlink(self.sock_path)
         except OSError:
             pass
+# FORK-BEGIN active-kernel-scratch-release
+        if self.scratch_lease is not None:
+            self.scratch_lease.close()
+# FORK-END active-kernel-scratch-release
         if self.tmpdir:
             import shutil
             shutil.rmtree(self.tmpdir, ignore_errors=True)
@@ -848,7 +861,15 @@ def _bind_rpc_socket(kernel: SessionKernel) -> str:
     else:
         from hermes_constants import socket_safe_tmpdir
         sock_tmpdir = socket_safe_tmpdir()
-        rpc_endpoint = kernel.sock_path = os.path.join(sock_tmpdir, f"hermes_rpc_{uuid.uuid4().hex}.sock")
+# FORK-BEGIN active-kernel-scratch-endpoint
+        # A top-level socket ages independently of its kernel. Share the leased
+        # directory when the socket root fits; retain the short-root fallback.
+        if os.path.samefile(sock_tmpdir, os.path.dirname(kernel.tmpdir)):
+            rpc_endpoint = os.path.join(sock_tmpdir, os.path.basename(kernel.tmpdir), "rpc.sock")
+        else:
+            rpc_endpoint = os.path.join(sock_tmpdir, f"hermes_rpc_{uuid.uuid4().hex}.sock")
+        kernel.sock_path = rpc_endpoint
+# FORK-END active-kernel-scratch-endpoint
         server_sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         server_sock.bind(kernel.sock_path)
         os.chmod(kernel.sock_path, 0o600)
@@ -893,6 +914,11 @@ def _spawn(kernel: SessionKernel, *, child_python: str, child_cwd: str,
     from tools.code_execution_env import _build_child_env
     from tools.code_execution_tool import generate_hermes_tools_module
     kernel.tmpdir = tempfile.mkdtemp(prefix="hermes_kernel_")
+# FORK-BEGIN active-kernel-scratch-acquire
+    kernel.scratch_lease = Path(kernel.tmpdir, KERNEL_LEASE).open("xb")
+    if not lock_fd(kernel.scratch_lease.fileno(), wait=False):
+        raise RuntimeError("Could not acquire the new session kernel's scratch lease")
+# FORK-END active-kernel-scratch-acquire
     kernel.rpc_token = secrets.token_urlsafe(32)
     kernel.sentinel = "@@HERMES-KERNEL-" + secrets.token_urlsafe(16) + "@@"
     rpc_endpoint = _bind_rpc_socket(kernel)
@@ -987,16 +1013,20 @@ _REAPER_STARTED = False
 
 
 def _sweep_stale_staging_dirs(now: Optional[float] = None) -> int:
-    """Remove ``hermes_kernel_*`` staging dirs untouched for over a week. A live host
-    rmtrees each dir within one idle timeout of the kernel's last use, so a week-old
-    dir belongs to a host that died before its cleanup could run; younger dirs are left
-    alone because a concurrently running host's live kernel may own one. rmtree never
-    follows symlinks, so a planted link is rejected rather than chased."""
+# FORK-BEGIN active-kernel-scratch-sweep-doc
+    """Remove abandoned ``hermes_kernel_*`` staging dirs untouched for over a week.
+    Even a busy kernel may only read its helpers, so check the owner's lease.
+    rmtree rejects symlinks rather than following them."""
+# FORK-END active-kernel-scratch-sweep-doc
     now = time.time() if now is None else now
     removed = 0
     for path in glob.glob(os.path.join(tempfile.gettempdir(), "hermes_kernel_*")):
         try:
             if now - os.path.getmtime(path) > _STALE_STAGING_DIR_AGE:
+# FORK-BEGIN active-kernel-scratch-sweep
+                if kernel_in_use(Path(path)):
+                    continue
+# FORK-END active-kernel-scratch-sweep
                 # No ignore_errors: a rejected symlink (or a half-removed dir) must not
                 # count as swept — it stays for the next pass instead.
                 shutil.rmtree(path)

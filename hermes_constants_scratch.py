@@ -20,6 +20,11 @@ import subprocess
 import time
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
+# FORK-BEGIN active-kernel-scratch-import
+import stat
+
+from pm.filesystem import lock_fd
+# FORK-END active-kernel-scratch-import
 
 import hermes_constants_scratch_stuck as stuck
 
@@ -436,6 +441,36 @@ def release_git_worktrees(repos: set[str]) -> None:
             logger.debug("git worktree prune in %s failed: %s", repo, exc)
 
 
+# FORK-BEGIN active-kernel-scratch
+KERNEL_LEASE = ".kernel-lease"
+
+
+def kernel_in_use(entry: Path) -> bool:
+    """The owner holds the lease from staging through teardown, even between cells.
+
+    Each kernel gets a fresh directory, never re-adopted. A lockable lease
+    therefore means the owner is gone, even after an unclean exit.
+    """
+    if not entry.name.startswith("hermes_kernel_"):
+        return False
+    lease = entry / KERNEL_LEASE
+    try:
+        if not stat.S_ISDIR(entry.lstat().st_mode) or not stat.S_ISREG(lease.lstat().st_mode):
+            return False
+        flags = os.O_RDWR | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+        fd = os.open(lease, flags)
+        try:
+            return not lock_fd(fd, wait=False)
+        finally:
+            os.close(fd)
+    except FileNotFoundError:
+        return False
+    except OSError as exc:
+        logger.warning("Cannot check kernel lease for %r; keeping it: %s", entry, exc)
+        return True
+
+
+# FORK-END active-kernel-scratch
 def prune_idle_entries(
     root: Path, max_idle_hours: float, skip_names: frozenset[str], log_file: Path | None = None,
 ) -> int:
@@ -468,6 +503,11 @@ def _prune_idle_entries(
     for e in entries:
         state, denied_dir = _scan_subtree(e, cutoff)
         if state == _IDLE:
+# FORK-BEGIN active-kernel-scratch-prune
+            if kernel_in_use(e):
+                audit.info("scratch prune: kept %r — kernel lease unavailable", os.fspath(e))
+                continue
+# FORK-END active-kernel-scratch-prune
             doomed.append(e)
         elif denied_dir is not None and stuck.tracking_supported():
             # A dir this user may not list (root-owned 0700) fails every idle scan: kept

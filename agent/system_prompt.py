@@ -31,6 +31,14 @@ from agent.runtime_cwd import resolve_agent_cwd, resolve_context_cwd
 from tools.toolsets import _select_tool_names
 from hermes_constants import get_default_hermes_root, get_hermes_home
 from utils import is_truthy_value
+# FORK-BEGIN kanban-role-guidance-import
+from typing import TYPE_CHECKING
+
+from agent.tool_executor import session_can_reach_tool
+
+if TYPE_CHECKING:
+    from run_agent import AIAgent
+# FORK-END kanban-role-guidance-import
 
 logger = logging.getLogger(__name__)
 _PLUGIN_SECTION_FRAME_RE = re.compile(
@@ -287,6 +295,15 @@ def _profile_name_for_home(home: Path) -> str:
         return "default"
 
 
+# FORK-BEGIN kanban-role-guidance
+def kanban_worker_guidance(agent: AIAgent) -> str:
+    """Tool access is not ownership: interactive sessions and inherited tasks stay out."""
+    if owned_kanban_task() and session_can_reach_tool(agent, "kanban_show"):
+        return KANBAN_GUIDANCE
+    return ""
+
+
+# FORK-END kanban-role-guidance
 def _tool_guidance_block(agent: Any) -> Optional[str]:
     """Tool-aware behavioral guidance, injected only when the tools are loaded."""
     names = agent.valid_tool_names
@@ -303,8 +320,10 @@ def _tool_guidance_block(agent: Any) -> Optional[str]:
     # Kanban lifecycle: resolved once at __init__ (_kanban_worker_guidance);
     # fallback paths must also limit task protocol guidance to dispatcher workers.
     _kanban_guidance = getattr(agent, "_kanban_worker_guidance", None)
-    if _kanban_guidance is None and "kanban_show" in names and owned_kanban_task():
-        _kanban_guidance = KANBAN_GUIDANCE
+# FORK-BEGIN kanban-role-guidance-fallback
+    if _kanban_guidance is None:
+        _kanban_guidance = kanban_worker_guidance(agent)
+# FORK-END kanban-role-guidance-fallback
     tool_guidance = [
         memory_guidance,
         SESSION_SEARCH_GUIDANCE if "session_search" in names else None,
