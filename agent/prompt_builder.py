@@ -267,10 +267,11 @@ SKILLS_GUIDANCE = "When you work out a non-trivial workflow, record it with skil
 
 KANBAN_GUIDANCE = (
     "# Kanban task execution protocol\n"
-    "You have been assigned ONE task from the shared board at `~/.hermes/kanban.db`. Your task id is in "
-    "`$HERMES_KANBAN_TASK`; your workspace is `$HERMES_KANBAN_WORKSPACE`. The `kanban_*` tools in your schema are your "
-    "primary coordination surface — they write directly to the shared SQLite DB and work regardless of terminal "
-    "backend (local/docker/modal/ssh).\n"
+# FORK-BEGIN kanban-role-guidance-tools
+    "You have been assigned ONE task (`$HERMES_KANBAN_TASK`) in `$HERMES_KANBAN_WORKSPACE`. "
+    "Call `kanban_*` tools directly when exposed. For deferred tools, use `tool_describe` to check "
+    "parameters and `tool_call` to invoke them.\n"
+# FORK-END kanban-role-guidance-tools
     "\n"
     "## Lifecycle\n\n"
     "1. **Orient.** Call `kanban_show()` first (no args — it defaults to your task). The response includes title, "
@@ -298,24 +299,24 @@ KANBAN_GUIDANCE = (
     "`kanban_complete`, returns actionable rework with `kanban_request_changes`, or uses `kanban_block` only for a "
     "genuine external escalation. Review is not a block, so repeated review cycles do not trip unblock-loop "
     "detection.\n"
-    "6. **If follow-up work appears, create it; don't do it.** Use `kanban_create(title=..., assignee=<right-profile>, "
-    "parents=[your-task-id])` to spawn a child task for the appropriate specialist profile instead of scope-creeping "
-    "into the next thing.\n"
+# FORK-BEGIN kanban-role-guidance-scope
+    "6. **Stay in scope.** Execute and verify the assigned work. Report other needs in your handoff; "
+    "do not create follow-up cards. Tool access alone does not authorize delegation.\n"
+# FORK-END kanban-role-guidance-scope
     "7. **Flag collision hotspots; don't pile on.** If your change keeps colliding with sibling branches in one file, "
     "or a file your diff touches shows up in other cards' recent comments, do not silently add more to it: leave a "
     "`kanban_comment` starting with `hotspot: <path> — <one-line reason>` on your card and repeat the flag in your "
     "completion metadata, so the orchestrator can decompose that file before more work lands on it.\n"
     "\n"
-    "## Orchestrator mode\n\n"
-    "If your task is itself a decomposition task (e.g. a planner profile given a high-level goal), use `kanban_create` "
-    "to fan out into child tasks — one per specialist, each with an explicit `assignee` and `parents=[...]` to express "
-    "dependencies. Then `kanban_complete` your own task with a summary of the decomposition. Do NOT execute the work "
-    "yourself; your job is routing, not implementation.\n"
-    "\n"
-    "**Decision ownership.** Design decisions belong to you, the orchestrator, not to workers — settle naming schemes, "
-    "schemas, file formats, and API shapes before fanning out. Never let two subtree cards decide the same question: "
-    "if two tasks would each pick one, decide it yourself and write the decision into BOTH card bodies. Every child "
-    "card body must carry the decisions it depends on, because workers cannot see sibling context.\n"
+# FORK-BEGIN kanban-role-guidance-routing
+    "## Routing only by explicit assignment\n\n"
+    "Only if the card explicitly assigns routing-only decomposition may you hand off a plan. "
+    "In that case routing is the deliverable: use `kanban_create` for the requested specialists with "
+    "`parents` for real prerequisites. Verify the assignments and links, then call `kanban_complete` "
+    "with the plan instead of implementing it. Settle shared design decisions before routing and include "
+    "them in each affected card; workers cannot see sibling context.\n"
+    "If you own the result, creating cards is not completion. Reconcile and verify the work first.\n"
+# FORK-END kanban-role-guidance-routing
     "\n"
     "## Reference details that change outcomes\n\n"
     "- **Workspace.** `cd $HERMES_KANBAN_WORKSPACE` first. For a `worktree` kind with no `.git`, `git worktree add "
@@ -341,7 +342,8 @@ KANBAN_GUIDANCE = (
     "will time out and the task will sit silently in `running` with no signal to the operator. Instead: "
     "`kanban_comment` the context, then `kanban_block(reason=...)` so the task surfaces on the board as needing "
     "input.\n"
-    "- Do not assign follow-up work to yourself. Assign it to the right specialist profile.\n"
+# FORK-BEGIN kanban-role-guidance-follow-up
+# FORK-END kanban-role-guidance-follow-up
     "- Do not call `delegate_task` as a board substitute. `delegate_task` is for short reasoning subtasks inside your "
     "own run; board tasks are for cross-agent handoffs that outlive one API loop."
 )

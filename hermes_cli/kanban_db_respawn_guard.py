@@ -148,18 +148,79 @@ def check_respawn_guard(
     #    now work on THAT PR — a closer or the implementer finishing it, not a
     #    duplicate implementation (#111910). A crash/reclaim is not a handoff,
     #    so the worker that opened the PR is still not re-spawned against it.
-    pr_times = [t for t, c in _rows_since(conn, "task_comments", task_id, now - _RESPAWN_GUARD_PR_WINDOW,
-                                          cols=", body", unreadable=now)  # duplicate-PR risk: fail closed
-                if _RESPAWN_GUARD_PR_URL_RE.search(_kb._lossy_text(c["body"]) or "")]
-    if pr_times:
-        # Strictly after: a same-second tie stays guarded (fail closed).
+# FORK-BEGIN kanban-intentional-resume-links
+    newest_pr = max((
+        (t, comment["id"]) for t, comment in _rows_since(
+            conn, "task_comments", task_id, now - _RESPAWN_GUARD_PR_WINDOW,
+            cols=", id, body", unreadable=now,
+        ) if _RESPAWN_GUARD_PR_URL_RE.search(_kb._lossy_text(comment["body"]) or "")
+    ), default=None)
+    if newest_pr is not None:
+        pr_time, comment_id = newest_pr
+        # A handoff still needs a strictly newer timestamp. Only a checkpoint
+        # has run and event identities that can disambiguate a same-second tie.
         if any(_is_handoff_event(e["kind"], e["payload"]) for _, e in _rows_since(
-                conn, "task_events", task_id, max(pr_times),
+                conn, "task_events", task_id, pr_time,
                 "AND kind IN ('assigned', 'changes_requested', 'review_reopened')", cols=", kind, payload", strict=True)):
             return None
+        if _released_checkpoint(conn, task_id, pr_time, comment_id):
+            return None
+# FORK-END kanban-intentional-resume-links
         return "active_pr"
 
     return None
+# FORK-BEGIN kanban-intentional-resume
+
+
+def _released_checkpoint(conn: sqlite3.Connection, task_id: str, pr_time: int, comment_id: int) -> bool:
+    """A new claim spends the release before launch, even on a same-second failure."""
+    run = conn.execute(
+        "SELECT id, outcome FROM task_runs WHERE task_id = ? ORDER BY id DESC LIMIT 1",
+        (task_id,),
+    ).fetchone()
+    if not run or run["outcome"] not in ("blocked", "scheduled"):
+        return False
+    # Use the claim of this exact run. A synthetic block or a dependency
+    # demotion from linking a ready card must not authorize a retry.
+    events = conn.execute(
+        "SELECT id, run_id, kind, payload, created_at FROM task_events WHERE task_id = ? "
+        "AND id > (SELECT MAX(id) FROM task_events WHERE task_id = ? AND run_id = ? AND kind = 'claimed') "
+        "AND kind IN ('blocked', 'dependency_wait', 'scheduled', 'unblocked', 'promoted', 'status', 'claimed') "
+        "ORDER BY id",
+        (task_id, task_id, run["id"]),
+    ).fetchall()
+    if not events or events[0]["run_id"] != run["id"]:
+        return False
+    pause = events[0]
+    if not _released_to_ready(run["outcome"], events):
+        return False
+    paused_at = _kb._to_epoch(pause["created_at"])
+    if paused_at is None or pr_time > paused_at:
+        return False
+    if pr_time < paused_at:
+        return True
+    # Event ids and comment ids are separate sequences. Fail closed on ties
+    # without a corresponding commented event preceding the pause.
+    return any(
+        _kb._json_dict(event["payload"]).get("comment_id") == comment_id
+        for event in conn.execute(
+            "SELECT payload FROM task_events WHERE task_id = ? AND kind = 'commented' "
+            "AND id < ? AND created_at = ?", (task_id, pause["id"], pr_time),
+        )
+    )
+
+
+def _released_to_ready(outcome: str, events: list[sqlite3.Row]) -> bool:
+    """An explicit unblock can land in todo first; a deadline wake is not explicit."""
+    kinds = [event["kind"] for event in events]
+    if kinds == ["dependency_wait", "promoted"]:
+        return outcome == "blocked" and _kb._json_dict(events[0]["payload"]).get("kind") == "dependency"
+    if kinds == [outcome, "unblocked"]:
+        return events[1]["payload"] is None
+    return kinds == [outcome, "unblocked", "promoted"] and _kb._json_dict(events[1]["payload"]) == {
+        "status": "todo", "resume_status": "ready",
+    }
+# FORK-END kanban-intentional-resume
 
 
 _GUARD_TIME_COLS = {"task_runs": "ended_at", "task_events": "created_at", "task_comments": "created_at"}

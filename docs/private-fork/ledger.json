@@ -761,7 +761,9 @@
         "gateway/run_inbound_native_media.py#completion-wake-batches-native-media",
         "persistence/conversation/sessions.py#completion-wake-batches-reset-children-interface",
         "persistence/sqlite/conversation/sessions.py#completion-wake-batches-reset-children-sqlite",
-        "tests/contracts/_reference/conversation/sessions_listing.py#completion-wake-batches-reset-children-reference"
+        "tests/contracts/_reference/conversation/sessions_listing.py#completion-wake-batches-reset-children-reference",
+        "gateway/kanban_watchers_notifier.py#completion-wake-batches-contention-import",
+        "gateway/kanban_watchers_notifier.py#completion-wake-batches-contention"
       ]
     },
     {
@@ -782,6 +784,77 @@
         "gateway/run_startup.py#completion-batch-steering-crash-reply",
         "gateway/session_authority.py#completion-batch-steering-arm",
         "hermes_cli/config_defaults.py#completion-batch-steering-default"
+      ]
+    },
+    {
+      "id": "kanban-role-guidance",
+      "status": "implemented",
+      "paths": [
+        "tests/forked/meta/test_kanban_role_guidance.py"
+      ],
+      "brackets": [
+        "agent/agent_init.py#kanban-role-guidance",
+        "agent/agent_init.py#kanban-role-guidance-import",
+        "agent/prompt_builder.py#kanban-role-guidance-follow-up",
+        "agent/prompt_builder.py#kanban-role-guidance-routing",
+        "agent/prompt_builder.py#kanban-role-guidance-scope",
+        "agent/prompt_builder.py#kanban-role-guidance-tools",
+        "agent/system_prompt.py#kanban-role-guidance",
+        "agent/system_prompt.py#kanban-role-guidance-fallback",
+        "agent/system_prompt.py#kanban-role-guidance-import",
+        "apps/docs/content/en/user-guide/features/kanban.md#kanban-role-guidance-discovery",
+        "apps/docs/content/en/user-guide/features/kanban.md#kanban-role-guidance-routing"
+      ]
+    },
+    {
+      "id": "kanban-intentional-resume",
+      "status": "implemented",
+      "paths": [
+        "tests/forked/meta/test_kanban_intentional_resume.py"
+      ],
+      "brackets": [
+        "apps/docs/content/en/user-guide/features/kanban.md#kanban-intentional-resume-docs",
+        "hermes_cli/kanban_db.py#kanban-intentional-resume-claim",
+        "hermes_cli/kanban_db.py#kanban-intentional-resume-comment",
+        "hermes_cli/kanban_db_respawn_guard.py#kanban-intentional-resume",
+        "hermes_cli/kanban_db_respawn_guard.py#kanban-intentional-resume-links"
+      ]
+    },
+    {
+      "id": "kanban-worker-reaping",
+      "status": "implemented",
+      "paths": [
+        "tests/forked/meta/test_kanban_worker_reaping.py"
+      ],
+      "brackets": [
+        "hermes_cli/kanban_db_dispatch.py#kanban-worker-reaping-lock",
+        "hermes_cli/kanban_db_dispatch.py#kanban-worker-reaping-handles",
+        "hermes_cli/kanban_db_dispatch.py#kanban-worker-reaping-signal",
+        "hermes_cli/kanban_db_dispatch.py#kanban-worker-reaping",
+        "hermes_cli/kanban_db_dispatch.py#kanban-worker-reaping-spawn",
+        "tests/hermes_cli/test_kanban_db.py#kanban-worker-reaping-board-env",
+        "tests/hermes_cli/test_kanban_db.py#kanban-worker-reaping-worker-env",
+        "tests/hermes_cli/test_kanban_core_functionality.py#kanban-worker-reaping-skills",
+        "tests/hermes_cli/test_kanban_worker_model_preflight.py#kanban-worker-reaping-preflight"
+      ]
+    },
+    {
+      "id": "active-kernel-scratch",
+      "status": "implemented",
+      "paths": [
+        "tests/forked/meta/test_active_kernel_scratch.py"
+      ],
+      "brackets": [
+        "hermes_constants_scratch.py#active-kernel-scratch-import",
+        "hermes_constants_scratch.py#active-kernel-scratch",
+        "hermes_constants_scratch.py#active-kernel-scratch-prune",
+        "tools/code_kernel.py#active-kernel-scratch-import",
+        "tools/code_kernel.py#active-kernel-scratch-lease",
+        "tools/code_kernel.py#active-kernel-scratch-release",
+        "tools/code_kernel.py#active-kernel-scratch-endpoint",
+        "tools/code_kernel.py#active-kernel-scratch-acquire",
+        "tools/code_kernel.py#active-kernel-scratch-sweep-doc",
+        "tools/code_kernel.py#active-kernel-scratch-sweep"
       ]
     }
   ],
@@ -866,7 +939,11 @@
     "gateway/completion_batches.py": "completion-wake-batches",
     "gateway/completion_steering.py": "completion-batch-steering",
     "tests/forked/meta/test_completion_batch_steering.py": "completion-batch-steering",
-    "session_rules/steered_results.py": "completion-batch-steering"
+    "session_rules/steered_results.py": "completion-batch-steering",
+    "tests/forked/meta/test_active_kernel_scratch.py": "active-kernel-scratch",
+    "tests/forked/meta/test_kanban_intentional_resume.py": "kanban-intentional-resume",
+    "tests/forked/meta/test_kanban_role_guidance.py": "kanban-role-guidance",
+    "tests/forked/meta/test_kanban_worker_reaping.py": "kanban-worker-reaping"
   },
   "deletions": {},
   "external": {
@@ -1328,7 +1405,24 @@
     "tests/contracts/_reference/authority/admissions_admit.py#completion-wake-batches-carry-reference": "            replaced.update(status=\"terminal\", outcome=\"cancelled\")\n",
     "gateway/run_inbound_native_media.py#completion-wake-batches-native-media": "    from agent.media_input import build_native_media_parts\n\n    audio, video = list(media.get(\"audio\") or ()), list(media.get(\"video\") or ())\n    try:\n        parts, skipped = build_native_media_parts(\n            message, image_paths, audio_paths=audio, video_paths=video, video_audio=bool(media.get(\"video_audio\", True)))\n    except Exception as exc:  # never drop the attachments: fall back to the path notes\n        # Exception text can carry the user's file paths: only the type at WARNING (gateway logs are shared).\n        logger.warning(\"Native media attachment failed (%s), falling back to path notes\", type(exc).__name__)\n        logger.debug(\"Native media attachment failure detail\", exc_info=True)\n        parts, skipped = [], [(p, \"it could not be prepared\") for p in (*audio, *video)]\n    if skipped:\n        logger.warning(\"Native media attachment: skipped %d path(s)\", len(skipped))\n        logger.debug(\"Native media attachment skipped: %s\", skipped)\n    clips = [(p, r) for p, r in skipped if p in audio or p in video]\n    if clips:\n        note = turn._runner._prepend_inbound_media_file_notes(\n            \"\", [p for p, _ in clips if p in audio], [p for p, _ in clips if p in video]).rstrip()\n        note += \"\\n[Not attached natively: \" + \"; \".join(f\"{os.path.basename(p)}: {r}\" for p, r in clips) + \"]\"\n        _notify_skipped(turn, clips)\n        if parts and parts[0].get(\"type\") == \"text\":\n            parts = [{\"type\": \"text\", \"text\": f\"{note}\\n\\n{parts[0]['text']}\"}, *parts[1:]]\n        message = f\"{note}\\n\\n{message}\"\n    if any(isinstance(p, dict) and p.get(\"type\") in (\"image_url\", \"input_audio\") for p in parts):\n        return parts\n    return message\n",
     "scripts/run_tests_parallel.py#foundation-durations-replace": "    path.write_text(json.dumps(data, indent=2, sort_keys=True) + \"\\n\", encoding=\"utf-8\")\n",
-    "tests/_fixtures/live_system_guard.py#foundation-guard-children-snapshot": "        _initial_children = {\n            c.pid for c in _psutil.Process(test_pid).children(recursive=True)\n        }\n"
+    "tests/_fixtures/live_system_guard.py#foundation-guard-children-snapshot": "        _initial_children = {\n            c.pid for c in _psutil.Process(test_pid).children(recursive=True)\n        }\n",
+    "agent/agent_init.py#kanban-role-guidance": "    # Kanban guidance is session-static for the dispatcher-owned worker only. Profiles may\n    # expose kanban_show interactively, and children/cron runs inherit the env var, without\n    # owning a task.\n    from agent.delegation_context import owned_kanban_task\n    from agent.prompt_builder import KANBAN_GUIDANCE\n    agent._kanban_worker_guidance = (\n        KANBAN_GUIDANCE if owned_kanban_task() and \"kanban_show\" in agent.valid_tool_names else \"\"\n    )\n",
+    "agent/prompt_builder.py#kanban-role-guidance-follow-up": "    \"- Do not assign follow-up work to yourself. Assign it to the right specialist profile.\\n\"\n",
+    "agent/prompt_builder.py#kanban-role-guidance-routing": "    \"## Orchestrator mode\\n\\n\"\n    \"If your task is itself a decomposition task (e.g. a planner profile given a high-level goal), use `kanban_create` \"\n    \"to fan out into child tasks \u2014 one per specialist, each with an explicit `assignee` and `parents=[...]` to express \"\n    \"dependencies. Then `kanban_complete` your own task with a summary of the decomposition. Do NOT execute the work \"\n    \"yourself; your job is routing, not implementation.\\n\"\n    \"\\n\"\n    \"**Decision ownership.** Design decisions belong to you, the orchestrator, not to workers \u2014 settle naming schemes, \"\n    \"schemas, file formats, and API shapes before fanning out. Never let two subtree cards decide the same question: \"\n    \"if two tasks would each pick one, decide it yourself and write the decision into BOTH card bodies. Every child \"\n    \"card body must carry the decisions it depends on, because workers cannot see sibling context.\\n\"\n",
+    "agent/prompt_builder.py#kanban-role-guidance-scope": "    \"6. **If follow-up work appears, create it; don't do it.** Use `kanban_create(title=..., assignee=<right-profile>, \"\n    \"parents=[your-task-id])` to spawn a child task for the appropriate specialist profile instead of scope-creeping \"\n    \"into the next thing.\\n\"\n",
+    "agent/prompt_builder.py#kanban-role-guidance-tools": "    \"You have been assigned ONE task from the shared board at `~/.hermes/kanban.db`. Your task id is in \"\n    \"`$HERMES_KANBAN_TASK`; your workspace is `$HERMES_KANBAN_WORKSPACE`. The `kanban_*` tools in your schema are your \"\n    \"primary coordination surface \u2014 they write directly to the shared SQLite DB and work regardless of terminal \"\n    \"backend (local/docker/modal/ssh).\\n\"\n",
+    "agent/system_prompt.py#kanban-role-guidance-fallback": "    if _kanban_guidance is None and \"kanban_show\" in names and owned_kanban_task():\n        _kanban_guidance = KANBAN_GUIDANCE\n",
+    "apps/docs/content/en/user-guide/features/kanban.md#kanban-role-guidance-routing": "An **orchestrator** worker fans out instead:\n",
+    "gateway/kanban_watchers_notifier.py#completion-wake-batches-contention": "            except WakeNotAccepted:\n",
+    "hermes_cli/kanban_db.py#kanban-intentional-resume-claim": "    \"\"\"Atomically transition ``ready -> running``.\n\n    Returns the claimed ``Task`` on success, ``None`` if the task was\n    already claimed (or is not ``ready``, or no longer ``expect_assignee``'s).\n    \"\"\"\n    now = int(time.time())\n    lock = claimer or _claimer_id()\n    expires = now + _resolve_claim_ttl_seconds(ttl_seconds)\n    with write_txn(conn):\n        # Single enforcement point: never ready -> running with an undone\n        # parent, whichever writer set 'ready'. Demote to 'todo';\n        # recompute_ready re-promotes when the parents finish.\n",
+    "hermes_cli/kanban_db.py#kanban-intentional-resume-comment": "    now = int(time.time())\n    # ``allow_nested=True``: graph builders (kanban_swarm blackboard seeding)\n    # compose comment writes under one outer commit.\n    with write_txn(conn, allow_nested=True):\n        _require_task(conn, task_id)\n        cur = conn.execute(\n            \"INSERT INTO task_comments (task_id, author, body, created_at) \"\n            \"VALUES (?, ?, ?, ?)\", (task_id, author.strip(), body.strip(), now),\n        )\n        _append_event(conn, task_id, \"commented\", {\"author\": author, \"len\": len(body)})\n",
+    "hermes_cli/kanban_db_dispatch.py#kanban-worker-reaping": "    \"\"\"Reap exited workers without blocking; returns reaped PIDs. POSIX reaps\n    every child via ``waitpid(-1)``; Windows polls the ``Popen`` handles\n    parked by ``_default_spawn`` (the only way to learn a child's exit code\n    there), so the rate-limit sentinel exit is classified on both hosts.\"\"\"\n    reaped: list[int] = []\n    if _kb._IS_WINDOWS:\n        for pid, proc in list(_live_worker_procs.items()):\n            returncode = proc.poll()\n            if returncode is None:\n                continue\n            _record_worker_exit(pid, _wait_status_from_returncode(returncode))\n            _live_worker_procs.pop(pid, None)\n            reaped.append(pid)\n        return reaped\n    try:\n        while True:\n            try:\n                pid, status = os.waitpid(-1, os.WNOHANG)\n            except ChildProcessError:\n                break\n            if pid == 0:\n                break\n            _record_worker_exit(pid, status)\n            reaped.append(pid)\n    except Exception:\n        pass\n",
+    "hermes_cli/kanban_db_dispatch.py#kanban-worker-reaping-handles": "# Windows has no ``waitpid(-1)``: a child's exit code is only recoverable\n# through a live handle, so ``_default_spawn`` parks each worker's ``Popen``\n# here (Windows only) and ``reap_worker_zombies`` polls it. Entry: ``pid -> Popen``.\n_live_worker_procs: dict[int, subprocess.Popen] = {}\n",
+    "hermes_cli/kanban_db_dispatch.py#kanban-worker-reaping-spawn": "    except FileNotFoundError:\n        log_f.close()\n        raise RuntimeError(\n            \"`hermes` executable not found on PATH. \"\n            \"Install Hermes Agent or activate its venv before running the kanban dispatcher.\"\n        )\n    # Intentionally NOT closing log_f: the child keeps writing after return;\n    # the OS-level FD stays open in the child until it exits.\n    if _kb._IS_WINDOWS:\n        _live_worker_procs[proc.pid] = proc\n",
+    "hermes_cli/kanban_db_respawn_guard.py#kanban-intentional-resume-links": "    pr_times = [t for t, c in _rows_since(conn, \"task_comments\", task_id, now - _RESPAWN_GUARD_PR_WINDOW,\n                                          cols=\", body\", unreadable=now)  # duplicate-PR risk: fail closed\n                if _RESPAWN_GUARD_PR_URL_RE.search(_kb._lossy_text(c[\"body\"]) or \"\")]\n    if pr_times:\n        # Strictly after: a same-second tie stays guarded (fail closed).\n        if any(_is_handoff_event(e[\"kind\"], e[\"payload\"]) for _, e in _rows_since(\n                conn, \"task_events\", task_id, max(pr_times),\n                \"AND kind IN ('assigned', 'changes_requested', 'review_reopened')\", cols=\", kind, payload\", strict=True)):\n            return None\n",
+    "tests/hermes_cli/test_kanban_db.py#kanban-worker-reaping-worker-env": "    import os\n    import sys\n    from pathlib import Path\n\n    from hermes_cli import kanban_db_dispatch as kbd\n\n",
+    "tools/code_kernel.py#active-kernel-scratch-endpoint": "        rpc_endpoint = kernel.sock_path = os.path.join(sock_tmpdir, f\"hermes_rpc_{uuid.uuid4().hex}.sock\")\n",
+    "tools/code_kernel.py#active-kernel-scratch-sweep-doc": "    \"\"\"Remove ``hermes_kernel_*`` staging dirs untouched for over a week. A live host\n    rmtrees each dir within one idle timeout of the kernel's last use, so a week-old\n    dir belongs to a host that died before its cleanup could run; younger dirs are left\n    alone because a concurrently running host's live kernel may own one. rmtree never\n    follows symlinks, so a planted link is rejected rather than chased.\"\"\"\n"
   },
   "bracket_owners": {
     "gateway/run_notifications.py#completion-wake-batches-flush-identity": "completion-wake-batches",
@@ -1630,6 +1724,38 @@
     "agent/context_compressor.py#completion-batch-steering-merge": "completion-batch-steering",
     "scripts/run_tests_parallel.py#foundation-durations-replace": "foundation",
     "tests/_fixtures/live_system_guard.py#foundation-guard-no-children": "foundation",
-    "tests/_fixtures/live_system_guard.py#foundation-guard-children-snapshot": "foundation"
+    "tests/_fixtures/live_system_guard.py#foundation-guard-children-snapshot": "foundation",
+    "agent/agent_init.py#kanban-role-guidance-import": "kanban-role-guidance",
+    "agent/prompt_builder.py#kanban-role-guidance-follow-up": "kanban-role-guidance",
+    "agent/prompt_builder.py#kanban-role-guidance-routing": "kanban-role-guidance",
+    "agent/prompt_builder.py#kanban-role-guidance-scope": "kanban-role-guidance",
+    "agent/prompt_builder.py#kanban-role-guidance-tools": "kanban-role-guidance",
+    "agent/system_prompt.py#kanban-role-guidance-fallback": "kanban-role-guidance",
+    "agent/system_prompt.py#kanban-role-guidance-import": "kanban-role-guidance",
+    "apps/docs/content/en/user-guide/features/kanban.md#kanban-intentional-resume-docs": "kanban-intentional-resume",
+    "apps/docs/content/en/user-guide/features/kanban.md#kanban-role-guidance-discovery": "kanban-role-guidance",
+    "apps/docs/content/en/user-guide/features/kanban.md#kanban-role-guidance-routing": "kanban-role-guidance",
+    "gateway/kanban_watchers_notifier.py#completion-wake-batches-contention": "completion-wake-batches",
+    "gateway/kanban_watchers_notifier.py#completion-wake-batches-contention-import": "completion-wake-batches",
+    "hermes_cli/kanban_db.py#kanban-intentional-resume-claim": "kanban-intentional-resume",
+    "hermes_cli/kanban_db.py#kanban-intentional-resume-comment": "kanban-intentional-resume",
+    "hermes_cli/kanban_db_dispatch.py#kanban-worker-reaping-handles": "kanban-worker-reaping",
+    "hermes_cli/kanban_db_dispatch.py#kanban-worker-reaping-lock": "kanban-worker-reaping",
+    "hermes_cli/kanban_db_dispatch.py#kanban-worker-reaping-signal": "kanban-worker-reaping",
+    "hermes_cli/kanban_db_dispatch.py#kanban-worker-reaping-spawn": "kanban-worker-reaping",
+    "hermes_cli/kanban_db_respawn_guard.py#kanban-intentional-resume-links": "kanban-intentional-resume",
+    "hermes_constants_scratch.py#active-kernel-scratch-import": "active-kernel-scratch",
+    "hermes_constants_scratch.py#active-kernel-scratch-prune": "active-kernel-scratch",
+    "tests/hermes_cli/test_kanban_core_functionality.py#kanban-worker-reaping-skills": "kanban-worker-reaping",
+    "tests/hermes_cli/test_kanban_db.py#kanban-worker-reaping-board-env": "kanban-worker-reaping",
+    "tests/hermes_cli/test_kanban_db.py#kanban-worker-reaping-worker-env": "kanban-worker-reaping",
+    "tests/hermes_cli/test_kanban_worker_model_preflight.py#kanban-worker-reaping-preflight": "kanban-worker-reaping",
+    "tools/code_kernel.py#active-kernel-scratch-acquire": "active-kernel-scratch",
+    "tools/code_kernel.py#active-kernel-scratch-endpoint": "active-kernel-scratch",
+    "tools/code_kernel.py#active-kernel-scratch-import": "active-kernel-scratch",
+    "tools/code_kernel.py#active-kernel-scratch-lease": "active-kernel-scratch",
+    "tools/code_kernel.py#active-kernel-scratch-release": "active-kernel-scratch",
+    "tools/code_kernel.py#active-kernel-scratch-sweep": "active-kernel-scratch",
+    "tools/code_kernel.py#active-kernel-scratch-sweep-doc": "active-kernel-scratch"
   }
 }

@@ -96,14 +96,15 @@ def _board(action, *args, **kwargs):
         conn.close()
 
 
-async def _notify(runner):
+async def _notify(runner, failures=None):
     """One notifier tick: claim every subscription's new events and deliver them."""
     from gateway.kanban_watchers_notifier import _KanbanNotification, _notifier_collect
     from hermes_cli import kanban_db as kb
     claims = await asyncio.to_thread(_notifier_collect, runner, kb, notifier_profile='default', gc_due=False,
                                      gc_retention_days=30)
     for claim in claims:
-        await _KanbanNotification(runner, claim, platform_cls=Platform, sub_fail_counts={}).deliver()
+        await _KanbanNotification(runner, claim, platform_cls=Platform,
+                                  sub_fail_counts={} if failures is None else failures).deliver()
     return claims
 
 

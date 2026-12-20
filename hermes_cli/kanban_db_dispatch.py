@@ -18,6 +18,9 @@ import time
 from dataclasses import dataclass
 from dataclasses import field
 from pathlib import Path
+# FORK-BEGIN kanban-worker-reaping-lock
+from threading import Lock
+# FORK-END kanban-worker-reaping-lock
 from typing import Any
 from typing import Callable
 from typing import Iterable
@@ -160,14 +163,20 @@ _RECENT_WORKER_EXIT_TTL_SECONDS = 600
 _RECENT_WORKER_EXITS_MAX = 4096
 _recent_worker_exits: dict[int, tuple[int, float]] = {}
 
-# Windows has no ``waitpid(-1)``: a child's exit code is only recoverable
-# through a live handle, so ``_default_spawn`` parks each worker's ``Popen``
-# here (Windows only) and ``reap_worker_zombies`` polls it. Entry: ``pid -> Popen``.
-_live_worker_procs: dict[int, subprocess.Popen] = {}
+# FORK-BEGIN kanban-worker-reaping-handles
+# Board ticks can overlap. Keep each child handle through its one poll-and-record
+# sweep; a process-wide wait can steal a terminal command's exit status.
+_worker_procs_lock = Lock()
+_live_worker_procs: dict[int, subprocess.Popen[bytes]] = {}
+# FORK-END kanban-worker-reaping-handles
 
 
 def _wait_status_from_returncode(returncode: int) -> int:
     """Encode a ``Popen.returncode`` in the wait-status layout the registry stores."""
+# FORK-BEGIN kanban-worker-reaping-signal
+    if returncode < 0 and not _kb._IS_WINDOWS:
+        return -returncode  # POSIX Popen reports death by signal as -signum.
+# FORK-END kanban-worker-reaping-signal
     return (int(returncode) & 0xFF) << 8
 
 
@@ -244,32 +253,17 @@ def _worker_log_exit_code(task_id: str, board: Optional[str] = None) -> Optional
 
 
 def reap_worker_zombies() -> list[int]:
-    """Reap exited workers without blocking; returns reaped PIDs. POSIX reaps
-    every child via ``waitpid(-1)``; Windows polls the ``Popen`` handles
-    parked by ``_default_spawn`` (the only way to learn a child's exit code
-    there), so the rate-limit sentinel exit is classified on both hosts."""
+# FORK-BEGIN kanban-worker-reaping
+    """Collect only this dispatcher's exited workers, without waiting for live ones."""
     reaped: list[int] = []
-    if _kb._IS_WINDOWS:
+    with _worker_procs_lock:
         for pid, proc in list(_live_worker_procs.items()):
             returncode = proc.poll()
-            if returncode is None:
-                continue
-            _record_worker_exit(pid, _wait_status_from_returncode(returncode))
-            _live_worker_procs.pop(pid, None)
-            reaped.append(pid)
-        return reaped
-    try:
-        while True:
-            try:
-                pid, status = os.waitpid(-1, os.WNOHANG)
-            except ChildProcessError:
-                break
-            if pid == 0:
-                break
-            _record_worker_exit(pid, status)
-            reaped.append(pid)
-    except Exception:
-        pass
+            if returncode is not None:
+                _record_worker_exit(pid, _wait_status_from_returncode(returncode))
+                del _live_worker_procs[pid]
+                reaped.append(pid)
+# FORK-END kanban-worker-reaping
     return reaped
 
 
@@ -2631,16 +2625,17 @@ def _default_spawn(task: Task, workspace: str, *, board: Optional[str] = None) -
             start_new_session=True,  # detached-spawn: ok — restart-safe kanban worker, must survive the dispatcher
             creationflags=subprocess.CREATE_NO_WINDOW if _kb._IS_WINDOWS else 0,
         )
+# FORK-BEGIN kanban-worker-reaping-spawn
+        with _worker_procs_lock:
+            _live_worker_procs[proc.pid] = proc
     except FileNotFoundError:
-        log_f.close()
         raise RuntimeError(
             "`hermes` executable not found on PATH. "
             "Install Hermes Agent or activate its venv before running the kanban dispatcher."
         )
-    # Intentionally NOT closing log_f: the child keeps writing after return;
-    # the OS-level FD stays open in the child until it exits.
-    if _kb._IS_WINDOWS:
-        _live_worker_procs[proc.pid] = proc
+    finally:
+        log_f.close()  # The child owns its own descriptor after Popen returns.
+# FORK-END kanban-worker-reaping-spawn
     return proc.pid
 
 

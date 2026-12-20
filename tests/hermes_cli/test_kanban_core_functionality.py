@@ -695,6 +695,9 @@ def test_default_spawn_does_not_auto_load_any_skill(kanban_home, monkeypatch):
         captured["env"] = kwargs.get("env", {})
         return FakeProc()
 
+# FORK-BEGIN kanban-worker-reaping-skills
+    monkeypatch.setattr(kbd, "_live_worker_procs", {})
+# FORK-END kanban-worker-reaping-skills
     monkeypatch.setattr("subprocess.Popen", fake_popen)
 
     conn = kbc.connect()
