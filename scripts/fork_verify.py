@@ -43,9 +43,12 @@ def git_executable(search_path: str | None) -> str:
         raise ValueError("git not found on PATH")
     if sys.platform != "darwin" or Path(found).resolve() != APPLE_GIT_SHIM:
         return found
-    selected = subprocess.run(
-        [APPLE_XCRUN, "--find", "git"], capture_output=True, text=True, check=False
-    )
+    try:
+        selected = subprocess.run(
+            [APPLE_XCRUN, "--find", "git"], capture_output=True, text=True, check=False, timeout=60
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise ValueError("xcrun timed out selecting git") from exc
     target = selected.stdout.strip()
     if selected.returncode or not os.path.isabs(target) or not os.access(target, os.X_OK):
         raise ValueError(
@@ -1290,10 +1293,13 @@ def chunk_outcome(calls: list[dict[str, object]]) -> tuple[dict[str, int], list[
     return merged, problems
 
 
+SuiteResults = tuple[dict[str, dict[str, object]], dict[str, list[dict[str, object]]]]
+
+
 def run_suites(
     root: Path, plugins: dict[str, object], plan: ChunkPlan, manifest: Path,
     resource: Path | None, receipts: Path, home: Path, controls: list[str], workers: int,
-) -> tuple[dict[str, dict[str, object]], dict[str, list[dict[str, object]]]]:
+) -> SuiteResults:
     """Run every owned suite of every verified repository from staged bytes, and every
     chunk of a planned candidate file.
 
@@ -1478,7 +1484,7 @@ def host_outcome(
 def run_host_tests(
     root: Path, env: dict[str, str], tests: list[str], selectors: list[str],
     files: list[str], planned: dict[str, int], junit: Path | None, home: Path, *, run: bool,
-    pool: Future[tuple[object, dict[str, list[dict[str, object]]]]] | None,
+    pool: Future[SuiteResults] | None,
 ) -> tuple[dict[str, object], int]:
     """The host half: one canonical runner call under the gate interpreter, attributed
     apart from every plugin suite, plus the chunk calls of planned files that the suite
