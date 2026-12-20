@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import argparse
 from concurrent.futures import Future, ThreadPoolExecutor
+import functools
 import hashlib
 import json
 import math
@@ -25,11 +26,44 @@ from xml.etree import ElementTree
 DOC = "docs/private-fork/"
 
 
-def git(root: Path, *args: str, stdin: bytes | None = None) -> bytes:
+# Apple's /usr/bin/git is a shim: every call first asks the developer-tools selection
+# which git to run, about doubling the cost of a short Git command. The gate and its
+# tests run thousands of them, so on macOS the shim's own lookup, `xcrun --find git`,
+# runs once per process and PATH value. Any other git on PATH, and any other platform,
+# is used exactly as found.
+APPLE_GIT_SHIM = Path("/usr/bin/git")
+APPLE_XCRUN = "/usr/bin/xcrun"
+
+
+@functools.cache
+def git_executable(search_path: str | None) -> str:
+    """The git that PATH selects, with Apple's shim replaced by the git it would run."""
+    found = shutil.which("git", path=search_path)
+    if found is None:
+        raise ValueError("git not found on PATH")
+    if sys.platform != "darwin" or Path(found).resolve() != APPLE_GIT_SHIM:
+        return found
+    selected = subprocess.run(
+        [APPLE_XCRUN, "--find", "git"], capture_output=True, text=True, check=False
+    )
+    target = selected.stdout.strip()
+    if selected.returncode or not os.path.isabs(target) or not os.access(target, os.X_OK):
+        raise ValueError(
+            f"xcrun could not select git (exit {selected.returncode}): "
+            + (selected.stderr.strip() or repr(target))
+        )
+    return target
+
+
+def git_command(*args: str) -> list[str]:
     if any(name.startswith("GIT_") for name in os.environ):
         raise ValueError("Git environment overrides are forbidden")
+    return [git_executable(os.environ.get("PATH")), *args]
+
+
+def git(root: Path, *args: str, stdin: bytes | None = None) -> bytes:
     return subprocess.check_output(
-        ["git", "-C", str(root), *args], stderr=subprocess.PIPE, input=stdin
+        git_command("-C", str(root), *args), stderr=subprocess.PIPE, input=stdin
     )
 
 
@@ -576,10 +610,9 @@ def probe_interpreter(interpreter: str, home: Path) -> dict[str, object]:
 
 
 def is_commit(root: Path, sha: str) -> bool:
-    if any(name.startswith("GIT_") for name in os.environ):
-        raise ValueError("Git environment overrides are forbidden")
     found = subprocess.run(
-        ["git", "-C", str(root), "cat-file", "-t", sha],
+        git_command("-C", str(root), "cat-file", "-t", sha),
+        check=False,
         capture_output=True,
         text=True,
         timeout=60,

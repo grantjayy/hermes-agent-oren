@@ -2,15 +2,17 @@
 """Plugin repository inputs: each pinned checkout is verified on its own and fails closed."""
 
 import json
+import os
 from pathlib import Path
 import shlex
+import subprocess
 import sys
 
 import pytest
 
 from tests.forked.meta.fork_verify import fixtures as harness
 from tests.forked.meta.fork_verify.fixtures import (
-    PASSING_SUITE, git, plugin_checkout, plugin_command, plugin_gate, plugin_manifest,
+    PASSING_SUITE, git, load, plugin_checkout, plugin_command, plugin_gate, plugin_manifest,
     plugin_record,
 )
 
@@ -216,3 +218,46 @@ def test_plugin_manifest_rejects_wrong_missing_duplicate_and_aliased_entries(
     assert report["test_exit"] != 0 and not report.get("plugin_tests")
     assert report["release_ready"] is False
     assert result.returncode == 1
+
+
+def test_verifier_runs_the_git_that_path_selects(tmp_path, monkeypatch):
+    """A custom git on PATH runs as found. No git, or a Git override in the environment,
+    stops the verifier before any Git call."""
+    module = load()
+    custom = tmp_path / "custom"
+    custom.mkdir()
+    (custom / "git").write_text("#!/bin/sh\nprintf 'custom %s\\n' \"$*\"\n")
+    (custom / "git").chmod(0o755)
+    monkeypatch.setenv("PATH", f"{custom}{os.pathsep}{os.environ['PATH']}")
+    expected = f"custom -C {tmp_path} rev-parse HEAD\n".encode()
+    assert module.git(tmp_path, "rev-parse", "HEAD") == expected
+    monkeypatch.setenv("GIT_DIR", str(tmp_path))
+    with pytest.raises(ValueError, match="Git environment overrides are forbidden"):
+        module.git(tmp_path, "rev-parse", "HEAD")
+    with pytest.raises(ValueError, match="Git environment overrides are forbidden"):
+        module.is_commit(tmp_path, "0" * 40)
+    monkeypatch.delenv("GIT_DIR")
+    monkeypatch.setenv("PATH", str(tmp_path / "empty"))
+    with pytest.raises(ValueError, match="git not found on PATH"):
+        module.git(tmp_path, "rev-parse", "HEAD")
+
+
+@pytest.mark.platforms("macos")
+def test_apple_git_shim_is_replaced_by_the_git_it_runs(tmp_path, monkeypatch):
+    """/usr/bin/git only looks up the selected developer tools' git and runs it; the
+    verifier makes that same lookup once and runs the result."""
+    module = load()
+    selected = module.git_executable("/usr/bin:/bin")
+    assert os.path.isabs(selected) and Path(selected).resolve() != Path("/usr/bin/git")
+    shim, direct = (
+        subprocess.run([tool, "--version"], capture_output=True, text=True, check=True).stdout
+        for tool in ("/usr/bin/git", selected)
+    )
+    assert direct == shim and shim.startswith("git version ")
+    # Without a usable developer directory the shim fails, and so does the verifier,
+    # loudly, instead of falling back to another git.
+    monkeypatch.setenv("DEVELOPER_DIR", str(tmp_path / "missing"))
+    shim_failure = subprocess.run(["/usr/bin/git", "--version"], capture_output=True, check=False)
+    assert shim_failure.returncode != 0
+    with pytest.raises(ValueError, match="xcrun could not select git .*DEVELOPER_DIR"):
+        module.git_executable(f"/usr/bin{os.pathsep}{tmp_path}")

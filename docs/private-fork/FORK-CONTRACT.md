@@ -245,6 +245,13 @@ those files. Provenance checks list each commit once and read every blob through
 `git cat-file --batch`, with the same path, mode, byte, UTF-8 and NUL checks per file,
 and the repositories are checked on parallel threads.
 
+The verifier and its tests run the git that `PATH` selects. On macOS, Apple's
+`/usr/bin/git` is only a shim that looks up the selected developer tools' git on every
+call, so when `PATH` selects it the verifier asks `/usr/bin/xcrun --find git` once per
+process and runs the git it names. If that lookup fails, the verifier fails with its
+error. Any other git, and every other platform, is used exactly as found. A `GIT_*`
+variable in the environment still stops every Git call.
+
 Exit 0 alone is never a pass. The probe receipt must hold exactly the nine fields the
 probe prints, with a real executable path, existing prefixes and encodings file, and a
 Python 3 version; a partial or malformed receipt fails that repository. Each plugin call

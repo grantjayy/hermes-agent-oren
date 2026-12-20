@@ -6,12 +6,14 @@ A test module binds `repo` by assignment so pytest registers the fixture for it.
 
 import importlib.util
 import json
+import os
 from pathlib import Path
 import shutil
 import subprocess
 import sys
 
 import pytest
+from scripts.fork_verify import git_executable
 
 SCRIPT = Path(__file__).resolve().parents[4] / "scripts/fork_verify.py"
 ACCEPTANCE = "tests/forked/acceptance/test_chain.py"
@@ -32,7 +34,8 @@ PIPELINE_UPSTREAM = (
 
 
 def git(root, *args):
-    return subprocess.check_output(["git", "-C", str(root), *args], text=True).strip()
+    command = [git_executable(os.environ.get("PATH")), "-C", str(root), *args]
+    return subprocess.check_output(command, text=True).strip()
 
 
 @pytest.fixture
