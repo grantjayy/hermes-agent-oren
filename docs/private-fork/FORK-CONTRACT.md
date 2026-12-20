@@ -163,6 +163,14 @@ reproduce pinned upstream.
 Upstream `scripts/run_tests.sh` is unchanged. It supports HERMES_PYTHON when no local
 pytest venv is available. No real home, credentials, services or paid executables are used.
 
+The live-system guard in `tests/_fixtures/live_system_guard.py` records the test
+process's existing descendants before each test. Two foundation fences
+(`foundation-guard-no-children`, `foundation-guard-children-snapshot`) skip psutil's
+scan of every host process only when the macOS process table reports that the test
+process has no child at all, so the recorded set is empty either way. A child,
+another platform or any failed lookup keeps the full scan. Every check of the guard
+is unchanged.
+
 Preflight reports `validation.empty_config_discovery` separately from
 `validation.configured_plugins` and `validation.optional_dependencies`. The latter
 two are `not_checked` without explicit selected input. Selected discovery is described

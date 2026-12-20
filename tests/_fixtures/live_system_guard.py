@@ -48,6 +48,35 @@ _GATEWAY_LOOKALIKE_MARK = "spawns_gateway_lookalike"
 
 # Tests may designate a temporary repo to exercise the real guard safely.
 _LIVE_GUARD_PROTECTED_GIT_ROOTS = (PROJECT_ROOT,)
+# FORK-BEGIN foundation-guard-no-children
+
+
+def _reports_no_children(pid: int) -> bool:
+    """True only when the macOS process table reports that ``pid`` has no child.
+
+    No direct child means no deeper descendant either, so the guard's recursive child
+    snapshot is empty without psutil reading every process on the host, a cost that
+    every test pays and that grows with the host's process count. Any other answer (a
+    child, another platform, a library that does not load, a failed call) returns False
+    and the guard takes its full psutil snapshot as before.
+    """
+    import ctypes
+    import sys
+
+    if sys.platform != "darwin":
+        return False
+    try:
+        list_children = ctypes.CDLL("/usr/lib/libproc.dylib", use_errno=True).proc_listchildpids
+    except (OSError, AttributeError):
+        return False
+    list_children.argtypes = [ctypes.c_int, ctypes.c_void_p, ctypes.c_int]
+    list_children.restype = ctypes.c_int
+    # Room for one PID: the only question is whether any child exists.
+    child = ctypes.c_int()
+    ctypes.set_errno(0)
+    found = list_children(pid, ctypes.byref(child), ctypes.sizeof(child))
+    return found == 0 and ctypes.get_errno() == 0
+# FORK-END foundation-guard-no-children
 
 
 @pytest.fixture(autouse=True)
@@ -92,9 +121,11 @@ def _live_system_guard(request, monkeypatch):
     # the live psutil walk below. Static set keeps the fast path cheap.
     try:
         import psutil as _psutil
-        _initial_children = {
+# FORK-BEGIN foundation-guard-children-snapshot
+        _initial_children = set() if _reports_no_children(test_pid) else {
             c.pid for c in _psutil.Process(test_pid).children(recursive=True)
         }
+# FORK-END foundation-guard-children-snapshot
     except Exception:
         _psutil = None
         _initial_children = set()

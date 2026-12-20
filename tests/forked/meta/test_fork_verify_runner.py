@@ -2,9 +2,13 @@
 """Requested test controls, scratch roots and the child environment of the canonical runner."""
 
 import json
+import os
 from pathlib import Path
+import signal
 import subprocess
+import sys
 
+import psutil
 import pytest
 
 from tests.forked.meta.fork_verify import fixtures as harness
@@ -417,3 +421,56 @@ def test_rejected_test_controls_run_no_checks(repo, tmp_path, name, options, dia
     assert not result.stdout
     assert not list(capture.glob("argv-*.txt"))
     assert not projection.exists()
+
+
+# Prints its own child's PID, then both wait on the same stdin pipe until it closes.
+CHILD_WITH_GRANDCHILD = (
+    "import subprocess, sys\n"
+    "grandchild = subprocess.Popen([sys.executable, '-c', 'import sys; sys.stdin.read()'])\n"
+    "print(grandchild.pid, flush=True)\n"
+    "sys.stdin.read()\n"
+)
+
+
+@pytest.fixture(scope="module")
+def family():
+    """A child and a grandchild that exist before the live-system guard of the test that
+    uses them starts: pytest sets up a module fixture before every function fixture."""
+    child = subprocess.Popen(
+        [sys.executable, "-c", CHILD_WITH_GRANDCHILD],
+        stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
+    )
+    with child:
+        yield child, int(child.stdout.readline())
+        child.stdin.close()
+
+
+def test_live_system_guard_keeps_children_that_exist_when_it_starts(family):
+    """The guard's starting snapshot still holds the grandchild after its parent died
+    and it was reparented away from this process, so no live ancestry remains."""
+    child, grandchild = family
+    os.kill(child.pid, signal.SIGKILL)
+    child.wait()
+    assert psutil.Process(grandchild).ppid() != os.getpid()
+    os.kill(grandchild, signal.SIGTERM)
+
+
+@pytest.mark.platforms("macos")
+def test_live_system_guard_skips_the_process_scan_only_without_a_child():
+    from tests._fixtures.live_system_guard import _reports_no_children
+
+    me = psutil.Process()
+    assert me.children(recursive=True) == [] and _reports_no_children(me.pid) is True
+    with subprocess.Popen([sys.executable, "-c", "import sys; sys.stdin.read()"],
+                          stdin=subprocess.PIPE) as child:
+        assert [p.pid for p in me.children(recursive=True)] == [child.pid]
+        assert _reports_no_children(me.pid) is False
+        child.stdin.close()
+    assert me.children(recursive=True) == [] and _reports_no_children(me.pid) is True
+
+
+@pytest.mark.platforms("not macos")
+def test_live_system_guard_always_scans_processes_off_macos():
+    from tests._fixtures.live_system_guard import _reports_no_children
+
+    assert _reports_no_children(os.getpid()) is False
