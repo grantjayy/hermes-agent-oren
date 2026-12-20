@@ -1128,7 +1128,7 @@ Suppression does not fix an underlying failure or add another logging destinatio
 <!-- FORK-BEGIN quiet-client-events-docs -->
 ### Internal events in client views (opt-in)
 
-A finished background process, an async delegation's result and a Kanban card wake the agent
+Background processes, async delegations, Kanban cards and `hermes-watchers` wake the agent
 with an internal message. Client views show those messages in the conversation by default. To
 hide them for a profile:
 

@@ -1,9 +1,9 @@
 # FORK-FILE quiet-client-events
-"""``display.hide_internal_events``: internal process and Kanban events leave client views, never execution.
+"""``display.hide_internal_events``: internal events leave client views, never execution.
 
 An internal event is input a Hermes producer that ``MessageEvent.turn_origin`` names wrote for the
 agent: a background process's notice, an async delegation's result or a Kanban card's wake
-(``session_automation._identity_origin``). Cron results, goal continuations, /loop ticks, the session
+(``session_automation._identity_origin``), or a watcher wake or recovery identified by the plugin. Cron results, goal continuations, /loop ticks, the session
 heartbeat and plugin cards are ordinary automation and stay. Proof is read from the stored row, never
 from its text: a machinery kind the gateway stamps only on its own internal input, with the producer
 named by the admission identity the row was written under (``platform_message_id``), the identities
@@ -34,6 +34,7 @@ the claim, and session listings (their search included) also serve recovery and 
 every event, as the default does, and is logged: a typo in a display option never stops a turn.
 """
 
+import json
 import logging
 import re
 from functools import partial
@@ -75,11 +76,25 @@ def lenient_hides(home) -> bool:
         return False
 
 
+def _watcher_identity(identity) -> bool:
+    """Recognize the plugin's stable request id for display only, not for turn scheduling."""
+    if not isinstance(identity, str) or 'hermes-watchers' not in identity:
+        return False
+    try:
+        parts = json.loads(identity)
+    except ValueError:
+        return False
+    return (isinstance(parts, list) and len(parts) == 4 and parts[:2] == ['plugin', 'hermes-watchers']
+            and isinstance(parts[2], str) and bool(parts[2]) and isinstance(parts[3], str)
+            and re.fullmatch(r'w_[0-9a-f]{12}:(wake|recovery)', parts[3]) is not None)
+
+
 def _internal_identity(identity) -> bool:
     """*identity* is an internal producer's admission identity. A stored row keeps only the identity,
     not the ``tick`` marker a liveness tick's admission carries; no other producer's identity is a
     three-part ``heartbeat`` (the session heartbeat's has four parts), so the row needs none."""
-    return isinstance(identity, str) and _identity_origin({'identity': identity, 'tick': None}) is not None
+    return (_watcher_identity(identity) or (isinstance(identity, str)
+            and _identity_origin({'identity': identity, 'tick': None}) is not None))
 
 
 def proves_internal(row) -> bool:
@@ -169,7 +184,7 @@ async def project_resume_history(authority, ref, rows):
 
 def _internal_admission(payload) -> bool:
     descriptor = payload.get('local_automation_v1') or (payload.get('native_text_v1') or {}).get('automation') or {}
-    return _identity_origin(descriptor) is not None
+    return _identity_origin(descriptor) is not None or _watcher_identity(descriptor.get('identity'))
 
 
 def start_display(home, payload):
