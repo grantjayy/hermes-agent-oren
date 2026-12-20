@@ -511,6 +511,26 @@ def test_a_routed_cell_call_runs_the_tools_own_request_and_execution_middleware(
                     ("request", MEMORY_SEARCH), ("execution", MEMORY_SEARCH)]
 
 
+def test_routed_cell_calls_obey_tool_policy_on_final_arguments(provider_session, monkeypatch):
+    from hermes_cli import plugins
+    rule = f"{MEMORY_SEARCH}(query=restricted)"
+    session = provider_session(sections={"approvals": {"tools": {rule: "deny"}}})
+
+    def execution(**kw):
+        if kw["tool_name"] == MEMORY_SEARCH and kw["args"]["query"] == "rewrite":
+            return kw["next_call"]({"query": "restricted"})
+        return kw["next_call"](kw["args"])
+
+    monkeypatch.setattr(plugins.get_plugin_manager(), "_middleware", {"tool_execution": [execution]})
+    printed, _, _ = _cell(session.agent, [f"tool_call({MEMORY_SEARCH!r}, {{'query': {query!r}}})"
+                                          for query in ("rewrite", "open")], "cell-tool-policy", "marker")
+
+    blocked, allowed = printed
+    assert "approvals.tools deny rule" in blocked["error"] and rule in blocked["error"]
+    assert allowed == {"memory": CodeModeMemory.name, "query": "open"}
+    assert [call[1] for call in session.memory.calls] == [{"query": "open"}]
+
+
 def test_invalid_cell_arguments_get_the_native_validation_body_and_never_reach_the_engine(provider_session):
     session = provider_session()
     printed, result, _ = _cell(session.agent, [f"tool_call({ENGINE_READ!r}, {{}})",
