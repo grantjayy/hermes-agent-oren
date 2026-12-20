@@ -55,7 +55,11 @@
       "outcome": "Exact owned delta, immutable reviewed requirements and test mappings, fail-closed release, isolated machine preflight and executable mutation controls",
       "mode": "core",
       "tests": [
-        "tests/forked/meta/test_fork_verify.py"
+        "tests/forked/meta/test_fork_verify.py",
+        "tests/forked/meta/test_fork_verify_discovery.py",
+        "tests/forked/meta/test_fork_verify_repositories.py",
+        "tests/forked/meta/test_fork_verify_runner.py",
+        "tests/forked/meta/test_fork_verify_suites.py"
       ]
     },
     {
