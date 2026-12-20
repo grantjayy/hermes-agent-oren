@@ -410,7 +410,11 @@ def test_plugin_suites_run_beside_each_other_and_the_host_half(repo, tmp_path):
     )
     plugin_gate(root, records)
     manifest = current_manifest(tmp_path / "plugins.json", checkouts)
-    result, report = plugin_command(repo, tmp_path, manifest, "--test-file-retries", "0")
+    # The pair needs two plugin slots at once. The default bound is the detected CPU
+    # count, which is one on a one-CPU host, so the test asks for two explicitly.
+    result, report = plugin_command(
+        repo, tmp_path, manifest, "--test-workers", "2", "--test-file-retries", "0"
+    )
     assert result.returncode == 0 and report["release_ready"] is True, (report, result.stderr)
     assert report["host_tests"]["results"][ACCEPTANCE]["passed"] == 1
     for name in suites:

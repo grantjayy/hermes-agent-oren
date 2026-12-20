@@ -229,9 +229,10 @@ Plugin suite calls run side by side, and the plugin half starts beside the host 
 call instead of after it. At most `--test-workers N` plugin calls run at once; without
 the option the bound is the runner's own default worker count (`os.cpu_count()`, or 4).
 Files with the most tests start first, by the runner's own `def test_` count.
-Calls share no writable state: each has its own staged tree, HOME, scratch root,
-evidence directory, JUnit file and `runner.log`; the log is also copied to stderr when
-the call ends. Each call is judged on its own, and staged bytes are checked after all
+All calls of one repository read the same staged tree, which is sealed read-only
+before the first call starts. Calls share no writable state: each has its own HOME,
+scratch root, evidence directory, JUnit file and `runner.log`; the log is also copied
+to stderr when the call ends. Each call is judged on its own, and staged bytes are checked after all
 calls of that repository end. The runner's only shared write, the duration cache
 `test_durations.json` in the candidate root, is replaced whole (fence
 `foundation-durations-replace`), so a reader never sees a partial file; two calls that
