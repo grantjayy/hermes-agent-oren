@@ -1058,10 +1058,9 @@ def joined_profiles(tmp_path, monkeypatch):
 
 @pytest.mark.parametrize(("profile", "hides"), [("", True), ("work", False), ("off", False)])
 def test_rest_search_never_snippets_a_model_only_join(joined_profiles, profile, hides):
-    """A hit only a model-only join matches (no transcript shows that row; its originals are shown instead) opens
-    its conversation with the preview it shows, whatever turn the join kept; never by the hit's text: a person's
-    row with the same text stays a match, as does a search a shown original matches. Display and model history
-    keep every row."""
+    """Search follows upstream (#173217): a hit only a model-only join matches (no transcript shows that row; its
+    originals are shown instead) finds nothing, on every profile. A person's row with the same text stays a match,
+    as does a search a shown original matches. Display and model history keep every row."""
     from persistence_assembly import open_persistence, profile_scope
     client, joins = joined_profiles.client, joined_profiles.joins
     scope = {"profile": profile} if profile else {}
@@ -1069,17 +1068,21 @@ def test_rest_search_never_snippets_a_model_only_join(joined_profiles, profile, 
     def search(q):
         return {hit["session_id"]: hit for hit in client.get("/api/sessions/search", params={"q": q, **scope}).json()[
             "results"]}
-    for q, sids in (('"Kanban" "real"', [*joins, "joined-pasted"]), ('"exited" "real"', ["joined-mixed"]),
-                    ('"Kanban" "exited"', ["joined-mixed"])):
+    # Both words are in one row only in the joins and in the row a person pasted: only the pasted row matches.
+    hits = search('"Kanban" "real"')
+    assert set(hits) == {"joined-pasted"}, hits
+    assert ">>>Kanban<<<" in hits["joined-pasted"]["snippet"], hits["joined-pasted"]
+    # A word of a joined notice still finds its chat through the shown original: a quiet profile hides the
+    # notice and shows the chat's prompt instead, and no snippet is taken from the join.
+    for q, sids in (("Kanban", joins), ("exited", ["joined-mixed"])):
         hits = search(q)
-        assert set(hits) == set(sids), (q, hits)
+        assert set(sids) <= set(hits) and not set(hits) - {*joins, "joined-pasted"}, (q, hits)
         for sid in sids:
-            if sid in joins:
-                assert (hits[sid]["snippet"] == hits[sid]["preview"] == "Public question") is hides, (q, hits[sid])
-                assert (">>>" in hits[sid]["snippet"]) is not hides, (q, hits[sid])
-        if "joined-pasted" in hits:
-            assert ">>>Kanban<<<" in hits["joined-pasted"]["snippet"], hits["joined-pasted"]
+            assert (hits[sid]["snippet"] == hits[sid]["preview"] == "Public question") is hides, (q, hits[sid])
+            assert (">>>" in hits[sid]["snippet"]) is not hides, (q, hits[sid])
+            assert hits[sid]["snippet"].count(">>>") <= 1 and "real" not in hits[sid]["snippet"], (q, hits[sid])
     hits = search("real")
+    assert set(joins) <= set(hits), hits
     assert all(hits[sid]["snippet"] == ">>>real<<< prompt" for sid in joins), hits
     with open_persistence(profile_scope(home=joined_profiles.homes[profile])) as store:
         for sid, joined in joins.items():
@@ -1159,12 +1162,13 @@ async def _compact_and_branch(home: Path, monkeypatch, case: str, through: str |
 ], ids=["person-first", "wake-first", "behind-a-wake", "events-after", "person-first-off", "person-first-unset"])
 async def test_rest_search_of_a_compacted_branch_never_previews_its_join(tmp_path, monkeypatch, case, option, head,
                                                                          shown):
-    """A later ordinary word only a branch's copy of a model-only join holds finds the branch with the first prompt
-    it shows as preview and snippet: past the join by the row's model-only flag, never by its text, and empty when
-    no candidate prompt is shown (``events-after``: the join and seven wakes). The chat keeps its shown original's
-    excerpt, a person's own row with the join's text keeps its preview (*head*) and excerpt, and a profile that did
-    not opt in reads as before. Display and model history keep every row."""
-    from hermes_cli.web_routers.sessions import manage_router, search_router
+    """A later ordinary word only a branch's copy of a model-only join holds no longer finds the branch: upstream
+    (#173217) leaves model-only joins out of search. The branch's preview, read through its listing and a search
+    for a prompt it shows, is the first prompt it shows: past the join by the row's model-only flag, never by its
+    text, and empty when no candidate prompt is shown (``events-after``: the join and seven wakes). A profile that
+    did not opt in reads as before (*head*). The chat keeps its shown original's excerpt, and a person's own row
+    with the join's text keeps its preview and excerpt. Display and model history keep every row."""
+    from hermes_cli.web_routers.sessions import list_router, manage_router, search_router
     monkeypatch.setattr(Path, "home", lambda: tmp_path)
     home = tmp_path / ".hermes"
     _write_option(home, option)
@@ -1172,13 +1176,12 @@ async def test_rest_search_of_a_compacted_branch_never_previews_its_join(tmp_pat
     store = sessions.persistence
     try:
         assert "Marmalade" in joined
-        # The branch's one match is the join, which no transcript shows.
-        assert [store.messages.read_display_message(child, hit.message_id, include_lineage=False)
-                for hit in store.search.search_messages("Marmalade*", session_ids=[child])] == [None]
+        # The branch's only copy of the word is the join, which no transcript shows and search leaves out.
+        assert list(store.search.search_messages("Marmalade*", session_ids=[child])) == []
         seed_session(store, "lookalike", "cli", model="fake-model")
         seed_messages(store, "lookalike", _user(joined), _reply("That is what you typed."))
         app = FastAPI()
-        for router in (search_router, manage_router):
+        for router in (list_router, search_router, manage_router):
             app.include_router(router)
         with TestClient(app) as client:
             def search(q):
@@ -1187,14 +1190,16 @@ async def test_rest_search_of_a_compacted_branch_never_previews_its_join(tmp_pat
                 return {hit["session_id"]: hit for hit in response.json()["results"]}
             hits = search("Marmalade")
             typed = search('"next prompt"')
+            listed = {row["id"]: row["preview"] for row in client.get(
+                "/api/sessions", params={"limit": 100, "profile": "default"}).json()["sessions"]}
             shown_rows = [row["content"] for row in client.get(
                 f"/api/sessions/{child}/messages",
                 params={"include_compacted": "true", "limit": 500, "profile": "default"}).json()["messages"]]
-        assert set(hits) == {sid, child, "lookalike"}, hits
+        assert set(hits) == {sid, "lookalike"}, hits
         if option:
-            assert (hits[child]["snippet"], hits[child]["preview"]) == (shown, shown or None), hits[child]
+            assert (typed[child]["preview"], listed[child]) == (shown or None, shown), (typed[child], listed[child])
         else:
-            assert (hits[child]["snippet"], hits[child]["preview"]) == ("...check >>>Marmalade<<< today.", head)
+            assert (typed[child]["preview"], listed[child]) == (head, head), (typed[child], listed[child])
         assert (hits[sid]["snippet"], hits[sid]["preview"]) == ("...check >>>Marmalade<<< today.", "real prompt")
         assert (hits["lookalike"]["snippet"], hits["lookalike"]["preview"]) == (
             "...check >>>Marmalade<<< today.", head), hits["lookalike"]
@@ -1225,11 +1230,12 @@ _UNDONE = {
 async def test_rest_search_of_a_compacted_branch_never_previews_an_undone_prompt(tmp_path, monkeypatch, case, option,
                                                                                  shown):
     """Undo in a compacted branch takes back its first shown prompt (``next prompt 0``): the row stays stored but
-    no transcript shows it. A later word only the branch's join holds finds the branch, and the listing shows it,
-    with the prompt the branch now shows: the one typed after the undo when it is among the capped candidates,
-    else empty (``whole-replaced``: the join and seven undone prompts fill them), never the undone one. The chat
-    keeps its compacted original, a person's row with the join's text keeps its own preview, and a profile that
-    did not opt in reads as before."""
+    no transcript shows it. A later word only the branch's join holds no longer finds the branch (upstream #173217
+    leaves model-only joins out of search). The listing, and a search for the prompt typed after the undo, show
+    the branch with the prompt it now shows: that typed prompt when it is among the capped candidates, else empty
+    (``whole-replaced``: the join and seven undone prompts fill them), never the undone one. The chat keeps its
+    compacted original, a person's row with the join's text keeps its own preview, and a profile that did not opt
+    in reads as before."""
     from hermes_cli.gateway_chat_commands import _rewind_to
     from hermes_cli.web_routers.sessions import list_router, manage_router, search_router
     monkeypatch.setattr(Path, "home", lambda: tmp_path)
@@ -1256,19 +1262,19 @@ async def test_rest_search_of_a_compacted_branch_never_previews_an_undone_prompt
             response = client.get("/api/sessions/search", params={"q": "Marmalade", "profile": "default"})
             assert response.status_code == 200, response.text
             hits = {hit["session_id"]: hit for hit in response.json()["results"]}
+            revised = {hit["session_id"]: hit for hit in client.get(
+                "/api/sessions/search", params={"q": '"Revised direction"', "profile": "default"}).json()["results"]}
             listed = {row["id"]: row["preview"] for row in client.get(
                 "/api/sessions", params={"limit": 100, "profile": "default"}).json()["sessions"]}
             prompts = [row["content"] for row in client.get(
                 f"/api/sessions/{child}/messages",
                 params={"include_compacted": "true", "limit": 500, "profile": "default"}).json()["messages"]
                 if row["role"] == "user" and row.get("display_kind") != "hidden"]
-        assert set(hits) == {sid, child, "lookalike"}, hits
+        assert set(hits) == {sid, "lookalike"}, hits
         assert prompts == (["Revised direction"] if replaced else [])
-        if option:
-            assert (hits[child]["snippet"], hits[child]["preview"], listed[child]) == (shown, shown or None, shown)
-        else:
-            assert (hits[child]["snippet"], hits[child]["preview"], listed[child]) == (
-                "...check >>>Marmalade<<< today.", PERSON_HEAD, PERSON_HEAD)
+        assert set(revised) == ({child} if replaced else set()), revised
+        expected = (shown or None, shown) if option else (PERSON_HEAD, PERSON_HEAD)
+        assert (revised[child]["preview"] if replaced else expected[0], listed[child]) == expected, (revised, listed)
         assert (hits[sid]["snippet"], hits[sid]["preview"]) == ("...check >>>Marmalade<<< today.", "real prompt")
         assert (hits["lookalike"]["snippet"], hits["lookalike"]["preview"]) == (
             "...check >>>Marmalade<<< today.", PERSON_HEAD), hits["lookalike"]
