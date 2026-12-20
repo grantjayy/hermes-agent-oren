@@ -1,9 +1,9 @@
 # FORK-FILE quiet-client-events
-"""``display.hide_internal_events``: client views hide internal process and Kanban events, nothing else.
+"""``display.hide_internal_events``: client views hide internal events, including watcher wakes.
 
 The option is display-only and default off. A stored user row is an internal event when the gateway
-typed it machinery and its producer is a background process, an async delegation or a Kanban card
-(the producers ``MessageEvent.turn_origin`` can name), proven by the row's admission identity or its
+typed it machinery and its producer is a background process, an async delegation, a Kanban card
+or a watcher, proven by the row's admission identity or its
 async-result kind; a compaction copy that lost both is proven by its ``message_uid``. The assistant's
 deliberate silence answering such a row is hidden with it. Cron notes, goal continuations, session
 heartbeats, a pasted copy of a notice, a message whose id only looks like a producer's, assistant
@@ -56,6 +56,10 @@ def _rows():
         ("kanban", {"role": "user", "content": KANBAN_TEXT, "display_kind": "internal_notification",
                     "message_id": _identity("kanban-wake", "agent:main:local:s", "u1")}, True),
         ("silent", {"role": "assistant", "content": "[SILENT]"}, True),
+        ("watcher", {"role": "user", "content": "[hermes-watchers wake w_123456789abc: due]",
+                     "display_kind": "internal_notification", "message_id": _identity(
+                         "plugin", "hermes-watchers", "agent:main:local:s", "w_123456789abc:wake")}, True),
+        ("watcher-silent", {"role": "assistant", "content": "[SILENT]"}, True),
         ("process", {"role": "user", "content": PROCESS_TEXT, "display_kind": "process_complete",
                      "display_metadata": {"display_text": "Background process finished"},
                      "message_id": _identity("completion", "proc_1", 1.0)}, True),
@@ -91,6 +95,32 @@ def _rows():
         ("tool", {"role": "tool", "content": "log body", "tool_name": "read_file", "tool_call_id": "call_1"}, False),
         ("final", {"role": "assistant", "content": "CI is blocked on a flaky test."}, False),
     ]
+
+
+@pytest.mark.parametrize("plugin, request_id, hide", [
+    ("hermes-watchers", "w_123456789abc:wake", True),
+    ("hermes-watchers", "w_123456789abc:recovery", True),
+    ("other", "w_123456789abc:wake", False),
+    ("hermes-watchers", "w_123456789abc:status", False),
+])
+def test_watcher_display_uses_provenance(tmp_path, plugin, request_id, hide):
+    from gateway.internal_event_display import project_internal_events, start_display
+
+    identity = _identity("plugin", plugin, "agent:main:local:s", request_id)
+    text = "[hermes-watchers wake w_123456789abc: due]"
+    event = {"identity": identity, "display_kind": "internal_notification", "display_text": text}
+    prompt = {"role": "user", "content": text}
+    rows = [dict(prompt, platform_message_id=identity, display_kind="internal_notification"),
+            {"role": "assistant", "content": "[SILENT]"},
+            {"role": "assistant", "content": "The build failed. Retry?"}, prompt]
+    for enabled in (False, True):
+        home = tmp_path / str(enabled)
+        _write_option(home, enabled)
+        shown = project_internal_events(rows, home=home, copies=lambda ids: [])
+        expected = enabled and hide
+        assert [row.get("display_kind") == "hidden" for row in shown] == [expected, expected, False, False]
+        for payload in ({"local_automation_v1": event}, {"native_text_v1": {"automation": event}}):
+            assert (start_display(home, payload).get("display_kind") == "hidden") == expected
 
 
 def _seed(store, session_id="s", source="desktop"):
@@ -253,7 +283,7 @@ async def test_canonical_reads_hide_internal_events_when_opted_in(tmp_path, monk
     visible = {label for label, row, _h in _rows() if row["role"] != "tool" and row["content"]} - hidden
     assert shown == paged == visible
     texts = [row.get("text") for row in resumed["display_messages"]]
-    assert texts.count("[SILENT]") == (1 if option else 2)  # the session heartbeat's own silence stays
+    assert texts.count("[SILENT]") == (1 if option else 3)  # the session heartbeat's own silence stays
     for kept in ("The build failed with exit 2; I will rerun it.", "Your request was not processed.",
                  "CI is blocked on a flaky test.", "That is a notice you pasted."):
         assert kept in texts
