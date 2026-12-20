@@ -37,6 +37,11 @@
         "scripts/fork_verify.py",
         "scripts/fork_discovery.py",
         "tests/forked/meta/test_fork_verify.py",
+        "tests/forked/meta/fork_verify/fixtures.py",
+        "tests/forked/meta/test_fork_verify_repositories.py",
+        "tests/forked/meta/test_fork_verify_suites.py",
+        "tests/forked/meta/test_fork_verify_discovery.py",
+        "tests/forked/meta/test_fork_verify_runner.py",
         "tests/forked/pytest_inputs.py",
         "docs/private-fork/requirements.json",
         "docs/private-fork/ledger.json",
@@ -59,7 +64,8 @@
         "scripts/run_tests_parallel.py#foundation-scratch-routing",
         "scripts/run_tests_parallel.py#foundation-scratch-cleanup",
         "scripts/run_tests_parallel.py#foundation-scratch-dispatch-mode",
-        "scripts/run_tests_parallel.py#foundation-scratch-dispatch"
+        "scripts/run_tests_parallel.py#foundation-scratch-dispatch",
+        "scripts/run_tests_parallel.py#foundation-durations-replace"
       ]
     },
     {
@@ -787,6 +793,11 @@
     "scripts/fork_verify.py": "foundation",
     "scripts/fork_discovery.py": "foundation",
     "tests/forked/meta/test_fork_verify.py": "foundation",
+    "tests/forked/meta/fork_verify/fixtures.py": "foundation",
+    "tests/forked/meta/test_fork_verify_repositories.py": "foundation",
+    "tests/forked/meta/test_fork_verify_suites.py": "foundation",
+    "tests/forked/meta/test_fork_verify_discovery.py": "foundation",
+    "tests/forked/meta/test_fork_verify_runner.py": "foundation",
     "tests/forked/pytest_inputs.py": "foundation",
     "docs/private-fork/requirements.json": "foundation",
     "docs/private-fork/ledger.json": "foundation",
@@ -1309,7 +1320,8 @@
     "persistence/sqlite/authority/_runtime.py#completion-wake-batches-carry-keep": "    conn.execute(_CANCEL_QUEUED, (admission_id,))\n",
     "persistence/sqlite/authority/_admission_owner.py#completion-wake-batches-carry-remainder": "        retire_replaced_input(conn, replaces.admission_id, replacement_binding(principal_id, session_id, request_id))\n",
     "tests/contracts/_reference/authority/admissions_admit.py#completion-wake-batches-carry-reference": "            replaced.update(status=\"terminal\", outcome=\"cancelled\")\n",
-    "gateway/run_inbound_native_media.py#completion-wake-batches-native-media": "    from agent.media_input import build_native_media_parts\n\n    audio, video = list(media.get(\"audio\") or ()), list(media.get(\"video\") or ())\n    try:\n        parts, skipped = build_native_media_parts(\n            message, image_paths, audio_paths=audio, video_paths=video, video_audio=bool(media.get(\"video_audio\", True)))\n    except Exception as exc:  # never drop the attachments: fall back to the path notes\n        # Exception text can carry the user's file paths: only the type at WARNING (gateway logs are shared).\n        logger.warning(\"Native media attachment failed (%s), falling back to path notes\", type(exc).__name__)\n        logger.debug(\"Native media attachment failure detail\", exc_info=True)\n        parts, skipped = [], [(p, \"it could not be prepared\") for p in (*audio, *video)]\n    if skipped:\n        logger.warning(\"Native media attachment: skipped %d path(s)\", len(skipped))\n        logger.debug(\"Native media attachment skipped: %s\", skipped)\n    clips = [(p, r) for p, r in skipped if p in audio or p in video]\n    if clips:\n        note = turn._runner._prepend_inbound_media_file_notes(\n            \"\", [p for p, _ in clips if p in audio], [p for p, _ in clips if p in video]).rstrip()\n        note += \"\\n[Not attached natively: \" + \"; \".join(f\"{os.path.basename(p)}: {r}\" for p, r in clips) + \"]\"\n        _notify_skipped(turn, clips)\n        if parts and parts[0].get(\"type\") == \"text\":\n            parts = [{\"type\": \"text\", \"text\": f\"{note}\\n\\n{parts[0]['text']}\"}, *parts[1:]]\n        message = f\"{note}\\n\\n{message}\"\n    if any(isinstance(p, dict) and p.get(\"type\") in (\"image_url\", \"input_audio\") for p in parts):\n        return parts\n    return message\n"
+    "gateway/run_inbound_native_media.py#completion-wake-batches-native-media": "    from agent.media_input import build_native_media_parts\n\n    audio, video = list(media.get(\"audio\") or ()), list(media.get(\"video\") or ())\n    try:\n        parts, skipped = build_native_media_parts(\n            message, image_paths, audio_paths=audio, video_paths=video, video_audio=bool(media.get(\"video_audio\", True)))\n    except Exception as exc:  # never drop the attachments: fall back to the path notes\n        # Exception text can carry the user's file paths: only the type at WARNING (gateway logs are shared).\n        logger.warning(\"Native media attachment failed (%s), falling back to path notes\", type(exc).__name__)\n        logger.debug(\"Native media attachment failure detail\", exc_info=True)\n        parts, skipped = [], [(p, \"it could not be prepared\") for p in (*audio, *video)]\n    if skipped:\n        logger.warning(\"Native media attachment: skipped %d path(s)\", len(skipped))\n        logger.debug(\"Native media attachment skipped: %s\", skipped)\n    clips = [(p, r) for p, r in skipped if p in audio or p in video]\n    if clips:\n        note = turn._runner._prepend_inbound_media_file_notes(\n            \"\", [p for p, _ in clips if p in audio], [p for p, _ in clips if p in video]).rstrip()\n        note += \"\\n[Not attached natively: \" + \"; \".join(f\"{os.path.basename(p)}: {r}\" for p, r in clips) + \"]\"\n        _notify_skipped(turn, clips)\n        if parts and parts[0].get(\"type\") == \"text\":\n            parts = [{\"type\": \"text\", \"text\": f\"{note}\\n\\n{parts[0]['text']}\"}, *parts[1:]]\n        message = f\"{note}\\n\\n{message}\"\n    if any(isinstance(p, dict) and p.get(\"type\") in (\"image_url\", \"input_audio\") for p in parts):\n        return parts\n    return message\n",
+    "scripts/run_tests_parallel.py#foundation-durations-replace": "    path.write_text(json.dumps(data, indent=2, sort_keys=True) + \"\\n\", encoding=\"utf-8\")\n"
   },
   "bracket_owners": {
     "gateway/run_notifications.py#completion-wake-batches-flush-identity": "completion-wake-batches",
@@ -1608,6 +1620,7 @@
     "agent/conversation_compression.py#completion-batch-steering-anchor": "completion-batch-steering",
     "agent/turn_empty_response.py#completion-batch-steering-quiet-exit": "completion-batch-steering",
     "gateway/run_startup.py#completion-batch-steering-crash-reply": "completion-batch-steering",
-    "agent/context_compressor.py#completion-batch-steering-merge": "completion-batch-steering"
+    "agent/context_compressor.py#completion-batch-steering-merge": "completion-batch-steering",
+    "scripts/run_tests_parallel.py#foundation-durations-replace": "foundation"
   }
 }

@@ -206,9 +206,9 @@ and records the real executable and version. A path that merely exists is not
 accepted. The gate interpreter still runs host tests, empty and selected discovery,
 and dependency checks with its own PEP 508 markers.
 
-The runner stays the canonical per-file runner, serial. Host protected selectors run
-once with `-p tests.forked.pytest_inputs --fork-plugins FILE --fork-receipt-directory
-DIR [--fork-resource-root DIR]`. During fixture lifetime only,
+The runner stays the canonical per-file runner; every test file is still its own
+pytest process. Host protected selectors run once with `-p tests.forked.pytest_inputs
+--fork-plugins FILE --fork-receipt-directory DIR [--fork-resource-root DIR]`. During fixture lifetime only,
 `HERMES_FORK_PLUGINS_ROOT` names one read-only staged snapshot with one `<id>/` per
 repository; `PARAKEET_TEST_RESOURCES` and `PARAKEET_TEST_RECEIPT` keep their roles, and
 previous values return on teardown. That pytest plugin verifies plugin provenance before
@@ -222,8 +222,23 @@ nested suite, and only that repository's inputs. Parakeet suites get
 `--parakeet-resources RESOURCES`, a unique `--parakeet-receipt` and
 `--parakeet-runtime-python` equal to its `test_python`. A missing input fails that
 call; nothing is skipped. Any failed call, missing suite or changed staged byte fails
-`test_exit`. The report records every argv, interpreter, JUnit path and exit by
-repository. Without `--fork-plugins`, implemented plugin requirements fail structure.
+`test_exit`. The report records every argv, interpreter, JUnit path, runner log and exit
+by repository. Without `--fork-plugins`, implemented plugin requirements fail structure.
+
+Plugin suite calls run side by side, and the plugin half starts beside the host runner
+call instead of after it. At most `--test-workers N` plugin calls run at once; without
+the option the bound is the runner's own default worker count (`os.cpu_count()`, or 4).
+Files with the most tests start first, by the runner's own `def test_` count.
+Calls share no writable state: each has its own staged tree, HOME, scratch root,
+evidence directory, JUnit file and `runner.log`; the log is also copied to stderr when
+the call ends. Each call is judged on its own, and staged bytes are checked after all
+calls of that repository end. The runner's only shared write, the duration cache
+`test_durations.json` in the candidate root, is replaced whole (fence
+`foundation-durations-replace`), so a reader never sees a partial file; two calls that
+save at once can drop each other's new entries, which only resets timeout scaling for
+those files. Provenance checks list each commit once and read every blob through one
+`git cat-file --batch`, with the same path, mode, byte, UTF-8 and NUL checks per file,
+and the repositories are checked on parallel threads.
 
 Exit 0 alone is never a pass. The probe receipt must hold exactly the nine fields the
 probe prints, with a real executable path, existing prefixes and encodings file, and a
