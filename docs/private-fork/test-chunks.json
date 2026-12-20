@@ -1,0 +1,22 @@
+{
+  "host": {
+    "tests/forked/meta/test_code_mode_bridge.py": 3,
+    "tests/forked/meta/test_compaction_live_wake_inflight.py": 3,
+    "tests/forked/meta/test_completion_wake_batches.py": 5,
+    "tests/forked/meta/test_fork_verify.py": 2,
+    "tests/forked/meta/test_fork_verify_suites.py": 2,
+    "tests/forked/meta/test_local_file_speed.py": 2,
+    "tests/forked/meta/test_quiet_client_events.py": 2
+  },
+  "plugins": {
+    "hermes-model-router": {
+      "tests/test_model_router.py": 2
+    },
+    "hermes-research-sources": {
+      "tests/test_meta_search.py": 2
+    },
+    "hermes-skill-resolver": {
+      "tests/test_skills.py": 4
+    }
+  }
+}

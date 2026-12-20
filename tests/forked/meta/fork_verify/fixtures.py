@@ -257,6 +257,7 @@ def plugin_gate(root, records):
     support = {
         "scripts/fork_verify.py": SCRIPT,
         "tests/forked/pytest_inputs.py": SCRIPT.parents[1] / "tests/forked/pytest_inputs.py",
+        "tests/forked/pytest_chunks.py": SCRIPT.parents[1] / "tests/forked/pytest_chunks.py",
         # The receipt hook evaluates the real platforms() gate, not a copy of its rules.
         "tests/_fixtures/__init__.py": SCRIPT.parents[1] / "tests/_fixtures/__init__.py",
         "tests/_fixtures/platform_gating.py": SCRIPT.parents[1] / "tests/_fixtures/platform_gating.py",

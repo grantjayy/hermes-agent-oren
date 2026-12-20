@@ -420,3 +420,133 @@ def test_plugin_suites_run_beside_each_other_and_the_host_half(repo, tmp_path):
     for name in suites:
         (call,) = report["plugin_tests"][name]["invocations"]
         assert call["status"] == "passed" and Path(call["log"]).is_file(), call
+
+
+# Five collected tests, so three chunks keep two, two and one of them.
+CHUNKED_SUITE = """import pytest
+
+
+@pytest.mark.parametrize("case", range(5))
+def test_case(case: int) -> None:
+    assert case < 5
+"""
+# Collection that depends on the process's own arguments: chunk 2/2 sees one more test.
+DIVERGENT_SUITE = """import sys
+
+import pytest
+
+
+@pytest.mark.parametrize("case", range(5 if "2/2" in sys.argv else 4))
+def test_case(case: int) -> None:
+    assert case < 5
+"""
+# Drops a kept test after the chunk receipt is written, so that test never runs.
+DROPPING_CONFTEST = """import pytest
+
+
+@pytest.hookimpl(hookwrapper=True)
+def pytest_collection_modifyitems(items):
+    yield
+    del items[-1:]
+"""
+HOST_CHUNKED = """import pytest
+
+from producer import produce
+
+
+@pytest.mark.parametrize("case", range(3))
+def test_chain(case: int) -> None:
+    assert produce() == 7
+"""
+
+
+def junit_names(xml):
+    """The test names one chunk's result tags, by the verifier's own reader."""
+    return {node.rpartition("::")[2] for node in load().junit_nodes(Path(xml))}
+
+
+def chunked_release(repo, tmp_path, files, plan):
+    """One plugin repository and the candidate, with a foundation-owned chunk plan."""
+    root, _ = repo
+    checkout, base, owned = plugin_checkout(tmp_path / "sources", "hermes-chunky", files)
+    plugin_gate(root, {"hermes-chunky": plugin_record(base, owned)})
+    (root / "docs/private-fork/test-chunks.json").write_text(json.dumps(plan))
+    ledger_path = root / "docs/private-fork/ledger.json"
+    ledger = json.loads(ledger_path.read_text())
+    ledger["files"]["docs/private-fork/test-chunks.json"] = "foundation"
+    ledger["requirements"][1]["paths"].append("docs/private-fork/test-chunks.json")
+    ledger_path.write_text(json.dumps(ledger))
+    manifest = current_manifest(tmp_path / "plugins.json", {"hermes-chunky": checkout})
+    return plugin_command(repo, tmp_path, manifest, "--test-file-retries", "0")
+
+
+def test_planned_suites_run_as_exact_shares_of_their_collected_tests(repo, tmp_path):
+    root, _ = repo
+    (root / ACCEPTANCE).write_text(HOST_CHUNKED)
+    result, report = chunked_release(
+        repo, tmp_path, {"tests/test_chunky.py": CHUNKED_SUITE},
+        {"host": {ACCEPTANCE: 2}, "plugins": {"hermes-chunky": {"tests/test_chunky.py": 3}}},
+    )
+    assert result.returncode == 0 and report["release_ready"] is True, (report, result.stderr)
+    plugin = report["plugin_tests"]["hermes-chunky"]
+    assert {tuple(call["chunk"]): junit_names(call["junit"]) for call in plugin["invocations"]} == {
+        (1, 3): {"test_case[0]", "test_case[3]"},
+        (2, 3): {"test_case[1]", "test_case[4]"},
+        (3, 3): {"test_case[2]"},
+    }
+    assert plugin["chunks"]["tests/test_chunky.py"]["results"]["passed"] == 5
+    host = report["host_tests"]
+    assert {tuple(call["chunk"]): junit_names(call["junit"]) for call in host["chunks"][ACCEPTANCE]} == {
+        (1, 2): {"test_chain[0]", "test_chain[2]"},
+        (2, 2): {"test_chain[1]"},
+    }
+    assert host["results"][ACCEPTANCE]["passed"] == 3
+    # The host runner call leaves a planned file to its chunks.
+    assert [p.name for p in Path(host["junit_directory"]).iterdir()] == [
+        "tests%2Fforked%2Fmeta%2Ftest_guard.py.xml"
+    ]
+
+
+@pytest.mark.parametrize(
+    "mutation,diagnostic",
+    [
+        ("divergent", "chunks collected different tests"),
+        ("dropped", "results do not name exactly its share"),
+        ("stale", "test chunk plan names no selected suite"),
+    ],
+)
+def test_chunks_that_do_not_cover_the_file_exactly_once_prevent_release(
+    repo, tmp_path, mutation, diagnostic
+):
+    files = {"tests/test_chunky.py": DIVERGENT_SUITE if mutation == "divergent" else CHUNKED_SUITE}
+    if mutation == "dropped":
+        files["tests/conftest.py"] = DROPPING_CONFTEST
+    plan = {"host": {}, "plugins": {"hermes-chunky": {"tests/test_chunky.py": 2}}}
+    if mutation == "stale":
+        plan = {"host": {"tests/forked/acceptance/test_gone.py": 2},
+                "plugins": {"hermes-chunky": {"tests/test_gone.py": 2}}}
+    result, report = chunked_release(repo, tmp_path, files, plan)
+    assert result.returncode == 1 and report["release_ready"] is False
+    if mutation == "stale":
+        assert report["structural_ok"] is False
+        assert any(diagnostic in error and "test_gone.py" in error for error in report["errors"])
+    else:
+        assert diagnostic in report["plugin_tests"]["hermes-chunky"]["reason"], report
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        '{"host": {"tests/forked/meta/test_x.py": 1}, "plugins": {}}',
+        '{"host": {"tests/forked/meta/test_x.py": true}, "plugins": {}}',
+        '{"host": {}, "plugins": {"hermes-a": {"tests/test_a.py": "2"}}}',
+        '{"host": {"tests/forked/meta/test_x.py": 2, "tests/forked/meta/test_x.py": 3}, "plugins": {}}',
+        '{"host": {"../test_x.py": 2}, "plugins": {}}',
+        '{"host": {}}',
+    ],
+)
+def test_a_malformed_chunk_plan_is_rejected(tmp_path, text):
+    (tmp_path / "docs/private-fork").mkdir(parents=True)
+    (tmp_path / "docs/private-fork/test-chunks.json").write_text(text)
+    with pytest.raises(ValueError):
+        load().chunk_plan(tmp_path)

@@ -5,7 +5,7 @@
 from __future__ import annotations
 
 import argparse
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor
 import hashlib
 import json
 import math
@@ -18,7 +18,7 @@ import subprocess
 import sys
 import tempfile
 import threading
-from typing import IO, cast
+from typing import IO, NamedTuple, cast
 import urllib.parse
 from xml.etree import ElementTree
 
@@ -1010,17 +1010,22 @@ def other_host_skip(case: ElementTree.Element, message: str) -> bool:
     )
 
 
-def junit_results(xml: Path, stem: str) -> dict[str, int]:
-    """Outcome counts from one pytest JUnit file that names only the selected test file."""
+def junit_root(xml: Path) -> ElementTree.Element:
+    """The root element of one pytest JUnit file, which must be a regular file."""
     try:
         if not stat.S_ISREG(os.lstat(xml).st_mode):
             raise ValueError("invalid JUnit result: not a regular file")
     except FileNotFoundError:
         raise ValueError("missing JUnit result: " + str(xml)) from None
     try:
-        tree = ElementTree.parse(xml).getroot()
+        return ElementTree.parse(xml).getroot()
     except (ElementTree.ParseError, OSError) as exc:
         raise ValueError("invalid JUnit result: " + str(exc)) from None
+
+
+def junit_results(xml: Path, stem: str) -> dict[str, int]:
+    """Outcome counts from one pytest JUnit file that names only the selected test file."""
+    tree = junit_root(xml)
     suites = [tree] if tree.tag == "testsuite" else list(tree) if tree.tag == "testsuites" else []
     if not suites or any(suite.tag != "testsuite" for suite in suites):
         raise ValueError("invalid JUnit result: no pytest test suite")
@@ -1113,19 +1118,158 @@ def suite_arguments(
     ]
 
 
-def run_plugin_suites(
-    root: Path, plugins: dict[str, object], resource: Path | None, receipts: Path,
-    home: Path, controls: list[str], workers: int,
-) -> dict[str, dict[str, object]]:
-    """Run every owned suite of every verified repository from staged bytes.
+# Long suites run as several pytest processes, each with one exact share of the file
+# (tests/forked/pytest_chunks.py). The plan names them; see FORK-CONTRACT.md, Test chunks.
+CHUNK_PLAN = "test-chunks.json"
+CHUNK_PLUGIN = "tests.forked.pytest_chunks"
+CHUNK_NODE_PROPERTY = "fork_chunk_node"
 
-    Each suite file is still one canonical runner call with its own interpreter, HOME,
-    scratch root, evidence directory and JUnit result. Calls share no writable state,
-    so up to `workers` of them run at once; the runner output of each call is kept
-    in its evidence directory and copied whole to stderr when the call ends.
+
+class ChunkPlan(NamedTuple):
+    """Chunk counts of long candidate files and of long owned suites per repository."""
+
+    host: dict[str, int]
+    plugins: dict[str, dict[str, int]]
+
+
+class SuiteCall(NamedTuple):
+    """One call of the suite pool: a plugin suite file, or one chunk of a long file.
+
+    `repository` is None for a candidate file; only its chunks run in the pool, the
+    rest of the host half stays in the one host runner call."""
+
+    repository: str | None
+    file: str
+    chunk: tuple[int, int] | None
+
+
+def chunk_count(value: object) -> int:
+    if isinstance(value, bool) or not isinstance(value, int) or value < 2:
+        raise ValueError(f"test chunk count must be an integer of at least 2, got {value!r}")
+    return value
+
+
+def chunk_plan(root: Path) -> ChunkPlan:
+    """The committed plan. Without the file every suite runs whole, as one process."""
+    source = root / DOC / CHUNK_PLAN
+    if not source.is_file():
+        return ChunkPlan({}, {})
+    data = decode(source.read_bytes())
+    if set(data) != {"host", "plugins"}:
+        raise ValueError("test chunk plan holds exactly host and plugins")
+    return ChunkPlan(
+        {path(name): chunk_count(count) for name, count in obj(data["host"]).items()},
+        {
+            string(repository): {
+                path(name): chunk_count(count) for name, count in obj(files).items()
+            }
+            for repository, files in obj(data["plugins"]).items()
+        },
+    )
+
+
+def stale_chunks(plan: ChunkPlan, host: list[str], plugins: dict[str, object]) -> list[str]:
+    """Plan entries that name no selected suite: a renamed or removed suite fails loudly."""
+    stale = [name for name in plan.host if name not in host]
+    for repository, files in plan.plugins.items():
+        owned = suite_files(obj(plugins[repository])) if repository in plugins else []
+        stale.extend(f"{repository}/{name}" for name in files if name not in owned)
+    return stale
+
+
+def selected_chunks(
+    root: Path, selectors: list[str], plugins: dict[str, object], report: dict[str, object]
+) -> ChunkPlan:
+    """The plan for this run. A malformed plan, or one naming no selected suite, fails
+    structure; the suites it does name still run, whole or in chunks."""
+    try:
+        plan = chunk_plan(root)
+    except ValueError as exc:
+        plan, problems = ChunkPlan({}, {}), ["invalid test chunk plan: " + str(exc)]
+    else:
+        host = host_files(root, selectors)
+        stale = stale_chunks(plan, host, plugins)
+        problems = ["test chunk plan names no selected suite: " + repr(stale)] if stale else []
+        plan = ChunkPlan({name: n for name, n in plan.host.items() if name in host}, plan.plugins)
+    if problems:
+        report["structural_ok"] = False
+        strings(report["errors"]).extend(problems)
+    return plan
+
+
+def chunk_arguments(chunk: tuple[int, int], receipt: Path) -> list[str]:
+    return ["-p", CHUNK_PLUGIN, "--fork-chunk", f"{chunk[0]}/{chunk[1]}", "--fork-chunk-nodes", str(receipt)]
+
+
+def junit_nodes(xml: Path) -> list[str]:
+    """The node IDs one chunk's JUnit result names: one chunk tag on every test case."""
+    nodes: list[str] = []
+    for case in junit_root(xml).iter("testcase"):
+        values = [
+            prop.get("value", "")
+            for prop in case.findall("properties/property")
+            if prop.get("name") == CHUNK_NODE_PROPERTY
+        ]
+        if len(values) != 1:
+            raise ValueError("chunk result has a test case without exactly one node tag")
+        nodes.append(values[0])
+    return nodes
+
+
+def chunk_outcome(calls: list[dict[str, object]]) -> tuple[dict[str, int], list[str]]:
+    """Merged counts of one chunked file, and why its chunks do not cover it exactly.
+
+    Every chunk call must pass on its own. Together they pass only when every chunk
+    collected the same node list, kept exactly its I/N share of it, and the JUnit
+    results name each collected node exactly once."""
+    merged = dict.fromkeys(RESULT_COUNTS, 0)
+    problems: list[str] = []
+    inventories: list[list[str]] = []
+    ran: list[str] = []
+    for call in calls:
+        index, count = cast(list[int], call["chunk"])
+        for key, value in cast(dict[str, int], call.get("results") or {}).items():
+            merged[key] += value
+        if call["status"] != "passed":
+            problems.append(f"chunk {index}/{count}: {call.get('reason', 'failed')}")
+        try:
+            receipt = decode(Path(string(call["nodes"])).read_bytes())
+            if set(receipt) != {"chunk", "collected", "selected"} or receipt["chunk"] != [index, count]:
+                raise ValueError("chunk receipt does not match its call")
+            collected, selected = strings(receipt["collected"]), strings(receipt["selected"])
+            if selected != collected[index - 1 :: count]:
+                raise ValueError("kept tests are not its share")
+            nodes = junit_nodes(Path(string(call["junit"])))
+            if sorted(nodes) != sorted(selected):
+                raise ValueError("results do not name exactly its share")
+        except (ValueError, KeyError, OSError) as exc:
+            problems.append(f"chunk {index}/{count}: {exc}")
+            continue
+        inventories.append(collected)
+        ran.extend(nodes)
+    if any(inventory != inventories[0] for inventory in inventories):
+        problems.append("chunks collected different tests")
+    elif inventories and len(inventories) == len(calls) and sorted(ran) != sorted(inventories[0]):
+        problems.append("chunk results do not name every collected test exactly once")
+    return merged, problems
+
+
+def run_suites(
+    root: Path, plugins: dict[str, object], plan: ChunkPlan, manifest: Path,
+    resource: Path | None, receipts: Path, home: Path, controls: list[str], workers: int,
+) -> tuple[dict[str, dict[str, object]], dict[str, list[dict[str, object]]]]:
+    """Run every owned suite of every verified repository from staged bytes, and every
+    chunk of a planned candidate file.
+
+    Each call is one canonical runner call with its own interpreter, HOME, scratch root,
+    evidence directory and JUnit result. Calls share no writable state, so up to
+    `workers` of them run at once; the runner output of each call is kept in its
+    evidence directory and copied whole to stderr when the call ends. Returns the
+    plugin report per repository and the chunk calls per planned candidate file.
     """
     results: dict[str, dict[str, object]] = {}
     evidence = Path(tempfile.mkdtemp(prefix="plugin-suites-", dir=receipts))
+    host_evidence = Path(tempfile.mkdtemp(prefix="host-chunks-", dir=receipts))
     staged_suites: dict[str, tuple[dict[str, object], Path, list[str]]] = {}
     for name in sorted(plugins):
         plugin = obj(plugins[name])
@@ -1139,89 +1283,143 @@ def run_plugin_suites(
         staged_suites[name] = (plugin, staged, suite_files(plugin))
     log_lock = threading.Lock()
 
-    def invoke(name: str, index: int, filename: str) -> dict[str, object]:
-        plugin, staged, _ = staged_suites[name]
-        call = evidence / name / f"{index:02d}-{PurePosixPath(filename).stem}"
-        call.mkdir(parents=True)
-        record: dict[str, object] = {"file": filename, "test_python": plugin["test_python"]}
-        try:
-            arguments = suite_arguments(name, plugin, filename, staged, resource, call)
-        except ValueError as exc:
-            return {**record, "status": "failed", "reason": str(exc)}
-        env = isolated_env(home / "suites" / name / call.name)
-        env["HERMES_PYTHON"] = string(plugin["test_python"])
-        tests = [str(staged / filename), *controls, "--", *arguments]
+    def shares(count: int | None) -> list[tuple[int, int] | None]:
+        return [None] if count is None else [(index, count) for index in range(1, count + 1)]
+
+    labels: dict[SuiteCall, str] = {}
+    for name, (_, _, files) in staged_suites.items():
+        for index, filename in enumerate(files):
+            for chunk in shares(plan.plugins.get(name, {}).get(filename)):
+                label = f"{index:02d}-{PurePosixPath(filename).stem}"
+                labels[SuiteCall(name, filename, chunk)] = (
+                    label if chunk is None else f"{label}-{chunk[0]}of{chunk[1]}"
+                )
+    for filename, count in plan.host.items():
+        for index in range(1, count + 1):
+            labels[SuiteCall(None, filename, (index, count))] = (
+                f"{PurePosixPath(filename).stem}-{index}of{count}"
+            )
+
+    def invoke(call: SuiteCall) -> dict[str, object]:
+        label = labels[call]
+        record: dict[str, object] = {"file": call.file}
+        if call.chunk is not None:
+            record["chunk"] = list(call.chunk)
+        if call.repository is None:
+            directory = host_evidence / label
+            directory.mkdir(parents=True)
+            env = isolated_env(home / "host-chunks" / label)
+            result = directory / host_junit_name(call.file)
+            target = call.file
+            arguments = external_test_options(manifest, resource, receipts, directory)[1:]
+        else:
+            plugin, staged, _ = staged_suites[call.repository]
+            directory = evidence / call.repository / label
+            directory.mkdir(parents=True)
+            try:
+                arguments = suite_arguments(
+                    call.repository, plugin, call.file, staged, resource, directory
+                )
+            except ValueError as exc:
+                return {**record, "status": "failed", "reason": str(exc)}
+            env = isolated_env(home / "suites" / call.repository / label)
+            env["HERMES_PYTHON"] = string(plugin["test_python"])
+            result = directory / "junit.xml"
+            target = str(staged / call.file)
+        record["test_python"] = env["HERMES_PYTHON"]
+        if call.chunk is not None:
+            record["nodes"] = str(directory / "nodes.json")
+            arguments = [*arguments, *chunk_arguments(call.chunk, directory / "nodes.json")]
+        tests = [target, *controls, "--", *arguments]
         argv = ["bash", "scripts/run_tests.sh", "--scratch-directory", env["TMPDIR"], *tests]
-        log = call / "runner.log"
-        # `call` is a fresh directory: any result read below was written by this child.
+        log = directory / "runner.log"
+        # `directory` is fresh: any result read below was written by this child.
         with log.open("wb") as output:
             code = run_tests(root, env, tests, output)
         with log_lock:
-            sys.stderr.write(f"=== plugin suite {name} {filename} (exit {code}) ===\n")
+            owner = "plugin suite " + call.repository if call.repository else "host chunk"
+            sys.stderr.write(f"=== {owner} {call.file} {label} (exit {code}) ===\n")
             sys.stderr.write(log.read_text(encoding="utf-8-sig", errors="replace"))
             sys.stderr.flush()
+        # Host files hold per-OS platforms() pairs; see required_outcome.
         counts, problems = required_outcome(
-            code, call / "junit.xml", PurePosixPath(filename).stem
+            code, result, PurePosixPath(call.file).stem, platform_skips=call.repository is None
         )
         outcome: dict[str, object] = {"status": "failed" if problems else "passed"}
         if problems:
             outcome["reason"] = "; ".join(problems)
         return {
-            **record, "argv": argv, "junit": str(call / "junit.xml"), "log": str(log),
+            **record, "argv": argv, "junit": str(result), "log": str(log),
             "exit": code, "results": counts, **outcome,
         }
 
-    calls = [
-        (name, index, filename)
-        for name, (_, _, files) in staged_suites.items()
-        for index, filename in enumerate(files)
-    ]
-    # Suites with the most tests start first, so a long suite never waits behind short
-    # ones. The count is the runner's own size estimate (`def test_` occurrences, as
-    # in run_tests_parallel._approximately_count_tests); it orders work, nothing more.
-    sizes = {
-        call: (staged_suites[call[0]][1] / call[2])
-        .read_text(encoding="utf-8-sig")
-        .count("def test_")
-        for call in calls
-    }
+    def order(call: SuiteCall) -> tuple[int, int]:
+        # The plan holds the files measured longest, with more chunks for longer files,
+        # so its chunks start first; other calls follow by the runner's own size
+        # estimate (`def test_` occurrences, as in run_tests_parallel's
+        # _approximately_count_tests). This orders work, nothing more.
+        source = root / call.file if call.repository is None else (
+            staged_suites[call.repository][1] / call.file
+        )
+        tests = source.read_text(encoding="utf-8-sig").count("def test_")
+        return (-(call.chunk[1] if call.chunk else 1), -tests)
+
+    calls = sorted(labels, key=order)
     with ThreadPoolExecutor(max_workers=workers) as pool:
-        started = {
-            call: pool.submit(invoke, *call) for call in sorted(calls, key=lambda c: -sizes[c])
-        }
-        finished = [started[call].result() for call in calls]
+        started = {call: pool.submit(invoke, call) for call in calls}
+        finished = {call: started[call].result() for call in calls}
     for name, (plugin, staged, files) in staged_suites.items():
-        invocations = [item for call, item in zip(calls, finished) if call[0] == name]
+        invocations = [finished[call] for call in calls if call.repository == name]
         report: dict[str, object] = {"status": "passed", "invocations": invocations}
         if not files:
             report.update(status="failed", reason="no owned test suite")
         elif any(item["status"] != "passed" for item in invocations):
             report["status"] = "failed"
+        chunked: dict[str, object] = {}
+        for filename in (f for f in files if f in plan.plugins.get(name, {})):
+            merged, problems = chunk_outcome(
+                [finished[call] for call in calls if call[:2] == (name, filename)]
+            )
+            chunked[filename] = {"results": merged, **({"reason": "; ".join(problems)} if problems else {})}
+            if problems:
+                report.update(status="failed", reason=f"{filename}: " + "; ".join(problems))
+        if chunked:
+            report["chunks"] = chunked
         if stage_changed(plugin, staged):
             report.update(status="failed", reason="staged plugin bytes changed during tests")
         release(staged)
         results[name] = report
-    return dict(sorted(results.items()))
+    host = {
+        filename: [finished[call] for call in calls if call[:2] == (None, filename)]
+        for filename in plan.host
+    }
+    return dict(sorted(results.items())), host
 
 
 def host_outcome(
-    root: Path, selectors: list[str], code: int, junit: Path | None
+    root: Path, selectors: list[str], code: int, junit: Path | None,
+    chunks: dict[str, list[dict[str, object]]],
 ) -> tuple[dict[str, dict[str, object]], list[str]]:
-    """Per-file host results. Exactly the runner-selected files must each leave one result."""
+    """Per-file host results. Exactly the runner-selected files must each leave one result,
+    from the host runner call or, for a planned file, from all of its chunk calls."""
     files = host_files(root, selectors)
     problems = [f"runner exit {code}"] if code else []
     if junit is None:
         return {}, problems
     if not files:
         problems.append("no host test files selected")
-    expected = {host_junit_name(name) for name in files}
+    expected = {host_junit_name(name) for name in files if name not in chunks}
     if unexpected := sorted({p.name for p in junit.iterdir()} - expected):
         problems.append("unexpected host JUnit result: " + repr(unexpected))
     results: dict[str, dict[str, object]] = {}
     for name in files:
-        xml = junit / host_junit_name(name)
-        counts, found = required_outcome(0, xml, PurePosixPath(name).stem, platform_skips=True)
-        results[name] = {"junit": str(xml), **(counts or {})}
+        if name in chunks:
+            counts, found = chunk_outcome(chunks[name])
+            results[name] = {"chunks": [call["junit"] for call in chunks[name]], **counts}
+        else:
+            xml = junit / host_junit_name(name)
+            counts, found = required_outcome(0, xml, PurePosixPath(name).stem, platform_skips=True)
+            results[name] = {"junit": str(xml), **(counts or {})}
         problems.extend(f"{name}: {problem}" for problem in found)
     return results, problems
 
@@ -1229,9 +1427,11 @@ def host_outcome(
 def run_host_tests(
     root: Path, env: dict[str, str], tests: list[str], selectors: list[str],
     junit: Path | None, home: Path, *, run: bool,
+    pool: Future[tuple[object, dict[str, list[dict[str, object]]]]] | None,
 ) -> tuple[dict[str, object], int]:
     """The host half: one canonical runner call under the gate interpreter, attributed
-    apart from every plugin suite. `run` is false when plugin verification failed."""
+    apart from every plugin suite, plus the chunk calls of planned files that the suite
+    pool runs. `run` is false when plugin verification failed."""
     host: dict[str, object] = {
         "argv": ["bash", "scripts/run_tests.sh", "--scratch-directory", env["TMPDIR"], *tests],
         "test_python": env["HERMES_PYTHON"],
@@ -1245,7 +1445,10 @@ def run_host_tests(
         host["interpreter"] = {"status": "failed", "reason": str(exc)}
     if run:
         host_exit = run_tests(root, env, tests)
-        results, problems = host_outcome(root, selectors, host_exit, junit)
+        chunks = {} if pool is None else pool.result()[1]
+        if chunks:
+            host["chunks"] = chunks
+        results, problems = host_outcome(root, selectors, host_exit, junit, chunks)
     else:
         host_exit, results, problems = 1, {}, ["not run: plugin verification failed"]
     host["exit"] = host_exit
@@ -1543,23 +1746,30 @@ def main() -> int:
             if junit is not None and args.fork_plugins is not None and receipts is not None
             else []
         )
-        tests = [*selectors, *controls, *extra]
+        plan = (
+            selected_chunks(root, selectors, obj(external["plugins"]), report)
+            if junit is not None else ChunkPlan({}, {})
+        )
+        # A planned file runs only as its chunk calls; the runner drops --ignore'd files.
+        tests = [*selectors, *controls, *extra, *(f"--ignore={name}" for name in plan.host)]
         with ThreadPoolExecutor(max_workers=1) as background:
-            # The plugin half shares no writable state with the host half: it has its
-            # own staged trees, homes, scratch roots and evidence directory. So it
+            # The suite pool shares no writable state with the host runner call: it has
+            # its own staged trees, homes, scratch roots and evidence directories. So it
             # runs beside the host runner instead of after it.
-            plugin_half = (
+            suite_pool = (
                 background.submit(
-                    run_plugin_suites, root, obj(external["plugins"]), args.fork_resource_root,
-                    receipts, home / "plugin-suites", controls, suite_workers(args.test_workers),
+                    run_suites, root, obj(external["plugins"]), plan, args.fork_plugins,
+                    args.fork_resource_root, receipts, home / "plugin-suites", controls,
+                    suite_workers(args.test_workers),
                 )
-                if passed and receipts is not None
+                if passed and args.fork_plugins is not None and receipts is not None
                 else None
             )
             host, host_exit = run_host_tests(
-                root, env, tests, selectors, junit, home, run=external["status"] != "failed"
+                root, env, tests, selectors, junit, home,
+                run=external["status"] != "failed", pool=suite_pool,
             )
-            suites = None if plugin_half is None else plugin_half.result()
+            suites = None if suite_pool is None else suite_pool.result()[0]
         report["host_tests"] = host
         report["host_test_exit"] = host_exit
         report["test_exit"] = host_exit
