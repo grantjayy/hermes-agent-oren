@@ -1,5 +1,5 @@
 # FORK-FILE mark
-"""hermes-thread-mark must load through native discovery and own the native /mark interaction."""
+"""hermes-thread-mark must load through native discovery and mark only the Hermes chat title, mid-turn too."""
 
 from __future__ import annotations
 
@@ -33,15 +33,19 @@ def _load(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
 
     discover_plugins(force=True)
     entry = get_plugin_commands()["mark"]
-    return importlib.import_module(entry["handler"].__module__)
+    return importlib.import_module(entry["handler"].__module__), home
 
 
-def test_mark_toggles_and_owns_native_interaction(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    module = _load(tmp_path, monkeypatch)
+def test_mark_toggles_the_hermes_title_mid_turn_and_never_renames_the_thread(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    module, home = _load(tmp_path, monkeypatch)
     assert module.apply_args("Fix", ["top"]) == "🔺 Fix"
     assert module.apply_args("🔺 Fix", ["top", "wait", "low"]) == "🐌 ⏱️ Fix"
     assert module.apply_args("🔺 🔁 Fix", ["clear"]) == "Fix"
 
+    # The Discord picker entry is the adapter's generic proxy into gateway dispatch, not a plugin
+    # handler: the plugin owns no Discord interaction, so it cannot rename the thread.
     import discord
     from discord.ext import commands
     from gateway.config import PlatformConfig
@@ -51,34 +55,44 @@ def test_mark_toggles_and_owns_native_interaction(tmp_path: Path, monkeypatch: p
     client = commands.Bot(command_prefix="!", intents=discord.Intents.none())
     adapter._client = client
     adapter._register_slash_commands()
-    payload = client.tree.get_command("mark").to_dict(client.tree)
     adapter._wire_plugin_handlers(client)
-    command = client.tree.get_command("mark")
-    assert command.callback.__module__ == module.__name__
-    assert command.to_dict(client.tree) == payload
+    picker = client.tree.get_command("mark")
+    assert picker is not None and picker.callback.__module__ != module.__name__
 
-    class Thread(discord.Thread):
-        __slots__ = ()
+    # While the chat's turn runs, /mark is handled at once by the busy path and changes the title
+    # in the Hermes session store.
+    import gateway.run as gateway_run
+    from gateway.config import Platform
+    from gateway.platforms.base import MessageEvent
+    from gateway.run import GatewayRunner
+    from gateway.session import SessionSource
+    from persistence.conversation.sessions import NewSession
+    from persistence_assembly import open_persistence, profile_scope
 
-        def __init__(self) -> None:
-            self.id, self.name = 1, "Deploy"
+    store = open_persistence(profile_scope(home=home))
+    store.sessions.create(NewSession(session_id="thread-chat", source="discord", user_id="42",
+                                     chat_id="777", chat_type="thread"))
+    store.sessions.set_title("thread-chat", "Deploy")
+    source = SessionSource(platform=Platform.DISCORD, chat_id="777", chat_type="thread", thread_id="777",
+                           user_id="42")
+    runner = object.__new__(GatewayRunner)
+    runner._draining = False
+    runner.adapters = {}
+    runner.config = type("Config", (), {"quick_commands": {}, "get_connected_platforms": lambda self: []})()
+    runner.session_store = None
+    monkeypatch.setattr(runner, "_check_slash_access", lambda *args: None)
+    monkeypatch.setattr(gateway_run, "_gateway_runner_ref", lambda: SimpleNamespace(persistence=store))
+    entry = SimpleNamespace(session_id="thread-chat", session_key="agent:main:discord:thread:777",
+                            created_at=None, updated_at=None)
+    real_run = GatewayRunner._hm_run_plugin_handler
 
-        async def edit(self, *, name=None, reason=None, **_kwargs):
-            self.name = name
-            return self
+    async def run_with_entry(self, handler, event, src, session_entry=None, args=None):
+        return await real_run(self, handler, event, src, entry, args)
 
-    async def allow(_interaction, _text):
-        return True
-
-    monkeypatch.setattr(adapter, "_check_slash_authorization", allow)
-    dispatched: list[object] = []
-    monkeypatch.setattr(adapter, "handle_message", dispatched.append)
-    thread = Thread()
-    interaction = SimpleNamespace(
-        channel=thread,
-        response=SimpleNamespace(defer=lambda **_kw: asyncio.sleep(0)),
-        followup=SimpleNamespace(send=lambda *_a, **_kw: asyncio.sleep(0)),
-    )
-    asyncio.run(command.callback(interaction, args="top"))
-    assert thread.name == "🔺 Deploy"
-    assert dispatched == []
+    monkeypatch.setattr(GatewayRunner, "_hm_run_plugin_handler", run_with_entry)
+    event = MessageEvent(text="/mark repeat top", source=source)
+    handled, reply = asyncio.run(runner._hm_busy_plugin_command(event, source, "mark"))
+    assert handled is True
+    assert reply == "Marks: 🔺 top, 🔁 repeat"
+    assert store.sessions.get_title("thread-chat") == "🔺 🔁 Deploy"
+    store.close()

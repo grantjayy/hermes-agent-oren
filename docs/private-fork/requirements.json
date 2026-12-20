@@ -260,7 +260,7 @@
     },
     {
       "id": "mark",
-      "outcome": "hermes-thread-mark registers /mark through native PluginContext.register_command (one Discord picker entry, args top|low|wait|repeat|clear) and a native Discord platform handler that answers the /mark interaction ephemerally without gateway message dispatch, so it works while a turn runs. Each word toggles one priority emoji (top \ud83d\udd3a, low \ud83d\udc0c, wait \u23f1\ufe0f, repeat \ud83d\udd01) at the front of the current thread name in fixed order; clear removes all; typed /mark in an idle Discord thread renames through the same routine. The handler swap keeps the auto-registered command payload unchanged; a load after connect upserts only /mark. Discord's per-thread rename rate limit answers at once instead of waiting. No core runtime edits.",
+      "outcome": "hermes-thread-mark registers /mark through native PluginContext.register_command with busy_policy=\"dispatch\" (args top|low|wait|repeat|computer|clear), so the gateway runs it at once while a turn runs. Each word toggles one priority emoji (top \ud83d\udd3a, low \ud83d\udc0c, wait \u23f1\ufe0f, repeat \ud83d\udd01, computer \ud83d\udcbb) at the front of the Hermes session title in fixed order; clear removes all. It changes only the Hermes title, in every client, and never renames a Discord thread: the Discord picker entry is the adapter's own proxy into gateway dispatch. No core runtime edits.",
       "mode": "plugin",
       "tests": [
         "tests/forked/meta/test_mark.py"
