@@ -465,19 +465,21 @@ def junit_names(xml):
     return {node.rpartition("::")[2] for node in load().junit_nodes(Path(xml))}
 
 
-def chunked_release(repo, tmp_path, files, plan):
-    """One plugin repository and the candidate, with a foundation-owned chunk plan."""
+def chunked_release(repo, tmp_path, files, plan, *options, owned=()):
+    """One plugin repository and the candidate, with a foundation-owned chunk plan and
+    any other foundation-owned candidate files."""
     root, _ = repo
-    checkout, base, owned = plugin_checkout(tmp_path / "sources", "hermes-chunky", files)
-    plugin_gate(root, {"hermes-chunky": plugin_record(base, owned)})
+    checkout, base, suites = plugin_checkout(tmp_path / "sources", "hermes-chunky", files)
+    plugin_gate(root, {"hermes-chunky": plugin_record(base, suites)})
     (root / "docs/private-fork/test-chunks.json").write_text(json.dumps(plan))
     ledger_path = root / "docs/private-fork/ledger.json"
     ledger = json.loads(ledger_path.read_text())
-    ledger["files"]["docs/private-fork/test-chunks.json"] = "foundation"
-    ledger["requirements"][1]["paths"].append("docs/private-fork/test-chunks.json")
+    for name in ("docs/private-fork/test-chunks.json", *owned):
+        ledger["files"][name] = "foundation"
+        ledger["requirements"][1]["paths"].append(name)
     ledger_path.write_text(json.dumps(ledger))
     manifest = current_manifest(tmp_path / "plugins.json", {"hermes-chunky": checkout})
-    return plugin_command(repo, tmp_path, manifest, "--test-file-retries", "0")
+    return plugin_command(repo, tmp_path, manifest, "--test-file-retries", "0", *options)
 
 
 def test_planned_suites_run_as_exact_shares_of_their_collected_tests(repo, tmp_path):
@@ -532,6 +534,77 @@ def test_chunks_that_do_not_cover_the_file_exactly_once_prevent_release(
         assert any(diagnostic in error and "test_gone.py" in error for error in report["errors"])
     else:
         assert diagnostic in report["plugin_tests"]["hermes-chunky"]["reason"], report
+
+
+# The second test moves its own file out of the selection, then fails.
+MOVING_FAILURE = """from pathlib import Path
+
+
+def test_first() -> None:
+    assert True
+
+
+def test_second() -> None:
+    Path(__file__).rename(Path(__file__).with_suffix(".pending"))
+    assert False
+"""
+TWO_PASSING = "def test_first() -> None:\n    pass\n\n\ndef test_second() -> None:\n    pass\n"
+
+
+@pytest.mark.parametrize("workers", [(), ("--test-workers", "1")], ids=["default", "one-worker"])
+def test_a_planned_file_that_moves_away_keeps_its_failure(repo, tmp_path, workers):
+    """The host selection is taken before any test runs, so a planned file that leaves
+    it during the run still owes its result, and the changed selection fails too."""
+    root, _ = repo
+    (root / META).write_text(MOVING_FAILURE)
+    result, report = chunked_release(
+        repo, tmp_path, {"tests/test_chunky.py": PASSING_SUITE},
+        {"host": {META: 2}, "plugins": {}}, *workers,
+    )
+    assert result.returncode == 1 and report["release_ready"] is False
+    assert report["test_exit"] == 1
+    host = report["host_tests"]
+    assert host["status"] == "failed" and host["files"] == [ACCEPTANCE, META]
+    # Side by side, the other chunk may also see the file gone; the failure is never lost.
+    assert host["results"][META]["failed"] >= 1
+    assert f"{META}: chunk 2/2" in host["reason"], host["reason"]
+    assert f"host test files changed during tests: {[META]!r}" in host["reason"]
+
+
+def test_a_fully_planned_host_half_runs_only_its_chunks(repo, tmp_path):
+    """Two planned files with one name stay apart, and with every host file planned no
+    runner call is left to fail on an empty selection."""
+    root, _ = repo
+    second = "tests/forked/meta/second/test_guard.py"
+    (root / second).parent.mkdir()
+    for name in (META, second, ACCEPTANCE):
+        (root / name).write_text(TWO_PASSING)
+    result, report = chunked_release(
+        repo, tmp_path, {"tests/test_chunky.py": PASSING_SUITE},
+        {"host": {META: 2, second: 2, ACCEPTANCE: 2}, "plugins": {}}, owned=[second],
+    )
+    assert result.returncode == 0 and report["release_ready"] is True, (report, result.stderr)
+    host = report["host_tests"]
+    assert host["argv"] is None and host["exit"] == 0
+    assert not list(Path(host["junit_directory"]).iterdir())
+    assert {name: host["results"][name]["passed"] for name in host["files"]} == {
+        ACCEPTANCE: 2, META: 2, second: 2,
+    }
+    junit = [call["junit"] for calls in host["chunks"].values() for call in calls]
+    assert len(set(junit)) == len(junit) == 6
+
+
+def test_an_empty_host_selection_still_fails(repo, tmp_path):
+    root, _ = repo
+    for name in (META, ACCEPTANCE):
+        (root / name).unlink()
+    result, report = chunked_release(
+        repo, tmp_path, {"tests/test_chunky.py": PASSING_SUITE}, {"host": {}, "plugins": {}},
+    )
+    assert result.returncode == 1 and report["release_ready"] is False
+    host = report["host_tests"]
+    assert host["argv"] is not None and host["files"] == []
+    assert "no host test files selected" in host["reason"], host["reason"]
 
 
 @pytest.mark.parametrize(

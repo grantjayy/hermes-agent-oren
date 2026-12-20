@@ -294,11 +294,20 @@ Before any test runs it writes the full node list and its share to its own `node
 and it tags each kept test with its node ID in the JUnit result. A chunk call is judged
 like any other call, with its own HOME, scratch root, evidence directory, JUnit result
 and log; a host chunk also verifies and stages plugins for itself through
-`tests.forked.pytest_inputs`. The chunks of one file pass together only when every
-chunk collected the same node list, kept exactly its share, and their JUnit results
-name every collected node exactly once. The report records each chunk call and adds up
-the counts per file. In a run with plugin inputs, a malformed plan, or one that names
-no selected suite, fails structure; the suites it does name still run.
+`tests.forked.pytest_inputs`. The chunks of one file pass together only when each
+share ran in exactly one call, every chunk collected the same node list, kept exactly
+its share, and their JUnit results name every collected node exactly once.
+The report records each chunk call and adds up the counts per file. In a run with
+plugin inputs, a malformed plan, or one that names no selected suite, fails
+structure; the suites it does name still run.
+
+The host files are selected once, before the host runner call or any chunk starts,
+and that selection decides which results the host half owes. A file that moves or
+disappears during the run keeps its result in the verdict, and the changed selection
+fails the run, as does a chunk call for a file outside the plan. When every selected
+host file is planned there is no host runner call: `host_tests.argv` is null and the
+chunk calls are the whole host half. An empty selection still makes the runner call
+and fails.
 
 The counts come from release runs of this gate on the maintainer's Mac. A file is
 planned when it alone ran longer than the rest of the release needed, and it gets
