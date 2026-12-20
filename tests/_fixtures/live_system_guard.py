@@ -60,22 +60,25 @@ def _reports_no_children(pid: int) -> bool:
     child, another platform, a library that does not load, a failed call) returns False
     and the guard takes its full psutil snapshot as before.
     """
-    import ctypes
     import sys
 
     if sys.platform != "darwin":
         return False
     try:
+        import ctypes
+
         list_children = ctypes.CDLL("/usr/lib/libproc.dylib", use_errno=True).proc_listchildpids
-    except (OSError, AttributeError):
+        list_children.argtypes = [ctypes.c_int, ctypes.c_void_p, ctypes.c_int]
+        list_children.restype = ctypes.c_int
+        # Room for one PID: the only question is whether any child exists.
+        child = ctypes.c_int()
+        ctypes.set_errno(0)
+        found = list_children(pid, ctypes.byref(child), ctypes.sizeof(child))
+        return found == 0 and ctypes.get_errno() == 0
+    except Exception:
+        # An audit hook can deny loading or calling libproc. That says nothing
+        # about psutil: keep both its full snapshot and live ancestry checks.
         return False
-    list_children.argtypes = [ctypes.c_int, ctypes.c_void_p, ctypes.c_int]
-    list_children.restype = ctypes.c_int
-    # Room for one PID: the only question is whether any child exists.
-    child = ctypes.c_int()
-    ctypes.set_errno(0)
-    found = list_children(pid, ctypes.byref(child), ctypes.sizeof(child))
-    return found == 0 and ctypes.get_errno() == 0
 # FORK-END foundation-guard-no-children
 
 

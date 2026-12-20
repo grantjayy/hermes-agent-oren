@@ -469,6 +469,19 @@ def test_live_system_guard_skips_the_process_scan_only_without_a_child():
     assert me.children(recursive=True) == [] and _reports_no_children(me.pid) is True
 
 
+@pytest.mark.platforms("macos")
+def test_live_system_guard_requests_full_scan_when_library_load_is_denied(monkeypatch):
+    import ctypes
+
+    from tests._fixtures.live_system_guard import _reports_no_children
+
+    def denied(*args, **kwargs):
+        raise RuntimeError("audit policy denied loading libproc")
+
+    monkeypatch.setattr(ctypes, "CDLL", denied)
+    assert _reports_no_children(os.getpid()) is False
+
+
 @pytest.mark.platforms("not macos")
 def test_live_system_guard_always_scans_processes_off_macos():
     from tests._fixtures.live_system_guard import _reports_no_children
