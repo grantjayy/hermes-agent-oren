@@ -19,6 +19,9 @@ from agent.i18n import t
 
 from gateway.kanban_watchers_common import _list_boards, _to_thread_process_service, logger
 from gateway.wake import session_owned_by_profile
+# FORK-BEGIN completion-wake-batches-contention-import
+from persistence.core.errors import StoreContention
+# FORK-END completion-wake-batches-contention-import
 
 
 def _kbc():
@@ -854,7 +857,9 @@ class _KanbanNotification:
                 for self.synth, self.wake_diagnostic, self.wake_kinds in wake_payloads:
                     await self.wake()
                 self.clear_failures()
-            except WakeNotAccepted:
+# FORK-BEGIN completion-wake-batches-contention
+            except (WakeNotAccepted, StoreContention):
+# FORK-END completion-wake-batches-contention
                 # Startup / full queue is not a dead destination. Keep the durable
                 # subscription alive regardless of how long admission takes.
                 await self.rewind()

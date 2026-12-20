@@ -1619,16 +1619,15 @@ def add_comment(conn: sqlite3.Connection, task_id: str, author: str, body: str) 
         raise ValueError("comment body is required")
     if not author or not author.strip():
         raise ValueError("comment author is required")
-    now = int(time.time())
-    # ``allow_nested=True``: graph builders (kanban_swarm blackboard seeding)
-    # compose comment writes under one outer commit.
+# FORK-BEGIN kanban-intentional-resume-comment
     with write_txn(conn, allow_nested=True):
         _require_task(conn, task_id)
         cur = conn.execute(
-            "INSERT INTO task_comments (task_id, author, body, created_at) "
-            "VALUES (?, ?, ?, ?)", (task_id, author.strip(), body.strip(), now),
+            "INSERT INTO task_comments (task_id, author, body, created_at) VALUES (?, ?, ?, ?)",
+            (task_id, author.strip(), body.strip(), int(time.time())),
         )
-        _append_event(conn, task_id, "commented", {"author": author, "len": len(body)})
+        _append_event(conn, task_id, "commented", {"author": author, "len": len(body), "comment_id": cur.lastrowid})
+# FORK-END kanban-intentional-resume-comment
         return int(cur.lastrowid or 0)
 
 
@@ -2121,18 +2120,19 @@ def claim_task(
     conn: sqlite3.Connection, task_id: str, *, ttl_seconds: Optional[int] = None,
     claimer: Optional[str] = None, expect_assignee: Optional[str] = None,
 ) -> Optional[Task]:
-    """Atomically transition ``ready -> running``.
+# FORK-BEGIN kanban-intentional-resume-claim
+    """Claim ready -> running atomically; return None on a lost or guarded claim."""
+    from hermes_cli.kanban_db_respawn_guard import check_respawn_guard
 
-    Returns the claimed ``Task`` on success, ``None`` if the task was
-    already claimed (or is not ``ready``, or no longer ``expect_assignee``'s).
-    """
     now = int(time.time())
     lock = claimer or _claimer_id()
     expires = now + _resolve_claim_ttl_seconds(ttl_seconds)
     with write_txn(conn):
-        # Single enforcement point: never ready -> running with an undone
-        # parent, whichever writer set 'ready'. Demote to 'todo';
-        # recompute_ready re-promotes when the parents finish.
+        # A manual claim/reclaim can spend a resume after dispatch checked it.
+        if expect_assignee is not None and check_respawn_guard(conn, task_id) is not None:
+            return None
+        # Re-gate unfinished parents whichever writer set ready; recompute_ready re-promotes.
+# FORK-END kanban-intentional-resume-claim
         if not _parents_satisfied(conn, task_id):
             conn.execute(
                 "UPDATE tasks SET status = 'todo' "

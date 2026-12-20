@@ -26,6 +26,9 @@ def dispatch_profile(tmp_path, monkeypatch):
     monkeypatch.setattr(dispatch, "_memory_pressure_level", lambda: "normal")
     monkeypatch.setattr(dispatch, "_restart_safe_worker_argv", lambda task, command: command)
     spawned = []
+# FORK-BEGIN kanban-worker-reaping-preflight
+    monkeypatch.setattr(dispatch, "_live_worker_procs", {})
+# FORK-END kanban-worker-reaping-preflight
     monkeypatch.setattr("subprocess.Popen", lambda command, **kw: spawned.append(command) or SimpleNamespace(pid=424242))
     kb.create_board("work")
     return profile, spawned

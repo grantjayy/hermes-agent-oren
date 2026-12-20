@@ -4,9 +4,17 @@ conversation is reset under it, split from ``test_completion_wake_batches.py`` a
 
 The same real producers, gateway and SQLite FIFO as there (``_rotation``), and the store's rehome on every backend.
 """
+import asyncio
+import threading
+
 import pytest
 
-from tests.forked.meta.test_completion_wake_batches import _job, _members, _refuse_fresh, _rotation, _settle_current
+from gateway.kanban_watchers_notifier import MAX_SEND_FAILURES
+from hermes_cli import kanban_db_notify as kbn
+from tests.forked.meta.test_completion_wake_batches import (
+    _automation, _board, _bodies, _complete, _discord, _job, _members, _notify, _refuse_fresh, _rotation,
+    _settle_current, _subscribe,
+)
 from tests.waiting import async_wait_until
 
 pytest_plugins = ['tests.forked.meta.test_completion_wake_batches']  # its ``admissions_backend``
@@ -195,3 +203,46 @@ async def test_a_process_result_of_a_conversation_an_app_reopened_runs_there_onc
     finally:
         r.finish.set()
         r.runner.session_store.close_all_db_handles()
+
+
+@pytest.mark.asyncio
+async def test_a_busy_admission_writer_never_costs_a_chat_its_subscription(tmp_path, monkeypatch, board):
+    s = await _discord(tmp_path, monkeypatch)
+    try:
+        task = _subscribe(s.source, s.route)
+
+        def cursor():
+            return [sub['last_event_id'] for sub in _board(kbn.list_notify_subs, task)]
+
+        before = cursor()
+        assert len(before) == 1
+        _complete(task, 'Done.\nRESULT_AFTER_CONTENTION')
+        holder = s.authority.persistence.admissions._store.holder()
+        started, release = threading.Event(), threading.Event()
+
+        def contend():
+            with holder._lock:
+                started.set()
+                release.wait()
+
+        # Only shorten the wait: exercise the real writer refusal and notifier retry budget.
+        failures = {}
+        with monkeypatch.context() as mp:
+            mp.setattr(holder, '_WRITE_PATIENCE_S', 0.0)
+            thread = threading.Thread(target=contend)
+            thread.start()
+            try:
+                await asyncio.to_thread(started.wait)
+                for _ in range(MAX_SEND_FAILURES):
+                    assert len(await _notify(s.runner, failures)) == 1
+                    assert cursor() == before
+            finally:
+                release.set()
+                thread.join()
+        assert not _automation(s.queued())
+        assert len(await _notify(s.runner, failures)) == 1
+        assert cursor()[0] > before[0]
+        assert await _notify(s.runner, failures) == []
+        assert [body.count('RESULT_AFTER_CONTENTION') for row in _automation(s.queued()) for body in _bodies(row)] == [1]
+    finally:
+        s.authority.persistence.close()

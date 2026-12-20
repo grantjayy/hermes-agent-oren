@@ -509,7 +509,9 @@ kanban_complete(
 )
 ```
 
-An **orchestrator** worker fans out instead:
+<!-- FORK-BEGIN kanban-role-guidance-routing -->
+Only a worker explicitly assigned **routing-only decomposition** finishes by handing off a plan. A worker responsible for the result must verify it before completing the card. Report unrelated follow-ups rather than creating cards. For a routing-only assignment:
+<!-- FORK-END kanban-role-guidance-routing -->
 
 ```
 kanban_show()
@@ -543,6 +545,10 @@ Three reasons:
 **Zero schema footprint on normal sessions.** A regular `hermes chat` session has zero `kanban_*` tools in its schema unless the active agent explicitly enables the `kanban` toolset for orchestrator work. Dispatcher-spawned task workers get task-scoped tools because `HERMES_KANBAN_TASK` is set; orchestrator agents get the broader routing surface through config. No tool bloat for users who never touch kanban.
 
 The auto-injected kanban guidance teaches the model which tool to call when and in what order. It is injected only for the dispatcher-spawned worker that owns the task: an interactive session that merely has the `kanban` toolset enabled keeps the tools but is not told it "has been assigned ONE task", and a `delegate_task` child or a cron run fired from inside a worker — which inherit the worker's `HERMES_KANBAN_TASK` — neither receives the worker protocol nor records a terminal outcome against the worker's card when its own turn budget runs out.
+<!-- FORK-BEGIN kanban-role-guidance-discovery -->
+
+The session must be able to call `kanban_show`, either directly or through `tool_call` with `kanban_show` in its permitted catalog. Deferring the tool does not remove the guidance, and enabling discovery does not grant access. The decision stays fixed for the session.
+<!-- FORK-END kanban-role-guidance-discovery -->
 
 ### Recommended handoff evidence
 
@@ -1082,6 +1088,14 @@ To see why a ready card is not spawning, run `hermes kanban dispatch --dry-run` 
 
 `recent_success` and `active_pr` hold the **ready** lane only — they are the inputs to a review handoff, not signals against one. To have a reviewer, closer or other recovery agent pick up a card whose PR is already open, either move it to the review lane with `hermes kanban request-review <id>` (accepted from `ready` as well as `running`; the review-lane spawn is not subject to either guard) or hand the ready card to that agent with `hermes kanban assign <id> <profile>`: a handoff recorded *after* the PR comment — an operator reassign, a reviewer's changes-requested verdict, or a review reopen — lifts `active_pr` for the agent now named on the card, because that PR is exactly what it must work on. Only a change to a *different* agent counts: re-assigning the same agent, unassigning, or the dispatcher's own `kanban.default_assignee` fill-in does not lift the guard, so the assignee that opened the PR is still not re-spawned against it after a crash, reclaim or no-op reassign, and a newer PR comment posted after the handoff guards again. A deliberate re-queue after a success (drag `done→ready`, `unblock`, re-promotion) also lifts `recent_success`, so a manual re-run is never silently held for the whole window.
 
+<!-- FORK-BEGIN kanban-intentional-resume-docs -->
+A worker can also **resume its own checkpoint**. Post the PR link before blocking or parking.
+Explicitly unblocking that run, or finishing the prerequisites it blocked on with `kind=dependency`,
+lets the dispatcher claim the card once without waiting for `active_pr` to expire. Other guards still
+apply. A timer wake or status edit alone does not qualify. A later PR comment guards again, as does a
+failed launch, crash or reclaim after that claim. A dry run does not consume the resume.
+
+<!-- FORK-END kanban-intentional-resume-docs -->
 ### Drag-to-delete and bulk delete (dashboard)
 
 The dashboard exposes a **trash drop zone** on the kanban page — drag any card into it to delete the task (cascades through `task_events`, child links, and subscriptions). A confirmation prompt protects against accidents. Bulk delete is also reachable via `DELETE /api/plugins/kanban/tasks` with a JSON body `{"ids": ["t_abc", "t_def", ...]}`.

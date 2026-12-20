@@ -381,6 +381,38 @@
       "tests": [
         "tests/forked/meta/test_completion_batch_steering.py"
       ]
+    },
+    {
+      "id": "kanban-role-guidance",
+      "outcome": "Provide lifecycle guidance to dispatcher-owned tasks when the current session can reach kanban_show directly or through permitted tool discovery, at initialization and fallback. Distinguish execution and verification from explicitly assigned routing-only decomposition without granting tools or leaking instructions to unrelated sessions. Retire when upstream provides this outcome without a hybrid.",
+      "mode": "core",
+      "tests": [
+        "tests/forked/meta/test_kanban_role_guidance.py"
+      ]
+    },
+    {
+      "id": "kanban-intentional-resume",
+      "outcome": "Allow intentional resume after explicit unblock or satisfied dependency wait despite a recent pull request link in a checkpoint. Keep duplicate work protection after crash, reclaim and failed claim execution, and retain unrelated dispatch guards. Retire when upstream provides this outcome without a hybrid.",
+      "mode": "core",
+      "tests": [
+        "tests/forked/meta/test_kanban_intentional_resume.py"
+      ]
+    },
+    {
+      "id": "kanban-worker-reaping",
+      "outcome": "Reap only worker processes owned by this dispatcher and retain their exit evidence without consuming terminal or other subprocess statuses, including concurrent nonzero exits. Retire when upstream provides this outcome without a hybrid.",
+      "mode": "core",
+      "tests": [
+        "tests/forked/meta/test_kanban_worker_reaping.py"
+      ]
+    },
+    {
+      "id": "active-kernel-scratch",
+      "outcome": "Keep active Code Mode kernels and their RPC endpoints usable across scratch cleanup without retaining abandoned resources or changing idle teardown. Retire when upstream provides this outcome without a hybrid.",
+      "mode": "core",
+      "tests": [
+        "tests/forked/meta/test_active_kernel_scratch.py"
+      ]
     }
   ]
 }
