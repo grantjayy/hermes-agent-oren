@@ -13,6 +13,8 @@ test. This file states the rules that the verifier enforces and that maintainers
 - `ledger.json` holds the editable implementation status and exact ownership:
   `requirements` (status `pending` or `implemented`, owned `paths` and `brackets`), `files`,
   `replacements`, `bracket_owners`, `deletions` and `external`.
+- `test-chunks.json` names the few long suites that run as several exact chunks (see
+  Test chunks). It changes how suites are scheduled, never which tests run.
 - `feature-inventory.md` is generated from both files with
   `python scripts/fork_verify.py inventory --reviewed-ref SHA`. Any drift fails the
   structure check.
@@ -120,7 +122,8 @@ default. This changes no assertion, test selector, requirement or release predic
 The release command always checks ownership, protected tests, preflight and the
 canonical `scripts/run_tests.sh` runner over `tests/forked/meta/` plus all protected
 tests that are implemented or existed at the reviewed ref. Selectors are deduplicated;
-tests already covered by meta are not passed twice. Absent pending future tests are
+tests already covered by meta are not passed twice. A file in the chunk plan runs only
+as its chunk calls (see Test chunks); the host runner call skips it with `--ignore`. Absent pending future tests are
 not selected. The JSON `test_paths` and `test_exit` report downstream execution.
 No skip-tests option and never the full suite.
 Foundation can pass structurally with pending requirements but says NOT release ready.
@@ -159,6 +162,14 @@ are cleaned, with no shared-root sweep. Exact foundation fences and replacement 
 reproduce pinned upstream.
 Upstream `scripts/run_tests.sh` is unchanged. It supports HERMES_PYTHON when no local
 pytest venv is available. No real home, credentials, services or paid executables are used.
+
+The live-system guard in `tests/_fixtures/live_system_guard.py` records the test
+process's existing descendants before each test. Two foundation fences
+(`foundation-guard-no-children`, `foundation-guard-children-snapshot`) skip psutil's
+scan of every host process only when the macOS process table reports that the test
+process has no child at all, so the recorded set is empty either way. A child,
+another platform or any failed lookup keeps the full scan. Every check of the guard
+is unchanged.
 
 Preflight reports `validation.empty_config_discovery` separately from
 `validation.configured_plugins` and `validation.optional_dependencies`. The latter
@@ -206,9 +217,9 @@ and records the real executable and version. A path that merely exists is not
 accepted. The gate interpreter still runs host tests, empty and selected discovery,
 and dependency checks with its own PEP 508 markers.
 
-The runner stays the canonical per-file runner, serial. Host protected selectors run
-once with `-p tests.forked.pytest_inputs --fork-plugins FILE --fork-receipt-directory
-DIR [--fork-resource-root DIR]`. During fixture lifetime only,
+The runner stays the canonical per-file runner; every test file is still its own
+pytest process. Host protected selectors run once with `-p tests.forked.pytest_inputs
+--fork-plugins FILE --fork-receipt-directory DIR [--fork-resource-root DIR]`. During fixture lifetime only,
 `HERMES_FORK_PLUGINS_ROOT` names one read-only staged snapshot with one `<id>/` per
 repository; `PARAKEET_TEST_RESOURCES` and `PARAKEET_TEST_RECEIPT` keep their roles, and
 previous values return on teardown. That pytest plugin verifies plugin provenance before
@@ -222,8 +233,34 @@ nested suite, and only that repository's inputs. Parakeet suites get
 `--parakeet-resources RESOURCES`, a unique `--parakeet-receipt` and
 `--parakeet-runtime-python` equal to its `test_python`. A missing input fails that
 call; nothing is skipped. Any failed call, missing suite or changed staged byte fails
-`test_exit`. The report records every argv, interpreter, JUnit path and exit by
-repository. Without `--fork-plugins`, implemented plugin requirements fail structure.
+`test_exit`. The report records every argv, interpreter, JUnit path, runner log and exit
+by repository. Without `--fork-plugins`, implemented plugin requirements fail structure.
+
+Plugin suite calls run side by side, and the plugin half starts beside the host runner
+call instead of after it. At most `--test-workers N` plugin calls run at once; without
+the option the bound is the runner's own default worker count (`os.cpu_count()`, or 4).
+Host chunk calls share that pool and its bound. Planned chunks start first, files
+with more chunks before files with fewer. The real audio and vault setup suites
+come next because their few tests take longer than the count suggests. Other
+calls follow by the runner's own `def test_` count, most first.
+All calls of one repository read the same staged tree, which is sealed read-only
+before the first call starts. Calls share no writable state: each has its own HOME,
+scratch root, evidence directory, JUnit file and `runner.log`; the log is also copied
+to stderr when the call ends. Each call is judged on its own, and staged bytes are checked after all
+calls of that repository end. The runner's only shared write, the duration cache
+`test_durations.json` in the candidate root, is replaced whole (fence
+`foundation-durations-replace`), so a reader never sees a partial file; two calls that
+save at once can drop each other's new entries, which only resets timeout scaling for
+those files. Provenance checks list each commit once and read every blob through one
+`git cat-file --batch`, with the same path, mode, byte, UTF-8 and NUL checks per file,
+and the repositories are checked on parallel threads.
+
+The verifier and its tests run the git that `PATH` selects. On macOS, Apple's
+`/usr/bin/git` is only a shim that looks up the selected developer tools' git on every
+call, so when `PATH` selects it the verifier asks `/usr/bin/xcrun --find git` once per
+process and runs the git it names. If that lookup fails, the verifier fails with its
+error. Any other git, and every other platform, is used exactly as found. A `GIT_*`
+variable in the environment still stops every Git call.
 
 Exit 0 alone is never a pass. The probe receipt must hold exactly the nine fields the
 probe prints, with a real executable path, existing prefixes and encodings file, and a
@@ -258,6 +295,41 @@ plugins, so only the maintainer's gate runs them: `test_browser_credentials.py`,
 Single-plugin tests live in their own repositories. Native, discovery and multi-plugin
 oracles stay at their protected paths here. A test moved between this repository and a
 plugin repository is proven by a before/after node-ID map, not a regenerated snapshot.
+
+## Test chunks
+
+A few suites take most of a release on their own: one file is one pytest process, so
+the longest file bounds the whole run however many workers wait. `test-chunks.json`
+names them with a chunk count of at least 2: candidate files under `host`, and owned
+suite files per repository under `plugins`. It is foundation-owned and needs no
+reviewed-snapshot change. Without the file every suite runs whole.
+
+A planned file runs as that many canonical runner calls instead of one. Each chunk
+process collects the whole file, keeps the tests at positions I-1, I-1+N, ... of the
+collected order and deselects the rest (`-p tests.forked.pytest_chunks --fork-chunk I/N`).
+Before any test runs it writes the full node list and its share to its own `nodes.json`,
+and it tags each kept test with its node ID in the JUnit result. A chunk call is judged
+like any other call, with its own HOME, scratch root, evidence directory, JUnit result
+and log; a host chunk also verifies and stages plugins for itself through
+`tests.forked.pytest_inputs`. The chunks of one file pass together only when each
+share ran in exactly one call, every chunk collected the same node list, kept exactly
+its share, and their JUnit results name every collected node exactly once.
+The report records each chunk call and adds up the counts per file. In a run with
+plugin inputs, a malformed plan, or one that names no selected suite, fails
+structure; the suites it does name still run.
+
+The host files are selected once, before the host runner call or any chunk starts,
+and that selection decides which results the host half owes. A file that moves or
+disappears during the run keeps its result in the verdict, and the changed selection
+fails the run, as does a chunk call for a file outside the plan. When every selected
+host file is planned there is no host runner call: `host_tests.argv` is null and the
+chunk calls are the whole host half. An empty selection still makes the runner call
+and fails.
+
+The counts come from release runs of this gate on the maintainer's Mac. A file is
+planned when it alone ran longer than the rest of the release needed, and it gets
+enough chunks that each takes about a minute when run alone. They affect speed only:
+a stale count makes the gate slower, never weaker.
 
 ## Selected discovery
 

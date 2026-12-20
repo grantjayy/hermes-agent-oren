@@ -981,7 +981,20 @@ def _save_durations(
         key = _format_file(f, repo_root)
         data[key] = round(t, 3)
     path = repo_root / _DURATIONS_FILE
-    path.write_text(json.dumps(data, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+# FORK-BEGIN foundation-durations-replace
+    # The fork verifier starts runner calls side by side, and each saves this cache
+    # when it ends. Replacing the whole file means a reader never sees a partial
+    # write; a concurrent save can still drop another call's new entries, which only
+    # leaves those files on the flat timeout next run.
+    fd, temporary = tempfile.mkstemp(prefix=".test_durations-", dir=repo_root)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(json.dumps(data, indent=2, sort_keys=True) + "\n")
+        os.replace(temporary, path)
+    except BaseException:
+        os.unlink(temporary)
+        raise
+# FORK-END foundation-durations-replace
 
 
 #: Estimate for a file with no cached duration (roughly the P50 from profiling).

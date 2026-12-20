@@ -5,6 +5,8 @@
 from __future__ import annotations
 
 import argparse
+from concurrent.futures import Future, ThreadPoolExecutor
+import functools
 import hashlib
 import json
 import math
@@ -16,18 +18,55 @@ import stat
 import subprocess
 import sys
 import tempfile
-from typing import cast
+import threading
+from typing import IO, NamedTuple, cast
 import urllib.parse
 from xml.etree import ElementTree
 
 DOC = "docs/private-fork/"
 
 
-def git(root: Path, *args: str) -> bytes:
+# Apple's /usr/bin/git is a shim: every call first asks the developer-tools selection
+# which git to run, about doubling the cost of a short Git command. The gate and its
+# tests run thousands of them, so on macOS the shim's own lookup, `xcrun --find git`,
+# runs once per process and PATH value. Any other git on PATH, and any other platform,
+# is used exactly as found.
+APPLE_GIT_SHIM = Path("/usr/bin/git")
+APPLE_XCRUN = "/usr/bin/xcrun"
+
+
+@functools.cache
+def git_executable(search_path: str | None) -> str:
+    """The git that PATH selects, with Apple's shim replaced by the git it would run."""
+    found = shutil.which("git", path=search_path)
+    if found is None:
+        raise ValueError("git not found on PATH")
+    if sys.platform != "darwin" or Path(found).resolve() != APPLE_GIT_SHIM:
+        return found
+    try:
+        selected = subprocess.run(
+            [APPLE_XCRUN, "--find", "git"], capture_output=True, text=True, check=False, timeout=60
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise ValueError("xcrun timed out selecting git") from exc
+    target = selected.stdout.strip()
+    if selected.returncode or not os.path.isabs(target) or not os.access(target, os.X_OK):
+        raise ValueError(
+            f"xcrun could not select git (exit {selected.returncode}): "
+            + (selected.stderr.strip() or repr(target))
+        )
+    return target
+
+
+def git_command(*args: str) -> list[str]:
     if any(name.startswith("GIT_") for name in os.environ):
         raise ValueError("Git environment overrides are forbidden")
+    return [git_executable(os.environ.get("PATH")), *args]
+
+
+def git(root: Path, *args: str, stdin: bytes | None = None) -> bytes:
     return subprocess.check_output(
-        ["git", "-C", str(root), *args], stderr=subprocess.PIPE
+        git_command("-C", str(root), *args), stderr=subprocess.PIPE, input=stdin
     )
 
 
@@ -178,6 +217,12 @@ def verify_structure(root: Path, reviewed_ref: str) -> dict[str, object]:
             if segment in requirements and segment != owner:
                 raise ValueError("bracket segment cannot override legacy owner: " + fence)
         brackets: set[str] = set()
+        # One listing answers every "existed at the reviewed ref" question below; trees
+        # are included so a path that was a directory there still counts, as with
+        # `cat-file -e REF:PATH`.
+        reviewed_paths = set(
+            git(root, "ls-tree", "-rtz", "--name-only", reviewed_ref).decode().split("\0")
+        )
         for key, requirement in requirements.items():
             if set(requirement) != {"id", "outcome", "mode", "tests"}:
                 raise ValueError("invalid requirement fields")
@@ -207,20 +252,7 @@ def verify_structure(root: Path, reviewed_ref: str) -> dict[str, object]:
                         "acceptance tests must use canonical fork test root"
                     )
                 # Once a test exists at the reviewed ref it cannot disappear, even if status regresses.
-                existed = (
-                    subprocess.run(
-                        [
-                            "git",
-                            "-C",
-                            str(root),
-                            "cat-file",
-                            "-e",
-                            f"{reviewed_ref}:{name}",
-                        ],
-                        capture_output=True,
-                    ).returncode
-                    == 0
-                )
+                existed = name in reviewed_paths
                 if (item["status"] == "implemented" or existed) and not (
                     root / name
                 ).is_file():
@@ -242,12 +274,8 @@ def verify_structure(root: Path, reviewed_ref: str) -> dict[str, object]:
                 raise ValueError("unknown file owner")
             if not (root / filename).is_file():
                 errors.append(f"missing owned file: {filename}")
-        upstream_files: dict[str, tuple[str, str]] = {}
-        for entry in git(root, "ls-tree", "-rz", upstream).split(b"\0"):
-            if entry:
-                metadata, filename = entry.split(b"\t", 1)
-                mode, kind, sha = metadata.decode().split()
-                upstream_files[filename.decode()] = (mode, sha)
+        upstream_entries = tree_entries(root, upstream)
+        upstream_files = {name: (mode, sha) for name, (mode, _, sha) in upstream_entries.items()}
         # Exact approved absences. Each entry names ONE pinned upstream file by both
         # normalized path and blob, so no directory, prefix or glob can widen it and a
         # file whose upstream bytes moved is no longer covered. Deletion is confined to
@@ -298,6 +326,15 @@ def verify_structure(root: Path, reviewed_ref: str) -> dict[str, object]:
             target = root / filename
             if target.exists() or target.is_symlink() or filename in indexed:
                 errors.append(f"approved deletion reintroduced: {filename}")
+        # Every pinned original a changed file may be compared with, read in one batch.
+        originals = blob_bytes(
+            root,
+            {
+                upstream_entries[name][2]
+                for name in current
+                if name in upstream_entries and upstream_entries[name][1] == "blob"
+            },
+        )
         seen: set[str] = set()
         for filename in sorted(current):
             target = root / filename
@@ -363,7 +400,9 @@ def verify_structure(root: Path, reviewed_ref: str) -> dict[str, object]:
                 if mode != "100644":
                     errors.append(f"new executable rejected: {filename}")
                 continue
-            original = git(root, "cat-file", "blob", old[1])
+            if upstream_entries[filename][1] != "blob":
+                raise ValueError("expected Git blob: " + filename)
+            original = originals[old[1]]
             if mode != old[0]:
                 errors.append(f"mode change rejected: {filename}")
             if data == original:
@@ -574,10 +613,9 @@ def probe_interpreter(interpreter: str, home: Path) -> dict[str, object]:
 
 
 def is_commit(root: Path, sha: str) -> bool:
-    if any(name.startswith("GIT_") for name in os.environ):
-        raise ValueError("Git environment overrides are forbidden")
     found = subprocess.run(
-        ["git", "-C", str(root), "cat-file", "-t", sha],
+        git_command("-C", str(root), "cat-file", "-t", sha),
+        check=False,
         capture_output=True,
         text=True,
         timeout=60,
@@ -585,11 +623,54 @@ def is_commit(root: Path, sha: str) -> bool:
     return found.returncode == 0 and found.stdout.strip() == "commit"
 
 
-def owned_hashes(checkout: Path, ref: str, base: str, files: list[str]) -> dict[str, str]:
-    """Tracked set equals the owned set; every owned file is clean 100644 UTF-8 text."""
-    tracked = set(
-        filter(None, git(checkout, "ls-tree", "-rz", "--name-only", ref).decode().split("\0"))
+def tree_entries(checkout: Path, ref: str, *, trees: bool = False) -> dict[str, tuple[str, str, str]]:
+    """One recursive listing of a commit: path -> (mode, kind, object id).
+
+    With `trees`, directories are listed too, so an owned name that is a directory in
+    that commit is seen as one instead of as an absent path.
+    """
+    entries: dict[str, tuple[str, str, str]] = {}
+    for entry in git(checkout, "ls-tree", "-rtz" if trees else "-rz", ref).split(b"\0"):
+        if entry:
+            metadata, name = entry.split(b"\t", 1)
+            mode, kind, sha = metadata.decode().split()
+            entries[name.decode()] = (mode, kind, sha)
+    return entries
+
+
+def blob_bytes(checkout: Path, blobs: set[str]) -> dict[str, bytes]:
+    """Exact Git blob bytes, read by one `cat-file --batch` instead of one process each."""
+    ordered = sorted(blobs)
+    output = git(
+        checkout, "cat-file", "--batch", stdin="".join(sha + "\n" for sha in ordered).encode()
     )
+    result: dict[str, bytes] = {}
+    offset = 0
+    for sha in ordered:
+        end = output.index(b"\n", offset)
+        header = output[offset:end].decode().split()
+        if len(header) != 3 or header[0] != sha or header[1] != "blob":
+            raise ValueError("expected Git blob: " + sha)
+        start = end + 1
+        offset = start + int(header[2])
+        if output[offset:offset + 1] != b"\n":
+            raise ValueError("truncated Git blob: " + sha)
+        result[sha] = output[start:offset]
+        offset += 1
+    if offset != len(output):
+        raise ValueError("unexpected Git batch output")
+    return result
+
+
+def owned_hashes(checkout: Path, ref: str, base: str, files: list[str]) -> dict[str, str]:
+    """Tracked set equals the owned set; every owned file is clean 100644 UTF-8 text.
+
+    Each commit is listed once and every blob is read through one batch, so the cost
+    no longer grows by several Git processes per owned file. Every per-file check
+    (path, mode, kind, working bytes, UTF-8, NUL, base mode) is unchanged.
+    """
+    current = tree_entries(checkout, ref)
+    tracked = set(current)
     if tracked - set(files):
         raise ValueError("unowned plugin tracked files: " + repr(sorted(tracked - set(files))))
     if set(files) - tracked:
@@ -600,26 +681,33 @@ def owned_hashes(checkout: Path, ref: str, base: str, files: list[str]) -> dict[
     # No ignored-path exemption: `--others` without exclude rules lists ignored files too.
     if untracked := [p for p in git(checkout, "ls-files", "--others", "-z").decode().split("\0") if p]:
         raise ValueError("unowned plugin untracked or ignored files: " + repr(untracked))
+    previous = tree_entries(checkout, base, trees=True)
+    contents = blob_bytes(
+        checkout,
+        {current[name][2] for name in files if current[name][1] == "blob"}
+        | {previous[name][2] for name in files if name in previous and previous[name][1] == "blob"},
+    )
     hashes: dict[str, str] = {}
     for name in sorted(files):
         target = regular_path(checkout, name)
-        metadata, actual = git(checkout, "ls-tree", "-z", ref, "--", name).split(b"\0")[0].split(b"\t", 1)
-        mode, kind, blob = metadata.decode().split()
-        if mode != "100644" or kind != "blob" or actual.decode() != name:
+        mode, kind, blob = current[name]
+        if mode != "100644" or kind != "blob":
             raise ValueError("unsupported plugin mode: " + name)
         if target.stat().st_mode & 0o111:
             raise ValueError("plugin executable rejected: " + name)
         data = target.read_bytes()
-        if data != git(checkout, "cat-file", "blob", blob):
+        if data != contents[blob]:
             raise ValueError("plugin bytes differ: " + name)
         data.decode("utf-8")
         if b"\0" in data:
             raise ValueError("plugin binary rejected: " + name)
-        if old := git(checkout, "ls-tree", "-z", base, "--", name).split(b"\0")[0]:
-            old_metadata = old.split(b"\t", 1)[0].decode().split()
-            original = git(checkout, "cat-file", "blob", old_metadata[2])
+        if name in previous:
+            old_mode, old_kind, old_blob = previous[name]
+            if old_mode != "100644" or old_kind != "blob":
+                raise ValueError("unsupported plugin base mode/binary: " + name)
+            original = contents[old_blob]
             original.decode("utf-8")
-            if old_metadata[:2] != ["100644", "blob"] or b"\0" in original:
+            if b"\0" in original:
                 raise ValueError("unsupported plugin base mode/binary: " + name)
         hashes[name] = hashlib.sha256(data).hexdigest()
     return hashes
@@ -677,12 +765,20 @@ def verify_plugins(root: Path, manifest: Path, *, probe: bool = True) -> dict[st
         inputs = plugin_inputs(root, manifest)
     except (ValueError, KeyError, OSError) as exc:
         return {"status": "failed", "reason": str(exc)}
+    names = sorted(expected)
     with tempfile.TemporaryDirectory(prefix="fork-probe-") as temporary:
         homes = Path(temporary).resolve()
-        plugins = {
-            name: verify_plugin(root, expected[name], inputs[name], homes / name if probe else None)
-            for name in sorted(expected)
-        }
+        # Repositories are independent and nearly all of their cost is waiting on Git and
+        # interpreter children, so each is checked on its own thread. Every result is
+        # still collected and reported per repository.
+        with ThreadPoolExecutor(max_workers=max(len(names), 1)) as pool:
+            checked = pool.map(
+                lambda name: verify_plugin(
+                    root, expected[name], inputs[name], homes / name if probe else None
+                ),
+                names,
+            )
+            plugins = dict(zip(names, checked))
     report: dict[str, object] = {"status": "passed", "plugins": plugins}
     if failed := sorted(name for name, item in plugins.items() if item["status"] != "passed"):
         report.update(status="failed", reason="plugin verification failed: " + repr(failed))
@@ -777,13 +873,18 @@ def isolated_env(home: Path) -> dict[str, str]:
     }
 
 
-def run_tests(root: Path, env: dict[str, str], tests: list[str]) -> int:
+def run_tests(
+    root: Path, env: dict[str, str], tests: list[str], output: IO[bytes] | None = None
+) -> int:
+    """One canonical runner call; its output goes to `output`, or else to stderr."""
+    target = sys.stderr if output is None else output
     return subprocess.run(
         ["bash", "scripts/run_tests.sh", "--scratch-directory", env["TMPDIR"], *tests],
         cwd=root,
         env=env,
-        stdout=sys.stderr,
-        stderr=sys.stderr,
+        stdout=target,
+        stderr=target,
+        check=False,
     ).returncode
 
 
@@ -825,6 +926,16 @@ def file_timeout(value: str) -> float:
             f"expected a finite number > 0, got {value!r}"
         )
     return number
+
+
+def suite_workers(requested: int | None) -> int:
+    """How many plugin suite calls run at once: the canonical runner's worker budget.
+
+    That is the explicit `--test-workers` value, else the runner's own default
+    (`os.cpu_count() or 4` in run_tests_parallel.py); ambient HERMES_TEST_WORKERS never
+    reaches the runner, so it is not read here either.
+    """
+    return requested if requested is not None else os.cpu_count() or 4
 
 
 def runner_controls(
@@ -935,17 +1046,22 @@ def other_host_skip(case: ElementTree.Element, message: str) -> bool:
     )
 
 
-def junit_results(xml: Path, stem: str) -> dict[str, int]:
-    """Outcome counts from one pytest JUnit file that names only the selected test file."""
+def junit_root(xml: Path) -> ElementTree.Element:
+    """The root element of one pytest JUnit file, which must be a regular file."""
     try:
         if not stat.S_ISREG(os.lstat(xml).st_mode):
             raise ValueError("invalid JUnit result: not a regular file")
     except FileNotFoundError:
         raise ValueError("missing JUnit result: " + str(xml)) from None
     try:
-        tree = ElementTree.parse(xml).getroot()
+        return ElementTree.parse(xml).getroot()
     except (ElementTree.ParseError, OSError) as exc:
         raise ValueError("invalid JUnit result: " + str(exc)) from None
+
+
+def junit_results(xml: Path, stem: str) -> dict[str, int]:
+    """Outcome counts from one pytest JUnit file that names only the selected test file."""
+    tree = junit_root(xml)
     suites = [tree] if tree.tag == "testsuite" else list(tree) if tree.tag == "testsuites" else []
     if not suites or any(suite.tag != "testsuite" for suite in suites):
         raise ValueError("invalid JUnit result: no pytest test suite")
@@ -1038,13 +1154,165 @@ def suite_arguments(
     ]
 
 
-def run_plugin_suites(
-    root: Path, plugins: dict[str, object], resource: Path | None, receipts: Path,
-    home: Path, controls: list[str],
-) -> dict[str, dict[str, object]]:
-    """Run every owned suite of every verified repository, serially, from staged bytes."""
+# Long suites run as several pytest processes, each with one exact share of the file
+# (tests/forked/pytest_chunks.py). The plan names them; see FORK-CONTRACT.md, Test chunks.
+CHUNK_PLAN = "test-chunks.json"
+CHUNK_PLUGIN = "tests.forked.pytest_chunks"
+CHUNK_NODE_PROPERTY = "fork_chunk_node"
+
+
+class ChunkPlan(NamedTuple):
+    """Chunk counts of long candidate files and of long owned suites per repository."""
+
+    host: dict[str, int]
+    plugins: dict[str, dict[str, int]]
+
+
+class SuiteCall(NamedTuple):
+    """One call of the suite pool: a plugin suite file, or one chunk of a long file.
+
+    `repository` is None for a candidate file; only its chunks run in the pool, the
+    rest of the host half stays in the one host runner call."""
+
+    repository: str | None
+    file: str
+    chunk: tuple[int, int] | None
+
+
+def chunk_count(value: object) -> int:
+    if isinstance(value, bool) or not isinstance(value, int) or value < 2:
+        raise ValueError(f"test chunk count must be an integer of at least 2, got {value!r}")
+    return value
+
+
+def chunk_plan(root: Path) -> ChunkPlan:
+    """The committed plan. Without the file every suite runs whole, as one process."""
+    source = root / DOC / CHUNK_PLAN
+    if not source.is_file():
+        return ChunkPlan({}, {})
+    data = decode(source.read_bytes())
+    if set(data) != {"host", "plugins"}:
+        raise ValueError("test chunk plan holds exactly host and plugins")
+    return ChunkPlan(
+        {path(name): chunk_count(count) for name, count in obj(data["host"]).items()},
+        {
+            string(repository): {
+                path(name): chunk_count(count) for name, count in obj(files).items()
+            }
+            for repository, files in obj(data["plugins"]).items()
+        },
+    )
+
+
+def stale_chunks(plan: ChunkPlan, host: list[str], plugins: dict[str, object]) -> list[str]:
+    """Plan entries that name no selected suite: a renamed or removed suite fails loudly."""
+    stale = [name for name in plan.host if name not in host]
+    for repository, files in plan.plugins.items():
+        owned = suite_files(obj(plugins[repository])) if repository in plugins else []
+        stale.extend(f"{repository}/{name}" for name in files if name not in owned)
+    return stale
+
+
+def selected_chunks(
+    root: Path, host: list[str], plugins: dict[str, object], report: dict[str, object]
+) -> ChunkPlan:
+    """The plan for this run over the selected host files. A malformed plan, or one
+    naming no selected suite, fails structure; the suites it does name still run,
+    whole or in chunks."""
+    try:
+        plan = chunk_plan(root)
+    except ValueError as exc:
+        plan, problems = ChunkPlan({}, {}), ["invalid test chunk plan: " + str(exc)]
+    else:
+        stale = stale_chunks(plan, host, plugins)
+        problems = ["test chunk plan names no selected suite: " + repr(stale)] if stale else []
+        plan = ChunkPlan({name: n for name, n in plan.host.items() if name in host}, plan.plugins)
+    if problems:
+        report["structural_ok"] = False
+        strings(report["errors"]).extend(problems)
+    return plan
+
+
+def chunk_arguments(chunk: tuple[int, int], receipt: Path) -> list[str]:
+    return ["-p", CHUNK_PLUGIN, "--fork-chunk", f"{chunk[0]}/{chunk[1]}", "--fork-chunk-nodes", str(receipt)]
+
+
+def junit_nodes(xml: Path) -> list[str]:
+    """The node IDs one chunk's JUnit result names: one chunk tag on every test case."""
+    nodes: list[str] = []
+    for case in junit_root(xml).iter("testcase"):
+        values = [
+            prop.get("value", "")
+            for prop in case.findall("properties/property")
+            if prop.get("name") == CHUNK_NODE_PROPERTY
+        ]
+        if len(values) != 1:
+            raise ValueError("chunk result has a test case without exactly one node tag")
+        nodes.append(values[0])
+    return nodes
+
+
+def chunk_outcome(calls: list[dict[str, object]]) -> tuple[dict[str, int], list[str]]:
+    """Merged counts of one chunked file, and why its chunks do not cover it exactly.
+
+    Every chunk call must pass on its own. Together they pass only when every chunk
+    collected the same node list, kept exactly its I/N share of it, and the JUnit
+    results name each collected node exactly once."""
+    merged = dict.fromkeys(RESULT_COUNTS, 0)
+    shares = sorted(tuple(cast(list[int], call["chunk"])) for call in calls)
+    problems: list[str] = []
+    if not shares or shares != [(index, shares[0][1]) for index in range(1, shares[0][1] + 1)]:
+        problems.append("chunk calls do not run every share exactly once")
+    inventories: list[list[str]] = []
+    ran: list[str] = []
+    for call in calls:
+        index, count = cast(list[int], call["chunk"])
+        for key, value in cast(dict[str, int], call.get("results") or {}).items():
+            merged[key] += value
+        if call["status"] != "passed":
+            problems.append(f"chunk {index}/{count}: {call.get('reason', 'failed')}")
+        try:
+            receipt = decode(Path(string(call["nodes"])).read_bytes())
+            if set(receipt) != {"chunk", "collected", "selected"} or receipt["chunk"] != [index, count]:
+                raise ValueError("chunk receipt does not match its call")
+            collected, selected = strings(receipt["collected"]), strings(receipt["selected"])
+            if selected != collected[index - 1 :: count]:
+                raise ValueError("kept tests are not its share")
+            nodes = junit_nodes(Path(string(call["junit"])))
+            if sorted(nodes) != sorted(selected):
+                raise ValueError("results do not name exactly its share")
+        except (ValueError, KeyError, OSError) as exc:
+            problems.append(f"chunk {index}/{count}: {exc}")
+            continue
+        inventories.append(collected)
+        ran.extend(nodes)
+    if any(inventory != inventories[0] for inventory in inventories):
+        problems.append("chunks collected different tests")
+    elif inventories and len(inventories) == len(calls) and sorted(ran) != sorted(inventories[0]):
+        problems.append("chunk results do not name every collected test exactly once")
+    return merged, problems
+
+
+SuiteResults = tuple[dict[str, dict[str, object]], dict[str, list[dict[str, object]]]]
+
+
+def run_suites(
+    root: Path, plugins: dict[str, object], plan: ChunkPlan, manifest: Path,
+    resource: Path | None, receipts: Path, home: Path, controls: list[str], workers: int,
+) -> SuiteResults:
+    """Run every owned suite of every verified repository from staged bytes, and every
+    chunk of a planned candidate file.
+
+    Each call is one canonical runner call with its own interpreter, HOME, scratch root,
+    evidence directory and JUnit result. Calls share no writable state, so up to
+    `workers` of them run at once; the runner output of each call is kept in its
+    evidence directory and copied whole to stderr when the call ends. Returns the
+    plugin report per repository and the chunk calls per planned candidate file.
+    """
     results: dict[str, dict[str, object]] = {}
     evidence = Path(tempfile.mkdtemp(prefix="plugin-suites-", dir=receipts))
+    host_evidence = Path(tempfile.mkdtemp(prefix="host-chunks-", dir=receipts))
+    staged_suites: dict[str, tuple[dict[str, object], Path, list[str]]] = {}
     for name in sorted(plugins):
         plugin = obj(plugins[name])
         staged = home / "staged" / name
@@ -1054,65 +1322,213 @@ def run_plugin_suites(
             results[name] = {"status": "failed", "reason": str(exc), "invocations": []}
             continue
         seal(staged)
-        invocations: list[dict[str, object]] = []
-        files = suite_files(plugin)
+        staged_suites[name] = (plugin, staged, suite_files(plugin))
+    log_lock = threading.Lock()
+
+    def shares(count: int | None) -> list[tuple[int, int] | None]:
+        return [None] if count is None else [(index, count) for index in range(1, count + 1)]
+
+    labels: dict[SuiteCall, str] = {}
+    for name, (_, _, files) in staged_suites.items():
         for index, filename in enumerate(files):
-            call = evidence / name / f"{index:02d}-{PurePosixPath(filename).stem}"
-            call.mkdir(parents=True)
-            record: dict[str, object] = {"file": filename, "test_python": plugin["test_python"]}
-            try:
-                arguments = suite_arguments(name, plugin, filename, staged, resource, call)
-            except ValueError as exc:
-                invocations.append({**record, "status": "failed", "reason": str(exc)})
-                continue
-            env = isolated_env(home / "suites" / name / call.name)
-            env["HERMES_PYTHON"] = string(plugin["test_python"])
-            tests = [str(staged / filename), *controls, "--", *arguments]
-            argv = ["bash", "scripts/run_tests.sh", "--scratch-directory", env["TMPDIR"], *tests]
-            # `call` is a fresh directory: any result read below was written by this child.
-            code = run_tests(root, env, tests)
-            counts, problems = required_outcome(
-                code, call / "junit.xml", PurePosixPath(filename).stem
+            for chunk in shares(plan.plugins.get(name, {}).get(filename)):
+                label = f"{index:02d}-{PurePosixPath(filename).stem}"
+                labels[SuiteCall(name, filename, chunk)] = (
+                    label if chunk is None else f"{label}-{chunk[0]}of{chunk[1]}"
+                )
+    # The ordinal keeps two planned files with one name in different directories apart.
+    for ordinal, (filename, count) in enumerate(plan.host.items()):
+        for index in range(1, count + 1):
+            labels[SuiteCall(None, filename, (index, count))] = (
+                f"{ordinal:02d}-{PurePosixPath(filename).stem}-{index}of{count}"
             )
-            outcome: dict[str, object] = {"status": "failed" if problems else "passed"}
-            if problems:
-                outcome["reason"] = "; ".join(problems)
-            invocations.append({
-                **record, "argv": argv, "junit": str(call / "junit.xml"), "exit": code,
-                "results": counts, **outcome,
-            })
+
+    def invoke(call: SuiteCall) -> dict[str, object]:
+        label = labels[call]
+        record: dict[str, object] = {"file": call.file}
+        if call.chunk is not None:
+            record["chunk"] = list(call.chunk)
+        if call.repository is None:
+            directory = host_evidence / label
+            directory.mkdir(parents=True)
+            env = isolated_env(home / "host-chunks" / label)
+            result = directory / host_junit_name(call.file)
+            target = call.file
+            arguments = external_test_options(manifest, resource, receipts, directory)[1:]
+        else:
+            plugin, staged, _ = staged_suites[call.repository]
+            directory = evidence / call.repository / label
+            directory.mkdir(parents=True)
+            try:
+                arguments = suite_arguments(
+                    call.repository, plugin, call.file, staged, resource, directory
+                )
+            except ValueError as exc:
+                return {**record, "status": "failed", "reason": str(exc)}
+            env = isolated_env(home / "suites" / call.repository / label)
+            env["HERMES_PYTHON"] = string(plugin["test_python"])
+            result = directory / "junit.xml"
+            target = str(staged / call.file)
+        record["test_python"] = env["HERMES_PYTHON"]
+        if call.chunk is not None:
+            record["nodes"] = str(directory / "nodes.json")
+            arguments = [*arguments, *chunk_arguments(call.chunk, directory / "nodes.json")]
+        tests = [target, *controls, "--", *arguments]
+        argv = ["bash", "scripts/run_tests.sh", "--scratch-directory", env["TMPDIR"], *tests]
+        log = directory / "runner.log"
+        # `directory` is fresh: any result read below was written by this child.
+        with log.open("wb") as output:
+            code = run_tests(root, env, tests, output)
+        with log_lock:
+            owner = "plugin suite " + call.repository if call.repository else "host chunk"
+            sys.stderr.write(f"=== {owner} {call.file} {label} (exit {code}) ===\n")
+            sys.stderr.write(log.read_text(encoding="utf-8-sig", errors="replace"))
+            sys.stderr.flush()
+        # Host files hold per-OS platforms() pairs; see required_outcome.
+        counts, problems = required_outcome(
+            code, result, PurePosixPath(call.file).stem, platform_skips=call.repository is None
+        )
+        outcome: dict[str, object] = {"status": "failed" if problems else "passed"}
+        if problems:
+            outcome["reason"] = "; ".join(problems)
+        return {
+            **record, "argv": argv, "junit": str(result), "log": str(log),
+            "exit": code, "results": counts, **outcome,
+        }
+
+    def order(call: SuiteCall) -> tuple[int, int]:
+        # The runner's test count underestimates real audio decoding and vault
+        # setup. Run them just after the chunks so neither ends the run alone.
+        source = root / call.file if call.repository is None else (
+            staged_suites[call.repository][1] / call.file
+        )
+        tests = source.read_text(encoding="utf-8-sig").count("def test_")
+        costly = (call.repository, call.file) in {
+            ("hermes-parakeet-transcription", "tests/test_parakeet.py"),
+            ("hermes-browser-credentials", "tests/test_browser_credentials.py"),
+        }
+        return (-(call.chunk[1] if call.chunk else int(costly)), -tests)
+
+    calls = sorted(labels, key=order)
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        started = {call: pool.submit(invoke, call) for call in calls}
+        finished = {call: started[call].result() for call in calls}
+    for name, (plugin, staged, files) in staged_suites.items():
+        invocations = [finished[call] for call in calls if call.repository == name]
         report: dict[str, object] = {"status": "passed", "invocations": invocations}
         if not files:
             report.update(status="failed", reason="no owned test suite")
         elif any(item["status"] != "passed" for item in invocations):
             report["status"] = "failed"
+        chunked: dict[str, object] = {}
+        for filename in (f for f in files if f in plan.plugins.get(name, {})):
+            merged, problems = chunk_outcome(
+                [finished[call] for call in calls if call[:2] == (name, filename)]
+            )
+            chunked[filename] = {"results": merged, **({"reason": "; ".join(problems)} if problems else {})}
+            if problems:
+                report.update(status="failed", reason=f"{filename}: " + "; ".join(problems))
+        if chunked:
+            report["chunks"] = chunked
         if stage_changed(plugin, staged):
             report.update(status="failed", reason="staged plugin bytes changed during tests")
         release(staged)
         results[name] = report
-    return results
+    host = {
+        filename: [finished[call] for call in calls if call[:2] == (None, filename)]
+        for filename in plan.host
+    }
+    return dict(sorted(results.items())), host
 
 
 def host_outcome(
-    root: Path, selectors: list[str], code: int, junit: Path | None
+    root: Path, selectors: list[str], files: list[str], planned: dict[str, int], code: int,
+    junit: Path | None, chunks: dict[str, list[dict[str, object]]],
 ) -> tuple[dict[str, dict[str, object]], list[str]]:
-    """Per-file host results. Exactly the runner-selected files must each leave one result."""
-    files = host_files(root, selectors)
+    """Per-file host results. Exactly the runner-selected files must each leave one result,
+    from the host runner call or, for a planned file, from all of its chunk calls.
+
+    `files` is the selection taken before any test started, and it alone decides which
+    results are required: a file that moves or vanishes during testing keeps its verdict,
+    and the changed selection fails the run."""
     problems = [f"runner exit {code}"] if code else []
     if junit is None:
         return {}, problems
     if not files:
         problems.append("no host test files selected")
-    expected = {host_junit_name(name) for name in files}
+    if (now := host_files(root, selectors)) != files:
+        problems.append(
+            "host test files changed during tests: " + repr(sorted(set(files) ^ set(now)))
+        )
+    if set(chunks) != set(planned):
+        problems.append(
+            "host chunk calls do not match the plan: " + repr(sorted(set(chunks) ^ set(planned)))
+        )
+    expected = {host_junit_name(name) for name in files if name not in planned}
     if unexpected := sorted({p.name for p in junit.iterdir()} - expected):
         problems.append("unexpected host JUnit result: " + repr(unexpected))
     results: dict[str, dict[str, object]] = {}
     for name in files:
-        xml = junit / host_junit_name(name)
-        counts, found = required_outcome(0, xml, PurePosixPath(name).stem, platform_skips=True)
-        results[name] = {"junit": str(xml), **(counts or {})}
+        if name in planned:
+            calls = chunks.get(name, [])
+            counts, found = chunk_outcome(calls)
+            results[name] = {"chunks": [call["junit"] for call in calls], **counts}
+        else:
+            xml = junit / host_junit_name(name)
+            counts, found = required_outcome(0, xml, PurePosixPath(name).stem, platform_skips=True)
+            results[name] = {"junit": str(xml), **(counts or {})}
         problems.extend(f"{name}: {problem}" for problem in found)
     return results, problems
+
+
+def run_host_tests(
+    root: Path, env: dict[str, str], tests: list[str], selectors: list[str],
+    files: list[str], planned: dict[str, int], junit: Path | None, home: Path, *, run: bool,
+    pool: Future[SuiteResults] | None,
+) -> tuple[dict[str, object], int]:
+    """The host half: one canonical runner call under the gate interpreter, attributed
+    apart from every plugin suite, plus the chunk calls of planned files that the suite
+    pool runs. `files` is the selection taken before either started. `run` is false when
+    plugin verification failed."""
+    host: dict[str, object] = {
+        "argv": ["bash", "scripts/run_tests.sh", "--scratch-directory", env["TMPDIR"], *tests],
+        "test_python": env["HERMES_PYTHON"],
+        "selectors": selectors,
+        "files": files,
+        "junit_directory": None if junit is None else str(junit),
+    }
+    try:
+        host["interpreter"] = probe_interpreter(env["HERMES_PYTHON"], home / "host-probe")
+    except ValueError as exc:
+        host["interpreter"] = {"status": "failed", "reason": str(exc)}
+    if run:
+        # With every selected file planned, the chunk calls are the whole host half, and
+        # a runner call left with no file would fail as an empty selection. An empty
+        # selection still makes the runner call, and fails.
+        if files and set(files) <= set(planned):
+            host["argv"], host_exit = None, 0
+        else:
+            host_exit = run_tests(root, env, tests)
+        chunks = {} if pool is None else pool.result()[1]
+        if chunks:
+            host["chunks"] = chunks
+        results, problems = host_outcome(
+            root, selectors, files, planned, host_exit, junit, chunks
+        )
+    else:
+        host_exit, results, problems = 1, {}, ["not run: plugin verification failed"]
+    host["exit"] = host_exit
+    host["results"] = results
+    if "status" in obj(host["interpreter"]):
+        problems.insert(0, string(obj(host["interpreter"])["reason"]))
+    if problems:
+        host.update(status="failed", reason="; ".join(problems))
+    elif junit is None:
+        # Native runs without --fork-plugins have no caller-owned receipt location.
+        host.update(status="not_checked", reason="host JUnit needs --fork-plugins")
+    else:
+        host["status"] = "passed"
+    return host, host_exit
 
 
 def preflight(root: Path, env: dict[str, str]) -> dict[str, object]:
@@ -1396,45 +1812,38 @@ def main() -> int:
             if junit is not None and args.fork_plugins is not None and receipts is not None
             else []
         )
-        tests = [*selectors, *controls, *extra]
-        # The host half: the gate interpreter, attributed apart from every plugin suite.
-        host: dict[str, object] = {
-            "argv": ["bash", "scripts/run_tests.sh", "--scratch-directory", env["TMPDIR"], *tests],
-            "test_python": env["HERMES_PYTHON"],
-            "selectors": selectors,
-            "files": host_files(root, selectors),
-            "junit_directory": None if junit is None else str(junit),
-        }
-        try:
-            host["interpreter"] = probe_interpreter(env["HERMES_PYTHON"], home / "host-probe")
-        except ValueError as exc:
-            host["interpreter"] = {"status": "failed", "reason": str(exc)}
-        if external["status"] != "failed":
-            host_exit = run_tests(root, env, tests)
-            results, problems = host_outcome(root, selectors, host_exit, junit)
-        else:
-            host_exit, results, problems = 1, {}, ["not run: plugin verification failed"]
-        host["exit"] = host_exit
-        host["results"] = results
-        if "status" in obj(host["interpreter"]):
-            problems.insert(0, string(obj(host["interpreter"])["reason"]))
-        if problems:
-            host.update(status="failed", reason="; ".join(problems))
-        elif junit is None:
-            # Native runs without --fork-plugins have no caller-owned receipt location.
-            host.update(status="not_checked", reason="host JUnit needs --fork-plugins")
-        else:
-            host["status"] = "passed"
+        # Frozen before either the host runner or the suite pool starts; see host_outcome.
+        files = host_files(root, selectors)
+        plan = (
+            selected_chunks(root, files, obj(external["plugins"]), report)
+            if junit is not None else ChunkPlan({}, {})
+        )
+        # A planned file runs only as its chunk calls; the runner drops --ignore'd files.
+        tests = [*selectors, *controls, *extra, *(f"--ignore={name}" for name in plan.host)]
+        with ThreadPoolExecutor(max_workers=1) as background:
+            # The suite pool shares no writable state with the host runner call: it has
+            # its own staged trees, homes, scratch roots and evidence directories. So it
+            # runs beside the host runner instead of after it.
+            suite_pool = (
+                background.submit(
+                    run_suites, root, obj(external["plugins"]), plan, args.fork_plugins,
+                    args.fork_resource_root, receipts, home / "plugin-suites", controls,
+                    suite_workers(args.test_workers),
+                )
+                if passed and args.fork_plugins is not None and receipts is not None
+                else None
+            )
+            host, host_exit = run_host_tests(
+                root, env, tests, selectors, files, plan.host, junit, home,
+                run=external["status"] != "failed", pool=suite_pool,
+            )
+            suites = None if suite_pool is None else suite_pool.result()[0]
         report["host_tests"] = host
         report["host_test_exit"] = host_exit
         report["test_exit"] = host_exit
         if host_exit == 0 and host["status"] == "failed":
             report["test_exit"] = 1
-        if passed and receipts is not None:
-            suites = run_plugin_suites(
-                root, obj(external["plugins"]), args.fork_resource_root, receipts,
-                home / "plugin-suites", controls,
-            )
+        if suites is not None:
             report["plugin_tests"] = suites
             if report["test_exit"] == 0 and any(
                 item["status"] != "passed" for item in suites.values()
