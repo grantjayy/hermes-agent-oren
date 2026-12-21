@@ -24,10 +24,14 @@ from tools.builtin.files.search import (
     _missing_session_cwd_error,
     _FILE_ROW_MARK,
     _MATCH_LINE_RE,
+    _PERMISSION_SEARCH_HINT,
     _OUTPUT_MODE_FLAGS,
+    _is_permission_only_error,
     _parse_search_context_line,
     _parse_search_output,
     _pattern_has_regex_newline,
+    _prepend_skipped_paths_warning,
+    _skipped_fields,
     _split_tool_diagnostics,
 )
 from tools.results import get_max_bytes
@@ -706,9 +710,10 @@ class LocalSearcher(Searcher):
             argv,
             cwd=scoped_common or spawn_cwd,
             max_lines=limit + 1,
-            merge_stderr=False,
+            merge_stderr=True,
             skip_records=offset,
             is_record=_listing_entry,
+            row_mark=_FILE_ROW_MARK,
         )
         if outcome.reason is _StopReason.INTERRUPTED:
             return SearchResult(
@@ -718,7 +723,9 @@ class LocalSearcher(Searcher):
             exit_code = 0
         else:
             exit_code = outcome.result.exit_code
-        if exit_code not in (0, 1, 124):
+        diagnostics, payload = _split_tool_diagnostics(outcome.result.stdout, row_mark=_FILE_ROW_MARK)
+        skip = _skipped_fields(diagnostics) if _is_permission_only_error(diagnostics) else {}
+        if exit_code not in (0, 1, 124) and not (exit_code == 2 and skip):
             if order == "modified":
                 return SearchResult(
                     error=(
@@ -727,7 +734,10 @@ class LocalSearcher(Searcher):
                     )
                 )
             return SearchResult(error="File search failed while running ripgrep.")
-        files = [line for line in outcome.result.stdout.splitlines() if line]
+        files = payload.split("\n") if payload else []
+        warning = _prepend_skipped_paths_warning(skip, None) if skip else None
+        if exit_code == 2 and warning and not files:
+            warning = f"{warning} {_PERMISSION_SEARCH_HINT}"
         if scoped_common:
             files = [
                 item
@@ -742,6 +752,8 @@ class LocalSearcher(Searcher):
             limit_reason="search_timeout"
             if outcome.reason is _StopReason.TIMEOUT
             else None,
+            warning=warning,
+            **skip,
         )
         return _bounded_page(
             listing,

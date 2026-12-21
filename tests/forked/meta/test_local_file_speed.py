@@ -2275,6 +2275,7 @@ def _exercise_files_search_timeout_marks_truncation(
         merge_stderr: bool,
         skip_records: int,
         is_record: Callable[[str], bool],
+        row_mark: str = "",
     ):
         return native_runner(
             argv,
@@ -2284,6 +2285,7 @@ def _exercise_files_search_timeout_marks_truncation(
             merge_stderr=merge_stderr,
             skip_records=skip_records,
             is_record=is_record,
+            row_mark=row_mark,
         )
 
     monkeypatch.setattr(module.subprocess, "Popen", stalled)
