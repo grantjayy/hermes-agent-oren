@@ -1526,6 +1526,23 @@ def test_filename_modified_order_and_live_cwd(local_owner, tmp_path: Path):
     assert result.files == [str(newer), str(older)]
 
 
+def test_filename_discovery_lists_matching_directories_and_pages_exactly(local_owner, tmp_path: Path, monkeypatch):
+    owner, _env, _module = local_owner
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    (tmp_path / ".gitignore").write_text("ignored-hit/\n", encoding="utf-8")
+    for name in ("a-hit", "b-hit/c-hit", ".hidden-hit", "ignored-hit", "skip"):
+        (tmp_path / name).mkdir(parents=True)
+    for name in ("d-hit", "skip/e-hit"):
+        (tmp_path / name).write_text("x\n", encoding="utf-8")
+    whole = owner.search("*-hit", path=str(tmp_path), target="files", limit=50)
+    monkeypatch.setattr(owner.shell, "run", lambda *_a, **_k: pytest.fail("shell spawned"))
+    pages = [owner.search("*-hit", path=str(tmp_path), target="files", limit=2, offset=n) for n in (0, 2, 4)]
+    dirs = [str(tmp_path / name) for name in ("a-hit", "b-hit", "b-hit/c-hit")]
+    assert whole.files[:3] == dirs and sorted(whole.files[3:]) == [str(tmp_path / "d-hit"), str(tmp_path / "skip/e-hit")]
+    assert [row for page in pages for row in page.files] == whole.files and whole.total_count == 5
+    assert [page.next_offset for page in pages[:2]] == [2, 4] and not pages[2].truncated
+
+
 def test_unresolvable_rg_returns_native_error(local_owner, tmp_path: Path, monkeypatch):
     owner, _env, _module = local_owner
     monkeypatch.setattr(owner.shell, "resolve_command", lambda _command: None)

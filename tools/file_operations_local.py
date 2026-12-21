@@ -6,8 +6,10 @@ from __future__ import annotations
 from contextvars import ContextVar
 from dataclasses import dataclass
 from enum import StrEnum
+import fnmatch
 import os
 import posixpath
+import shutil
 import select
 import subprocess
 import sys
@@ -72,6 +74,13 @@ class _LocalSearchPage(SearchResult):
 _multi_path_children: ContextVar[Optional[list[SearchResult]]] = ContextVar(
     "local_file_speed_multi_path_children", default=None
 )
+
+# Upstream bounds its ``find`` directory supplement with this timeout (tools/builtin/files/search.py,
+# ``_search_directories_with_find``); the native walk that replaces it keeps the same bound.
+_DIRECTORY_WALK_TIMEOUT = 30
+# Upstream's ``git check-ignore`` timeout for the same supplement (``_filter_gitignored_paths``).
+_GIT_IGNORE_TIMEOUT = 10
+
 
 def continuation_hint(result: SearchResult, offset: int, limit: int) -> str:
     """The ``_hint`` value for a truncated ``search_files`` result.  Local pages
@@ -312,6 +321,7 @@ class LocalSearcher(Searcher):
         skip_records: int = 0,
         is_record: Callable[[str], bool] = _listing_entry,
         row_mark: str = "",
+        budget: Optional[int] = None,
     ) -> _LocalRgOutcome:
         stderr_mode = (subprocess.PIPE if row_mark else subprocess.STDOUT) if merge_stderr else subprocess.DEVNULL
         proc = subprocess.Popen(
@@ -340,7 +350,8 @@ class LocalSearcher(Searcher):
         # than the whole budget (impossible for rg's --max-columns 2000 content
         # under the default budget) ends the page with honest no-progress guidance.
         pending = bytearray()
-        budget = get_max_bytes()
+        # A filename page that already holds directory rows passes the budget those rows left.
+        budget = get_max_bytes() if budget is None else budget
         reason = _StopReason.EOF
         skipped = 0
         deadline = time.monotonic() + timeout
@@ -706,14 +717,61 @@ class LocalSearcher(Searcher):
         if refusal:
             return SearchResult(error=refusal)
         argv.extend(command_roots)
+        # ``rg --files`` lists files only. Like upstream, a single-root discovery search also lists
+        # matching directories (#54347). They come first, in a fixed walk order, so one offset
+        # continues across directories and files without skipping or repeating a row. Exact
+        # modification-time order keeps ripgrep's file-only listing: merging directories into it
+        # would need every earlier file's time, which the bounded page never reads.
+        directories: list[str] = []
+        if isinstance(path, str) and order != "modified":
+            root = os.path.normpath(path if os.path.isabs(path) else os.path.join(spawn_cwd, path))
+            pruned = {os.path.normpath(absolute) for _root, _relative, absolute in exclusions}
+            directories, walk_reason = self._matching_directories(glob, path, root, pruned)
+            if walk_reason is _StopReason.INTERRUPTED:
+                return SearchResult(
+                    error="Search interrupted before completion.", total_count=0
+                )
+            directories = self._without_gitignored(directories, path, root, spawn_cwd)
+            page, used = self._directory_page(directories, offset, limit)
+            remaining = max(0, len(directories) - offset)
+            clipped = len(page) < min(limit, remaining)
+            if walk_reason is _StopReason.TIMEOUT or clipped or remaining > limit:
+                # The page ends inside the directory rows (a walk timeout, the output budget or a
+                # full page). Files follow at a later offset.
+                if walk_reason is _StopReason.TIMEOUT:
+                    stop = _StopReason.TIMEOUT
+                elif clipped:
+                    stop = _StopReason.BYTE_LIMIT
+                else:
+                    stop = _StopReason.EOF
+                listing = SearchResult(
+                    files=page,
+                    total_count=len(directories),
+                    truncated=True,
+                    limit_reason="search_timeout"
+                    if stop is _StopReason.TIMEOUT
+                    else None,
+                )
+                return _bounded_page(
+                    listing,
+                    _LocalRgOutcome(ExecuteResult("", 0), stop),
+                    offset=offset,
+                    limit=limit,
+                    delivered=len(page),
+                    paged=True,
+                )
+        else:
+            page, used = [], 0
         outcome = self._run_local_rg(
             argv,
             cwd=scoped_common or spawn_cwd,
-            max_lines=limit + 1,
+            max_lines=limit - len(page) + 1,
             merge_stderr=True,
-            skip_records=offset,
+            skip_records=max(0, offset - len(directories)),
             is_record=_listing_entry,
             row_mark=_FILE_ROW_MARK,
+            # Only a page that holds directory rows narrows ripgrep's output budget.
+            **({"budget": get_max_bytes() - used} if used else {}),
         )
         if outcome.reason is _StopReason.INTERRUPTED:
             return SearchResult(
@@ -736,7 +794,7 @@ class LocalSearcher(Searcher):
             return SearchResult(error="File search failed while running ripgrep.")
         files = payload.split("\n") if payload else []
         warning = _prepend_skipped_paths_warning(skip, None) if skip else None
-        if exit_code == 2 and warning and not files:
+        if exit_code == 2 and warning and not files and not page:
             warning = f"{warning} {_PERMISSION_SEARCH_HINT}"
         if scoped_common:
             files = [
@@ -745,9 +803,11 @@ class LocalSearcher(Searcher):
                 else posixpath.normpath(posixpath.join(scoped_common, item))
                 for item in files
             ]
+        files = page + files
         listing = SearchResult(
             files=files[:limit],
-            total_count=len(files),
+            # Rows before the page: every directory, plus the files ripgrep skipped (``_bounded_page``).
+            total_count=len(directories) + len(files) - len(page),
             truncated=len(files) > limit or outcome.reason is not _StopReason.EOF,
             limit_reason="search_timeout"
             if outcome.reason is _StopReason.TIMEOUT
@@ -763,6 +823,112 @@ class LocalSearcher(Searcher):
             delivered=len(listing.files),
             paged=True,
         )
+
+    def _matching_directories(
+        self, glob: str, shown_root: str, root: str, pruned: set[str]
+    ) -> tuple[list[str], _StopReason]:
+        """Descendant directories of *root* whose name matches *glob*, as upstream's
+        ``find -H <root> -mindepth 1 <prune dot dirs> -o -type d ! -name '.*' -name <glob>`` lists
+        them, walked natively so no shell runs: the root is followed if it is a link, no other link
+        is entered, dot-named directories and the protected macOS folders (*pruned*) are neither
+        listed nor entered, unreadable ones are skipped. Paths keep the caller's root spelling, as
+        ripgrep's do. Names are visited in sorted order, so the list is the same on every page."""
+        if "/" in glob:  # ``find -name`` never matches a pattern with a slash
+            return [], _StopReason.EOF
+        deadline = time.monotonic() + _DIRECTORY_WALK_TIMEOUT
+        prefix = shown_root.rstrip("/") or "/"
+        found: list[str] = []
+        stack = [(root, "")]
+        while stack:
+            if tool_interrupt.is_interrupted():
+                return found, _StopReason.INTERRUPTED
+            if time.monotonic() > deadline:
+                return found, _StopReason.TIMEOUT
+            directory, relative = stack.pop()
+            try:
+                with os.scandir(directory) as entries:
+                    names = sorted(
+                        entry.name
+                        for entry in entries
+                        if not entry.name.startswith(".")
+                        and entry.is_dir(follow_symlinks=False)
+                    )
+            except OSError:
+                continue
+            children = []
+            for name in names:
+                child = os.path.join(directory, name)
+                if os.path.normpath(child) in pruned:
+                    continue
+                child_relative = f"{relative}/{name}" if relative else name
+                if fnmatch.fnmatchcase(name, glob):
+                    found.append(posixpath.join(prefix, child_relative))
+                children.append((child, child_relative))
+            stack.extend(reversed(children))
+        return found, _StopReason.EOF
+
+    def _without_gitignored(
+        self, directories: list[str], shown_root: str, root: str, cwd: str
+    ) -> list[str]:
+        """Drop directories git ignores when *root* is in a git worktree, as upstream's
+        ``_filter_gitignored_paths`` does, with ``git check-ignore`` run as argv (no shell).
+        ``-c core.fsmonitor=false`` is the same security override: a searched repository's own
+        ``core.fsmonitor`` must never run (#137582). Like upstream, a git that cannot answer
+        leaves the list unfiltered."""
+        if not directories or not any(
+            os.path.exists(os.path.join(parent, ".git"))
+            for parent in (root, *self._ancestors(root))
+        ):
+            return directories
+        env = _make_run_env(self.shell.env.env)
+        git = shutil.which("git", path=env.get("PATH"))
+        if not git:
+            return directories
+        prefix = shown_root.rstrip("/") or "/"
+        absolute = {
+            shown: os.path.join(root, posixpath.relpath(shown, prefix)) for shown in directories
+        }
+        try:
+            answer = subprocess.run(
+                [git, "-c", "core.fsmonitor=false", "-C", root, "check-ignore", "--stdin"],
+                input="\n".join(absolute.values()),
+                capture_output=True,
+                check=False,
+                text=True,
+                timeout=_GIT_IGNORE_TIMEOUT,
+                cwd=cwd,
+                env=env,
+                start_new_session=True,
+            )
+        except (OSError, subprocess.SubprocessError):
+            return directories
+        ignored = set(answer.stdout.splitlines())
+        return [shown for shown in directories if absolute[shown] not in ignored]
+
+    @staticmethod
+    def _ancestors(path: str) -> list[str]:
+        parents = []
+        while (parent := os.path.dirname(path)) != path:
+            parents.append(parent)
+            path = parent
+        return parents
+
+    @staticmethod
+    def _directory_page(
+        directories: list[str], offset: int, limit: int
+    ) -> tuple[list[str], int]:
+        """The directory rows of the page at *offset*, and the output bytes they use. A row the
+        output budget cannot hold ends the page, as a refused ripgrep record does."""
+        budget = get_max_bytes()
+        page: list[str] = []
+        used = 0
+        for directory in directories[offset : offset + limit]:
+            size = len(directory.encode("utf-8")) + 1
+            if used + size > budget:
+                break
+            page.append(directory)
+            used += size
+        return page, used
 
     def _zero_match_probe(
         self, pattern: str, path: str, file_glob: Optional[str]
