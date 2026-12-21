@@ -32,6 +32,7 @@ from gateway.run_resume_evidence import ResumeEvidence, resume_evidence_history
 from gateway.turn_context import TurnContext
 from hermes_cli.config import cfg_get
 from hermes_cli.plugins_dispatch import stream_held
+from session_rules.recovery import trailing_tool_run_has_receipt
 from terminal_backends.terminal_scope import bind_terminal_task
 from utils import is_truthy_value
 
@@ -102,7 +103,7 @@ _LEDGER_PASSTHROUGH_KEYS = (
 # ``usage_window_message`` also marks a window-plan refusal for the chat rewording.
 _FAILURE_DESCRIPTOR_KEYS = (
     "auth_kind", "free_tier", "free_plan_limit", "failure_retryable", "failure_resets_at",
-    "usage_window_message", "primary_auth_failure")
+    "usage_window_message", "primary_auth_failure", "tools_may_have_run")
 
 
 def _finite_viewer_turn() -> bool:
@@ -1060,13 +1061,9 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
         self._live_resume_history = None
         if api is not None and api['history'] is not None:
             history = api['history']
-            tail = history[-1] if history else None
-            if api.get('resume_unanswered') and isinstance(tail, dict) and tail.get('role') == 'user':
-                # The door's re-run continues the row its failed attempt persisted (#115325). Only a
-                # bare user tail: a tool suffix is completed work the re-run must still see.
-                from agent.session_persistence import adopt_unanswered_turn
-                history = list(history)
-                adopt_unanswered_turn(history, api['content'], agent)
+            if api.get('resume_unanswered'):
+                from agent.session_persistence import resume_unanswered_history
+                history = resume_unanswered_history(list(history), api['content'], agent)
             self._live_resume_history = history
             return history, None, _collect_history_media_paths(history)
         # Transcript rows ({role, content, timestamp}) lose timestamps; interrupt-path agent messages
@@ -1179,7 +1176,7 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
             )
             # Real text keeps the inbound durable form (e.g. image refs, not the vision note).
             persist_override = persist_override if had_text and persist_override is not None else resumed_persist
-        elif agent_history and agent_history[-1].get("role") == "tool" and interruption_is_fresh:
+        elif trailing_tool_run_has_receipt(agent_history) and interruption_is_fresh:
             persist_override = persist_override if persist_override is not None else ctx.message
             ctx.message = (
                 "[System note: A new message has arrived. The conversation "
@@ -1225,6 +1222,18 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
         except Exception as exc:
             logger.warning("Native image attachment failed, falling back to text: %s", exc)
         return ctx.message
+
+    def _opening_prelude(self, agent, agent_history):
+        """The turn's scripted opening: onboarding's wins; otherwise a fresh approval-owned CLI
+        admission may open with its one computer observation."""
+        from gateway.session_onboarding import arm_onboarding_turn
+        prelude = arm_onboarding_turn(agent, self._approval_owner, agent_history)
+        if prelude is None and self._approval_owner and not agent_history:
+            from gateway.session_cli_turn import computer_prelude
+            from gateway.session_policy import active_policy
+            prelude = computer_prelude(self._ctx.inbound_message_id, active_policy(), getattr(agent, "tools", ()),
+                                       agent_history)
+        return prelude
 
     def _run_conversation_with_approval(self, agent, agent_history, observed_group_context,
                                         persist_user_message_override, persist_user_timestamp_override):
@@ -1273,12 +1282,7 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
                 kwargs["persist_user_display_kind"] = ctx.persist_user_display_kind
             if ctx.persist_user_display_metadata:
                 kwargs["persist_user_display_metadata"] = ctx.persist_user_display_metadata
-            from gateway.session_onboarding import arm_onboarding_turn
-            prelude = arm_onboarding_turn(agent, self._approval_owner, agent_history)
-            if prelude is None and self._approval_owner and not agent_history:
-                from gateway.session_cli_turn import computer_prelude
-                from gateway.session_policy import active_policy
-                prelude = computer_prelude(ctx.inbound_message_id, active_policy(), getattr(agent, "tools", ()), agent_history)
+            prelude = self._opening_prelude(agent, agent_history)
             if prelude is not None and _accepts_keyword(agent.run_conversation, "prelude"):
                 kwargs["prelude"] = prelude
             if persist_user_timestamp_override is not None:

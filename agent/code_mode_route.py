@@ -22,6 +22,7 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from typing import Any, Optional
 
+from session_rules.recovery import normalize_tool_call_entries
 from tools.calls import RoutedCall, bound_sandbox_session_route, sandbox_bridge_scope, sandbox_session_route
 from tools.code_execution_rpc import cell_turn_end
 from tools.registry import tool_error
@@ -78,7 +79,7 @@ class CellToolRoute:
         from tools import deferral
         from tools.connectors import is_connector_name
 
-        entries, err = deferral.normalize_tool_call_entries(tool_call_args)
+        entries, err = normalize_tool_call_entries(tool_call_args)
         if err or len(entries) != 1 or is_connector_name(entries[0]["name"]):
             return None  # the native bridge refuses or batches it as it does at the top level
         name = entries[0]["name"]

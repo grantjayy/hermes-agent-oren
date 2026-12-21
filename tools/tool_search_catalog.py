@@ -24,12 +24,8 @@ from tools.mcp.schema import mcp_prefixed_tool_name
 logger = logging.getLogger(__name__)
 
 # FORK-END tool-search-listing-groups-6
-# Reserved bridge names: a user/plugin/MCP tool may not take them (registry override
-# protection rejects such registrations).
-TOOL_SEARCH_NAME = "tool_search"
-TOOL_DESCRIBE_NAME = "tool_describe"
-TOOL_CALL_NAME = "tool_call"
-BRIDGE_TOOL_NAMES = frozenset({TOOL_SEARCH_NAME, TOOL_DESCRIBE_NAME, TOOL_CALL_NAME})
+# Reserved bridge names imported from session_rules.recovery (shared with replay matching).
+from session_rules.recovery import TOOL_CALL_NAME, TOOL_DESCRIBE_NAME, TOOL_SEARCH_NAME
 # Chars-per-token rule of thumb; 4.0 slightly underestimates (fewer false activations).
 CHARS_PER_TOKEN = 4.0
 # FORK-BEGIN provider-tool-deferral
