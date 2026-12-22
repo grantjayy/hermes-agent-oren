@@ -58,7 +58,8 @@ def repo(tmp_path):
     for name in (
         "run_tests.sh", "_activation.sh", "run_tests_parallel.py",
         "run_tests_launch.py", "run_tests_fork_child.py", "run_tests_pooled.py",
-        "run_tests/precompile.py", "run_tests/split.py", "ci/list_os_marked_tests.py",
+        "run_tests/__init__.py", "run_tests/precompile.py", "run_tests/slots.py",
+        "run_tests/split.py", "worker_slots.py", "ci/list_os_marked_tests.py",
     ):
         (root / "scripts" / name).parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(SCRIPT.parent / name, root / "scripts" / name)

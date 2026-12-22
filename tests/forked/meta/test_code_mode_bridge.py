@@ -741,8 +741,12 @@ def test_deferred_agent_loop_tools_run_through_the_session_from_a_cell(provider_
                                       "delegate_task"))
     agent = session.agent
     delegated = []
-    monkeypatch.setattr(agent, "_dispatch_delegate_task",
-                        lambda args: delegated.append(args) or json.dumps({"delegated": args["goal"]}))
+
+    def dispatch_delegate(args: dict[str, str], *, request_id: str) -> str:
+        delegated.append((args, request_id))
+        return json.dumps({"delegated": args["goal"]})
+
+    monkeypatch.setattr(agent, "_dispatch_delegate_task", dispatch_delegate)
     todos = [{"id": "1", "content": "ship it", "status": "in_progress"}]
 
     printed, result, _ = _cell(agent, [
@@ -759,7 +763,8 @@ def test_deferred_agent_loop_tools_run_through_the_session_from_a_cell(provider_
     assert memory.get("success") is True, memory
     assert "codemode fact" in agent._memory_store.memory_entries
     assert session.memory.writes == [("add", "memory", "codemode fact", "cell-loop#3")]
-    assert delegate == {"delegated": "neutral goal"} and delegated == [{"goal": "neutral goal"}]
+    assert delegate == {"delegated": "neutral goal"}
+    assert delegated == [({"goal": "neutral goal"}, "cell-loop#4")]
     assert engine == {"engine": CodeModeEngine.name, "query": "q"}
     assert result["tool_calls_made"] == 5
     for child, name in enumerate(("todo_list", "todo_list", "memory", "delegate_task"), start=1):
