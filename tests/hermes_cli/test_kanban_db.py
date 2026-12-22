@@ -1555,6 +1555,12 @@ def test_default_spawn_pins_repo_root_on_module_worker_pythonpath(tmp_path, monk
     worker never runs the resolved CLI argv, so a ``$HERMES_BIN``/PATH shim can neither replace
     the module child nor drop the pin.
     """
+    import os
+    import sys
+    from pathlib import Path
+
+    from hermes_cli import kanban_db_dispatch as kbd
+
 # FORK-BEGIN kanban-worker-reaping-worker-env
     monkeypatch.setattr(kbd, "_live_worker_procs", {})
 # FORK-END kanban-worker-reaping-worker-env
