@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from contextlib import contextmanager
 from copy import deepcopy
 from pathlib import Path
 from types import SimpleNamespace
@@ -1375,8 +1376,6 @@ def _sqlite_work(store, monkeypatch, read):
     """``(read(), SQLite virtual machine steps)``: the work of every statement *read* runs on the store's read
     connections. A statement count cannot show it: one statement can scan a whole session. Counted on a
     repeat of the read, as a connection's first statement also loads the schema."""
-    from contextlib import contextmanager
-
     from tests.fixtures.storage_holder import raw_holder
     read()
     holder, steps = raw_holder(store), [0]
@@ -1428,6 +1427,81 @@ def test_previews_read_a_bounded_candidate_set(tmp_path, monkeypatch, option):
             assert not any(KANBAN_HEAD in str(value) for value, _calls in seen.values())
     else:
         assert seen[128, "first"][0].startswith(KANBAN_HEAD) and seen[128, "newest"][0] == "[SILENT]"
+
+
+@pytest.mark.parametrize("option", [True, False])
+def test_a_preview_follows_a_proof_that_arrives_after_it_was_read(tmp_path, monkeypatch, option):
+    """An untyped copy of a wake is shown until a stored copy proves it, then hidden at the next read, whether the
+    proof enters the archive, leaves it or is stamped on the live copy."""
+    from persistence_assembly import open_persistence, profile_scope
+    from tests.fixtures.storage_holder import raw_holder
+    _write_option(tmp_path, option)
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    bare = {"role": "user", "content": KANBAN_TEXT, "message_uid": "copy"}
+    typed = (_wake("late")["display_kind"], _wake("late")["message_id"])
+    archive = "UPDATE messages SET active = 0, compacted = 1 WHERE id = ?"
+    with open_persistence(profile_scope(home=tmp_path)) as store:
+        def write(sql, *params):
+            raw_holder(store)._execute_write(lambda conn: conn.execute(sql, params).rowcount)
+
+        def hidden(sid):
+            preview = store.sessions.previews_for([sid])[sid]
+            assert preview == "human question" or _shows(preview, KANBAN_HEAD), preview
+            return preview == "human question"
+        ids = {}
+        for sid in ("archived", "stamped"):
+            seed_session(store, sid, "cli", model="fake-model")
+            ids[sid] = seed_messages(store, sid, bare, SILENT, _user("human question"), bare)
+            write(archive, ids[sid][0])
+            assert not hidden(sid) and not hidden(sid)
+        # The live copy gets its provenance after the turn's rows were written.
+        write("UPDATE messages SET display_kind = ?, platform_message_id = ? WHERE id = ?", *typed, ids["stamped"][3])
+        assert hidden("stamped") is option
+        # A typed copy enters the archive, then leaves the lineage.
+        [proof] = seed_messages(store, "archived", {**_wake("late"), "message_uid": "copy"})
+        write(archive, proof)
+        assert hidden("archived") is option and hidden("archived") is option
+        write("DELETE FROM messages WHERE id = ?", proof)
+        assert not hidden("archived")
+
+
+def test_a_repeated_preview_reads_no_archived_row(tmp_path, monkeypatch):
+    """A client that reloads its chat list in a loop must not read each chat's archived rows again: a second preview
+    reaches ``messages`` by a covering index, by a uid or for a capped number of prompts."""
+    from persistence_assembly import open_persistence, profile_scope
+    from tests.fixtures.storage_holder import raw_holder
+    _write_option(tmp_path, True)
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    with open_persistence(profile_scope(home=tmp_path)) as store:
+        seed_session(store, "long", "cli", model="fake-model")
+        seed_messages(store, "long", *(row for index in range(16) for row in (_user(f"ping {index}"), _reply("pong"))))
+        raw_holder(store)._execute_write(lambda conn: conn.execute(
+            "UPDATE messages SET active = 0, compacted = 1 WHERE id > (SELECT MIN(id) FROM messages)"))
+
+        def walks():
+            """The plan steps of one preview that read an unbounded number of whole message rows."""
+            holder, statements = raw_holder(store), []
+            opened = holder._read_ctx
+
+            @contextmanager
+            def traced(*args, **kwargs):
+                with opened(*args, **kwargs) as conn:
+                    conn.set_trace_callback(statements.append)
+                    try:
+                        yield conn
+                    finally:
+                        conn.set_trace_callback(None)
+            with monkeypatch.context() as patch:
+                patch.setattr(holder, "_read_ctx", traced)
+                assert store.sessions.previews_for(["long"]) == {"long": "ping 0"}
+            with opened() as conn:
+                steps = [(sql, step[3]) for sql in statements if "FROM messages" in sql and " LIMIT 1" not in sql
+                         for step in conn.execute(f"EXPLAIN QUERY PLAN {sql}")]
+            assert steps
+            return [step for _sql, step in steps
+                    if step.startswith(("SEARCH m ", "SCAN m ")) and "COVERING" not in step and "message_uid=" not in step]
+        assert walks()  # the first read proves the prompt from the archive
+        assert walks() == []
 
 
 @pytest.mark.parametrize("option", [True, False])

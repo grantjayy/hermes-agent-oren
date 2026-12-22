@@ -11,12 +11,13 @@ neither a row an undo took back (kept with neither ``active`` nor ``compacted`` 
 (``messages._is_model_only_row``). Each takes the next row that profile's transcript shows. A profile that did not opt
 in reads nothing more. The model's own session browse (``list_recent_sessions``) does not come here: it is model input.
 
-A preview reads the same capped candidate set the newest-reply preview already reads (``_CANDIDATES``) in one
-statement, and proves them in one batch: however many events a chat holds, a preview runs the same statements. When
+A first or branch prompt reads one candidate, which decides almost every chat, and only when that one is not shown the
+same capped candidate set the newest-reply preview already reads (``_CANDIDATES``), proven in one batch: however many
+events a chat holds, a preview runs the same statements. When
 every candidate is an event, its silence, a join or undone, the preview is empty, never the event. A newest line or
 reply proves only the prompts its choice depends on. Proving a prompt its own row does not prove reads its stored
-copies (``_COPIES_SQL``), a scan of the lineage sessions' rows: the only uid index covers active rows, and the copy
-that proves an event is often a compaction-archived one. Reads run one statement at a time
+copies (``_copy_proven_uids``): the live ones by their uid index, the archived ones, a walk of every archived row,
+once per state of the lineage's archive. Reads run one statement at a time
 and never inside another open read: a read-only store's reads share its writer lock, which is not re-entrant. The
 option is read from the profile owning the ``state.db``; listings also serve recovery and routing, so a malformed
 value is logged and every event shows (``lenient_hides``).
@@ -47,12 +48,12 @@ _CANDIDATES = 8
 
 
 def _prompts_sql(bound: str, order: str, index: str) -> str:
-    """The first ``_CANDIDATES`` eligible prompts, in the order the preview heads take the first one, with the bits
-    ``_shown_prompt`` reads."""
+    """The first eligible prompts (the last bound value caps them), in the order the preview heads take the first one,
+    with the bits ``_shown_prompt`` reads."""
     return (f"SELECT {_PREVIEW_RAW_SELECT} AS _preview_raw, {_PROVENANCE}, m.active, m.compacted"
             f" FROM messages m{index}"
             f" WHERE m.session_id = ? AND m.role = 'user' AND m.content IS NOT NULL AND {_PREVIEW_ELIGIBLE_SQL}"
-            f"{bound} ORDER BY {order} LIMIT {_CANDIDATES}")
+            f"{bound} ORDER BY {order} LIMIT ?")
 
 
 # ``_sql_preview_raw``'s rows, and ``hydrate_branch_first_messages``' two, in their order.
@@ -70,9 +71,21 @@ _DIALOGUE_SQL = (f"SELECT {_PROVENANCE}, m.content, m.tool_calls FROM messages m
                  " AND m.content IS NOT NULL AND TRIM(m.content) != '' AND COALESCE(m.display_kind, '') <> 'hidden'"
                  f" ORDER BY m.id DESC LIMIT {_CANDIDATES}")
 _ROWS_SQL = f"SELECT {_PROVENANCE} FROM messages m WHERE m.id IN (SELECT value FROM json_each(?))"
-# ``message_copies.get_message_copies``' rows, with the columns the proof reads.
-_COPIES_SQL = (f"SELECT {_PROVENANCE} FROM messages m WHERE m.session_id IN (SELECT value FROM json_each(?))"
+# ``message_copies.get_message_copies``' user rows (only those prove an event), with the columns the proof reads. The
+# role is tested first: ``message_uid`` is stored behind the message body, so testing it reads the whole body.
+_COPIES_SQL = (f"SELECT {_PROVENANCE} FROM messages m INDEXED BY {{index}}"
+               " WHERE m.session_id IN (SELECT value FROM json_each(?)) AND m.active = {active} AND m.role = 'user'"
                " AND m.message_uid IN (SELECT value FROM json_each(?))")
+_LIVE_COPIES_SQL = _COPIES_SQL.format(index="idx_messages_session_uid", active=1)
+_ARCHIVED_COPIES_SQL = _COPIES_SQL.format(index="idx_messages_session_active", active=0)
+# Which rows a lineage has archived, from the index alone.
+_ARCHIVE_STATE_SQL = ("SELECT COUNT(*), SUM(m.id) FROM messages m INDEXED BY idx_messages_session_active"
+                      " WHERE m.session_id IN (SELECT value FROM json_each(?)) AND m.active = 0")
+# (state.db, lineage) -> (its archive state, {uid: an archived copy proves it internal}). An archived row's provenance
+# is final (the writers that stamp a display kind address live rows, or archive the row in the same transaction), so an
+# answer holds until a row enters or leaves the archive. One entry per listed lineage; entries are replaced, never
+# mutated, so concurrent listings at worst repeat a read.
+_archived_proofs: dict[tuple[str, tuple[str, ...]], tuple[tuple, dict[str, bool]]] = {}
 
 
 def hides(holder: StoreHolder) -> bool:
@@ -97,7 +110,30 @@ def _message(row) -> dict[str, Any]:
     return message
 
 
-def _internal_ids(read: Read, lineage: Lineage, rows: Sequence[Mapping[str, Any]]) -> frozenset:
+def _copy_proven_uids(db_path: Path, read: Read, lineage: Lineage, uids: Sequence[str]) -> set[str]:
+    """The *uids* a stored user row of the lineage proves internal. The archive state is read before the archived
+    rows: a row archived in between is then stored under the older state, which no later read matches."""
+    from gateway.internal_event_display import proves_internal  # the gateway imports persistence
+
+    def proven_by(sql: str, wanted: Sequence[str]) -> set[str]:
+        copies = map(_message, read(sql, (sessions, json.dumps(wanted))))
+        return {copy["message_uid"] for copy in copies if proves_internal(copy)}
+    ids = tuple(lineage())
+    sessions = json.dumps(ids)
+    proven = proven_by(_LIVE_COPIES_SQL, uids)
+    state = tuple(read(_ARCHIVE_STATE_SQL, (sessions,))[0])
+    known_state, known = _archived_proofs.get((str(db_path), ids), (state, {}))
+    if known_state != state:
+        known = {}
+    unread = [uid for uid in uids if uid not in known]
+    if unread:
+        archived = proven_by(_ARCHIVED_COPIES_SQL, unread)
+        known = {**known, **{uid: uid in archived for uid in unread}}
+        _archived_proofs[str(db_path), ids] = (state, known)
+    return proven | {uid for uid in uids if known[uid]}
+
+
+def _internal_ids(db_path: Path, read: Read, lineage: Lineage, rows: Sequence[Mapping[str, Any]]) -> frozenset:
     """The ids of *rows* that are internal events, by themselves or by a stored copy of their ``message_uid``
     (``gateway.internal_event_display._copy_proven_uids``)."""
     from gateway.internal_event_display import proves_internal  # the gateway imports persistence
@@ -105,8 +141,7 @@ def _internal_ids(read: Read, lineage: Lineage, rows: Sequence[Mapping[str, Any]
     unproven = sorted({row["message_uid"] for row in rows if row["id"] not in internal and row.get("message_uid")
                        and row.get("role") == "user" and row.get("display_kind") != "hidden"})
     if unproven:
-        copies = read(_COPIES_SQL, (json.dumps(list(lineage())), json.dumps(unproven)))
-        proven = {copy["message_uid"] for copy in map(_message, copies) if proves_internal(copy)}
+        proven = _copy_proven_uids(db_path, read, lineage, unproven)
         internal |= {row["id"] for row in rows if row["id"] not in internal and row.get("message_uid") in proven
                      and row.get("role") == "user" and row.get("display_kind") != "hidden"}
     return frozenset(internal)
@@ -132,10 +167,17 @@ def _first_shown_raw(holder: StoreHolder, session_id: str, sql: str, bound: tupl
     """The ``_preview_raw`` of the first of *sql*'s candidate prompts that a transcript shows and that is not an
     internal event, else empty. The rule runs on the capped candidates, not in the statement: the cap is what
     bounds a preview's reads, so undone or joined rows that fill it leave the preview empty."""
-    prompts = [prompt for prompt in map(_message, holder._read_all(sql, (session_id, *bound)))
-               if _shown_prompt(holder, prompt)]
-    internal = _internal_ids(holder._read_all, _lineage(holder, session_id), prompts)
-    return next((prompt["_preview_raw"] or "" for prompt in prompts if prompt["id"] not in internal), "")
+    lineage = _lineage(holder, session_id)
+    for cap in (1, _CANDIDATES):
+        candidates = holder._read_all(sql, (session_id, *bound, cap))
+        prompts = [prompt for prompt in map(_message, candidates) if _shown_prompt(holder, prompt)]
+        internal = _internal_ids(holder.db_path, holder._read_all, lineage, prompts)
+        for prompt in prompts:
+            if prompt["id"] not in internal:
+                return prompt["_preview_raw"] or ""
+        if len(candidates) < cap:
+            break
+    return ""
 
 
 def _first_prompt(holder: StoreHolder, session_id: str) -> str:
@@ -186,7 +228,7 @@ def _shown_last_reply(holder: StoreHolder, segment: str) -> Optional[str]:
 
     def answers_internal(reply) -> bool:
         prompt = holder._read_all(_ANSWERED_SQL, (segment, reply["id"]))
-        return bool(prompt) and bool(_internal_ids(holder._read_all, lineage, [_message(prompt[0])]))
+        return bool(prompt) and bool(_internal_ids(holder.db_path, holder._read_all, lineage, [_message(prompt[0])]))
     candidates = [{**_message(row), "role": "assistant"} for row in holder._read_all(_REPLIES_SQL, (segment,))]
     return _last_reply((reply["content"], bool(reply["_compressed_summary"]), reply.get("tool_calls"))
                        for reply in candidates if not (_silence(reply) and answers_internal(reply)))
@@ -204,16 +246,16 @@ def shown_picker_facts(holder: StoreHolder, segments: Mapping[str, Mapping[str, 
              for segment, reply in replies.items()})
 
 
-def _newest_shown(read: Read, lineage: Lineage, session_id: str) -> Optional[tuple]:
+def _newest_shown(db_path: Path, read: Read, lineage: Lineage, session_id: str) -> Optional[tuple]:
     """``(stored content,)`` of the newest candidate user or assistant row that is neither an internal event nor the
     silence answering one, else None. A silence whose prompt is past the candidates is not taken: what it answers
     is unknown. A prompt is proven only when the line depends on it, and by a stored copy only when its own row
     proves nothing: a newer reply that is not a silence shows whatever it answers, and the copy proof
-    (``_COPIES_SQL``) scans the lineage's rows."""
+    (``_copy_proven_uids``) can walk the lineage's archived rows."""
     from gateway.internal_event_display import proves_internal  # the gateway imports persistence
     candidates = [_message(row) for row in read(_DIALOGUE_SQL, (session_id,))]
     prompts = [row for row in candidates if row["role"] == "user"]
-    copy_proven = cache(lambda: _internal_ids(read, lineage, prompts))  # one batch, read at the first need
+    copy_proven = cache(lambda: _internal_ids(db_path, read, lineage, prompts))  # one batch, read at the first need
     turn: list[dict[str, Any]] = []  # rows newer than the prompt they answer, newest first
     for message in candidates:
         if message["role"] != "user":
@@ -235,7 +277,7 @@ def shown_newest_message(holder: StoreHolder, session_id: str, newest):
     Call it after that read closed."""
     if newest is None or not hides(holder):
         return newest
-    return _newest_shown(holder._read_all, _lineage(holder, session_id), session_id)
+    return _newest_shown(holder.db_path, holder._read_all, _lineage(holder, session_id), session_id)
 
 
 def shown_roster_message(holder: StoreHolder, conn, root_id: str, tip: str, newest):
@@ -244,7 +286,7 @@ def shown_roster_message(holder: StoreHolder, conn, root_id: str, tip: str, newe
     if newest is None or not hides(holder):
         return newest
     chain = _walk_compression_chain(root_id, lambda current: conn.execute(_CHAIN_STEP_SQL, (current,)).fetchone())
-    return _newest_shown(lambda sql, params: conn.execute(sql, params).fetchall(), lambda: chain, tip)
+    return _newest_shown(holder.db_path, lambda sql, params: conn.execute(sql, params).fetchall(), lambda: chain, tip)
 
 
 def shown_timeline(holder: StoreHolder, session_id: str, entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -253,5 +295,6 @@ def shown_timeline(holder: StoreHolder, session_id: str, entries: list[dict[str,
     if not entries or not hides(holder):
         return entries
     rows = holder._read_all(_ROWS_SQL, (json.dumps([entry["row_id"] for entry in entries]),))
-    internal = _internal_ids(holder._read_all, _lineage(holder, session_id), [_message(row) for row in rows])
+    internal = _internal_ids(holder.db_path, holder._read_all, _lineage(holder, session_id),
+                             [_message(row) for row in rows])
     return [entry for entry in entries if entry["row_id"] not in internal]
