@@ -35,7 +35,10 @@ Usage:
 
 Environment:
     HERMES_TEST_WORKERS  Override worker count (default: every CPU under CI,
-                         at most 8 elsewhere)
+                         at most 8 elsewhere). Locally every worker also
+                         takes a slot from the machine-wide pool that all
+                         runs, vitest too, share (scripts/run_tests/slots.py), so an
+                         explicit count is still bounded by the pool.
     HERMES_TEST_PATHS    Override discovery roots (colon-sep; on Windows
                          ';' also works and drive letters are handled;
                          default: 'tests')
@@ -66,6 +69,7 @@ from typing import Callable, Dict, List, Optional, Tuple
 # "skipped on this host" note and the lanes can never disagree.
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from scripts.ci.list_os_marked_tests import gated_specs, spec_hosts
+from scripts.run_tests import slots
 from scripts.run_tests.split import plan_chunks
 from scripts.run_tests_launch import start_pytest
 
@@ -116,7 +120,8 @@ def _runner_scratch_root() -> str:
 
 
 def _default_workers() -> int:
-    """Every CPU on a CI runner; at most 8 locally, where several checkouts share one machine."""
+    """Every CPU on a CI runner; at most 8 locally, where several checkouts share one machine
+    (and each worker also waits for a slot in the shared pool: scripts/run_tests/slots.py)."""
     cpus = os.cpu_count() or 4
     return cpus if os.environ.get("CI") else min(cpus, 8)
 
@@ -620,11 +625,12 @@ def _run_one_file(
     orphan onto PID 1. This outer timeout exists only to
     bound a pathologically slow or hung file as a whole.
     """
-    file, rc, output, summary, subproc_wall = _run_one_file_once(
+    with slots.worker_slot(os.getcwd()):
+        file, rc, output, summary, subproc_wall = _run_one_file_once(
 # FORK-BEGIN foundation-scratch-first-attempt
-        file, pytest_args, repo_root, file_timeout, scratch_directory
+            file, pytest_args, repo_root, file_timeout, scratch_directory
 # FORK-END foundation-scratch-first-attempt
-    )
+        )
     attempt = 0
     # A worker killed by signal (OOM, SIGKILL) or the file timeout is a runaway, not a flake:
     # relaunching it doubles the damage while the first tree is still being reaped.
@@ -633,11 +639,12 @@ def _run_one_file(
     while rc != 0 and attempt < retries:
         attempt += 1
         first_output = output
-        file, rc, output, summary, subproc_wall2 = _run_one_file_once(
+        with slots.worker_slot(os.getcwd()):
+            file, rc, output, summary, subproc_wall2 = _run_one_file_once(
 # FORK-BEGIN foundation-scratch-retry-attempt
-            file, pytest_args, repo_root, file_timeout, scratch_directory
+                file, pytest_args, repo_root, file_timeout, scratch_directory
 # FORK-END foundation-scratch-retry-attempt
-        )
+            )
         subproc_wall += subproc_wall2
         if rc == 0:
             output = (
@@ -706,6 +713,7 @@ def _run_one_file_once(
         env["TEMP"] = temproot
         env["TMP"] = temproot
 # FORK-END foundation-scratch-worker-env
+    env[slots.WORKER_SLOT_ENV] = "1"
 
     subproc_start = time.monotonic()
 # FORK-BEGIN foundation-scratch-worker-launch
@@ -1459,7 +1467,7 @@ def _dispatch_suite_work(
             sys.modules[__name__], files, args, pytest_passthrough, repo_root, record_result,
         )
         return
-    with ThreadPoolExecutor(max_workers=args.jobs) as pool:
+    with slots.executor(args.jobs) as pool:
         timeout_durations = _load_durations(repo_root)
         futures: list[Future] = []
         for file in _longest_first(files, timeout_durations, repo_root):
@@ -1471,7 +1479,7 @@ def _dispatch_suite_work(
                     _run_one_file, file, unit_args, repo_root, timeout, args.file_retries, args.scratch_directory,
                 )
 # FORK-END foundation-scratch-dispatch
-                fut.add_done_callback(lambda f, file=file, t0=t0: on_done(file, t0, f))
+                fut.add_done_callback(slots.unless_stopped(lambda f, file=file, t0=t0: on_done(file, t0, f)))
                 futures.append(fut)
         for fut in futures:
             fut.result() if fut.exception() is None else None
@@ -1513,6 +1521,7 @@ def _prepare_process() -> None:
     """
     global _TEST_ENV_LEASE
     _make_stdio_glyph_safe()
+    slots.open_for_run()
     try:
         from pm.operations import hold_generation
         _TEST_ENV_LEASE = hold_generation(Path(sys.prefix))
@@ -1531,7 +1540,7 @@ def main() -> int:
     )
     parser.add_argument("-j", "--jobs", type=int,
                         default=int(os.environ.get("HERMES_TEST_WORKERS") or _default_workers()),
-                        help="Parallel workers (default: $HERMES_TEST_WORKERS, all CPUs on CI, <=8 locally)")
+                        help="Parallel workers (default: $HERMES_TEST_WORKERS, all CPUs on CI, <=8 locally, bounded by the shared worker-slot pool)")
     parser.add_argument(
         "--paths",
         default=os.environ.get("HERMES_TEST_PATHS", ":".join(_DEFAULT_ROOTS)),
