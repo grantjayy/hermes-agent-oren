@@ -20,6 +20,7 @@ from persistence.conversation.lineage import CompressionChild
 from persistence.conversation.messages import NewMessage
 from persistence.conversation.sessions import NewSession
 from persistence_assembly import open_persistence, profile_scope
+from session_rules.turns import SUMMARY_PREFIX
 from tests.fixtures.storage_holder import raw_holder
 from tests.fixtures.storage_seed import seed_session
 
@@ -97,6 +98,64 @@ def test_latest_page_advertises_cursor_and_walks_without_shift_during_live_appen
     assert b3["pagination"]["next_cursor"] is None
 
 
+def test_conversation_pages_cross_a_thousand_tool_rows_and_keep_a_stable_cursor(cursor_client):
+    db, client, _ = cursor_client
+    path = "/api/sessions/cursor-sess/messages"
+    _append_messages(db, "cursor-sess", 6, prefix="chat")
+    rows = []
+    for i in range(500):
+        call = {"id": f"c{i}", "type": "function", "function": {"name": "terminal", "arguments": "{}"}}
+        rows.extend([
+            NewMessage.from_live({"role": "assistant", "content": "", "tool_calls": [call]}),
+            NewMessage.from_live({"role": "tool", "content": "x" * 2048, "tool_call_id": call["id"]}),
+        ])
+    db.messages.append_batch("cursor-sess", rows)
+    params = {"order": "latest", "include_compacted": True, "limit": 2}
+    raw = client.get(path, params=params).json()
+    assert [m["role"] for m in raw["messages"]] == ["assistant", "tool"]
+
+    db.messages.compact(
+        "cursor-sess", [NewMessage.from_live({"role": "user", "content": SUMMARY_PREFIX + "summary"})],
+        watermark=db.messages.active_watermark("cursor-sess"),
+    )
+    params["conversation_only"] = True
+    assert client.get(path, params={**params, "include_compacted": False}).json()["messages"] == []
+    empty = client.get(path, params={**params, "limit": 0}).json()
+    assert empty["messages"] == [] and empty["pagination"]["next_cursor"] is None
+    for start in (4, 2, 0):
+        body = client.get(path, params=params).json()
+        assert [m["content"] for m in body["messages"]] == [f"chat-{start}", f"chat-{start + 1}"]
+        page = body["pagination"]
+        assert page["returned"] == 2 and page["has_more"] is bool(start)
+        if start:
+            assert page["next_cursor"]
+            params["before_cursor"] = page["next_cursor"]
+            _append_messages(db, "cursor-sess", 2, prefix="live", start=1100 + start)
+    assert page["next_cursor"] is None
+
+
+def test_conversation_paging_counts_visible_rows_after_display_projection(cursor_client):
+    db, client, _ = cursor_client
+    path = "/api/sessions/cursor-sess/messages"
+    call = {"id": "c", "type": "function", "function": {"name": "terminal", "arguments": "{}"}}
+    db.messages.append_batch("cursor-sess", [NewMessage.from_live(row) for row in (
+        {"role": "user", "content": "[System: recovery]"},
+        {"role": "assistant", "content": "  ", "reasoning": "thinking only"},
+        {"role": "user", "content": "question"},
+        {"role": "assistant", "content": "Checking.", "tool_calls": [call]},
+        {"role": "tool", "content": "result", "tool_call_id": "c"},
+        {"role": "user", "content": "internal", "display_kind": "hidden"},
+        {"role": "assistant", "content": "answer"},
+    )])
+    params = {"conversation_only": True, "limit": 2, "offset": 1}
+    oldest = client.get(path, params=params).json()
+    assert [m["content"] for m in oldest["messages"]] == ["Checking.", "answer"]
+    latest = client.get(path, params={**params, "order": "latest"}).json()
+    assert [m["content"] for m in latest["messages"]] == ["question", "Checking."]
+    assert latest["pagination"]["has_more"] is False
+    assert latest["pagination"]["next_cursor"] is None
+
+
 def test_exact_multiple_page_sets_has_more_false_with_no_extra_empty_roundtrip(cursor_client):
     """When total messages is an exact multiple of limit, the oldest page sets has_more=False immediately."""
     db, client, _ = cursor_client
@@ -116,7 +175,8 @@ def test_exact_multiple_page_sets_has_more_false_with_no_extra_empty_roundtrip(c
     assert p2["pagination"]["next_cursor"] is None
 
 
-def test_compacted_three_segment_lineage_cursor_walk_is_exact_with_live_appends(cursor_client):
+@pytest.mark.parametrize("conversation_only", [False, True])
+def test_compacted_three_segment_lineage_cursor_walk_is_exact_with_live_appends(cursor_client, conversation_only):
     """Walking backward by cursor across 3 rotated compacted segments matches full display order exactly."""
     db, client, _ = cursor_client
     # Segment 1 (root)
@@ -166,6 +226,8 @@ def test_compacted_three_segment_lineage_cursor_walk_is_exact_with_live_appends(
     live_counter = 30
     while True:
         url = "/api/sessions/cursor-sess/messages?limit=6&order=latest&include_compacted=true"
+        if conversation_only:
+            url += "&conversation_only=true"
         if cursor is not None:
             url += f"&before_cursor={cursor}"
         resp = client.get(url)

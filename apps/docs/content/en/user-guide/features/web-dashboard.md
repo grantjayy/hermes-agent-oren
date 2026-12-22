@@ -892,6 +892,10 @@ Returns metadata for a single session.
 
 Returns a bounded page of message history, including tool calls and timestamps. By default it returns the latest 500 messages in chronological order. Use `limit` (maximum 500), `offset`, and `order=oldest|latest` for explicit pagination.
 
+For a chat view with tool activity hidden, set `conversation_only=true`. The server counts `limit` and `offset` in visible user and assistant messages. Tool results, empty tool calls, reasoning-only rows and hidden notices do not count. An assistant message with both text and a tool call still counts.
+
+To load the latest 50 messages including earlier, compacted turns, request `?conversation_only=true&include_compacted=true&order=latest&limit=50`. To page back, send `pagination.next_cursor` as `before_cursor` with the same options and no offset. Stop when `pagination.has_more` is false.
+
 ### GET /api/sessions/search
 
 Full-text search across message content. Query parameter: `q`. Returns matching session IDs with highlighted snippets.

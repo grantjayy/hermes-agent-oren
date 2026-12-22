@@ -18,6 +18,7 @@ import sqlite3
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 from pathlib import Path
 from typing import Annotated, Callable, Optional
 
@@ -37,7 +38,7 @@ from hermes_cli.web_routers._common import (
     CORRUPT_STORE_DETAIL, corrupt_store_as_status, corrupt_store_status, log as _log, destructive_profile, http_failure,
     is_transient_store_error,
 )
-from persistence.conversation.messages import TranscriptCursor, TranscriptRead, TranscriptView
+from persistence.conversation.messages import TranscriptCursor, TranscriptPage, TranscriptRead, TranscriptView
 from persistence.conversation.sessions import SessionCountQuery, SessionOrder, SessionQuery, SessionWindow
 from persistence.core.errors import AuthorityRefusal, CorruptStoreError, PersistenceError, SearchIndexCorrupt, StoreReplaced
 from persistence.core.health import StorageState
@@ -1057,6 +1058,66 @@ def _project_for_display(messages: list, *, home=None, inline_images: bool = Tru
     return project_history_commentary(projected_messages, home=home)
 
 
+def _conversation_row(message: dict) -> bool:
+    """Keep readable turns, including text accompanying a tool call and image-only messages."""
+    if message.get("display_kind") == "hidden":
+        return False
+    content = message.get("display_content", message.get("content"))
+    if isinstance(content, list):
+        return any(
+            isinstance(part, str) and part.strip()
+            or isinstance(part, dict) and (
+                part.get("type") in {"image", "image_url", "input_image"}
+                or str(part.get("text") or "").strip()
+            )
+            for part in content
+        )
+    return bool(content.strip() if isinstance(content, str) else content)
+
+
+def _conversation_page(
+    read: Callable[[TranscriptRead], TranscriptPage], query: TranscriptRead, *, home: Path, inline_images: bool,
+) -> tuple[list[dict], bool, Optional[TranscriptCursor]]:
+    """Count display rows, walking over tool-only stretches in bounded storage pages.
+
+    The first read cannot overshoot the requested page. Subsequent latest reads have a
+    stable upper cursor, so a partial batch can be read back at its exact raw boundary
+    for the store's own cursor (including display deduplication and lineage ordering).
+    """
+    limit, skip = query.limit or 0, query.offset
+    batch = replace(query, offset=0, tool_preview_chars=1)
+    selected = []
+    while True:
+        page = read(batch)
+        candidates = [row.as_wire_row() for row in page.rows if row.role in ("user", "assistant")]
+        projected = _project_for_display(candidates, home=home, inline_images=inline_images)
+        visible = [m for m in projected if _conversation_row(m)]
+        if query.latest:
+            visible.reverse()
+        skipped = min(skip, len(visible))
+        skip -= skipped
+        visible = visible[skipped:]
+        needed = limit - len(selected)
+        selected.extend(visible[:needed])
+        if not query.latest and len(selected) == limit:
+            return selected, False, None
+        if len(visible) > needed:
+            cursor = batch.before_cursor
+            if needed:
+                oldest = selected[-1]["id"]
+                count = next(i for i, row in enumerate(reversed(page.rows), 1) if row.id == oldest)
+                cursor = read(replace(batch, limit=count)).next_cursor
+            return selected[::-1], True, cursor
+        if not page.has_more or not page.rows:
+            return selected[::-1] if query.latest else selected, False, None
+        # Dense pages usually need just one more row to confirm has_more.
+        probe = needed > 0 and len(selected) == limit
+        batch = replace(
+            batch, limit=1 if probe else 500, before_cursor=page.next_cursor,
+            offset=0 if query.latest else batch.offset + len(page.rows),
+        )
+
+
 def _parse_before_cursor(
     before_cursor: Optional[str],
     *,
@@ -1119,7 +1180,8 @@ async def get_session_messages(
     offset: int = Query(0, ge=0), order: Optional[str] = Query(None),
     include_compacted: bool = Query(False), inline_images: bool = Query(True),
     tool_preview_chars: _ToolPreviewChars = None,
-    before_cursor: Optional[str] = None, request: Request = None):  # type: ignore[assignment]  # None when awaited in-process
+    before_cursor: Optional[str] = None, request: Request = None,  # type: ignore[assignment]  # None when awaited in-process
+    conversation_only: bool = False):
     if order not in (None, "oldest", "latest"):
         raise HTTPException(status_code=400, detail="order must be one of: oldest, latest")
     view = TranscriptView.DISPLAY if include_compacted else TranscriptView.ACTIVE
@@ -1144,10 +1206,16 @@ async def get_session_messages(
         # prefetch only shows the child continuation's messages after a
         # compression rotation, hiding the pre-compaction transcript
         # (#51058).
-        page = store.messages.read_transcript_page(read_sid, TranscriptRead(
+        query = TranscriptRead(
             view=view, limit=_limit, offset=offset, latest=latest_page,
             before_cursor=parsed_cursor, include_lineage=True,
-            tool_preview_chars=tool_preview_chars))
+            tool_preview_chars=tool_preview_chars)
+        read = functools.partial(store.messages.read_transcript_page, read_sid)
+        if conversation_only and _limit:
+            rows, more, cursor = _conversation_page(
+                read, query, home=_history_profile_home(profile), inline_images=inline_images)
+            return sid, _limit, latest_page, rows, more, cursor, heal and (store.scope.profile_dir, heal)
+        page = read(query)
 # FORK-BEGIN quiet-client-events-rest-page
         rows = _shown_wire_rows(store, read_sid, page.rows, profile)
         return sid, _limit, latest_page, rows, page.has_more, page.next_cursor, heal and (store.scope.profile_dir, heal)
@@ -1162,7 +1230,7 @@ async def get_session_messages(
     sid, _limit, latest_page, messages, has_more, next_cursor, heal = result
     if heal:
         _queue_display_index_heal(request, profile, *heal)
-    projected_messages = await _on_transcript_pool(
+    projected_messages = messages if conversation_only else await _on_transcript_pool(
         _project_for_display, messages, home=_history_profile_home(profile),
         inline_images=inline_images)
     pagination = {
