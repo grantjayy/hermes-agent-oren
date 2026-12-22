@@ -53,6 +53,41 @@ def test_opposing_editors_freeze_tools_and_release_only_their_session(server_spe
     assert 'PRIVATE_A' not in durable and str(tmp_path / 'owned_mcp.py') not in durable
 
 
+# FORK-BEGIN provider-tool-deferral
+def test_editor_mcp_refresh_keeps_named_memory_tools_deferred(server_spec, tmp_path, monkeypatch):
+    """A gateway-owned ACP session refreshes its scoped MCP and provider tools together."""
+    from dataclasses import replace
+
+    from agent.turn_context import _refresh_mcp_tools_between_turns
+    from tools.registry import registry
+
+    config = {"tools": {"tool_search": {"enabled": "on", "defer": ["stub_memory_search"]}}}
+    monkeypatch.setattr("hermes_cli.config.load_config", lambda: config)
+    monkeypatch.setattr("hermes_cli.config.load_config_readonly", lambda: config)
+    authority = owner()
+    launch = policy(authority, "deferred-memory", server_spec, tmp_path)
+    launch = replace(launch, toolsets=(*launch.toolsets, "memory"))
+    agent = SimpleNamespace(
+        tools=[], valid_tool_names=set(), enabled_toolsets=list(launch.toolsets),
+        _memory_manager=SimpleNamespace(get_all_tool_schemas=lambda: [
+            {"name": name, "description": name, "parameters": {"type": "object"}}
+            for name in ("stub_memory_search", "stub_memory_note")
+        ]),
+    )
+    with policy_scope(launch, authority=authority):
+        (editor_tool,) = (name for name in registry.get_all_tool_names() if name.startswith("mcp__"))
+        _refresh_mcp_tools_between_turns(agent)
+        names = {tool["function"]["name"] for tool in agent.tools}
+        assert {"stub_memory_note", "tool_search"} <= names
+        assert names == agent.valid_tool_names
+        assert "stub_memory_search" not in names
+        listing = next(tool["function"]["description"] for tool in agent.tools
+                       if tool["function"]["name"] == "tool_search")
+        assert editor_tool in listing and "stub_memory_search" in listing
+        assert [tool["function"]["name"] for tool in agent._deferred_post_build_tools] == ["stub_memory_search"]
+# FORK-END provider-tool-deferral
+
+
 def test_cold_editor_rebind_requires_exact_borrowed_config(server_spec, tmp_path):
     from gateway.session_local_mcp import attach_editor_mcp
     from tools.registry import registry
