@@ -51,9 +51,9 @@ def test_opposing_editors_freeze_tools_and_release_only_their_session(server_spe
     assert not any(registry.get_entry(n) for n in an + bn)
     durable = json.dumps(asdict(left))
     assert 'PRIVATE_A' not in durable and str(tmp_path / 'owned_mcp.py') not in durable
-
-
 # FORK-BEGIN provider-tool-deferral
+
+
 def test_editor_mcp_refresh_keeps_named_memory_tools_deferred(server_spec, tmp_path, monkeypatch):
     """A gateway-owned ACP session refreshes its scoped MCP and provider tools together."""
     from dataclasses import replace
@@ -85,6 +85,8 @@ def test_editor_mcp_refresh_keeps_named_memory_tools_deferred(server_spec, tmp_p
                        if tool["function"]["name"] == "tool_search")
         assert editor_tool in listing and "stub_memory_search" in listing
         assert [tool["function"]["name"] for tool in agent._deferred_post_build_tools] == ["stub_memory_search"]
+
+
 # FORK-END provider-tool-deferral
 
 
