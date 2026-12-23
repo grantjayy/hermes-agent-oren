@@ -538,6 +538,7 @@
       "brackets": [
         "agent/background_review.py#skill-review-lesson-policy-lesson-layer",
         "agent/background_review.py#skill-review-lesson-policy-policy",
+        "agent/background_review.py#skill-review-lesson-policy-self-made-process",
         "agent/background_review.py#skill-review-lesson-policy-skill-open",
         "agent/background_review.py#skill-review-lesson-policy-skill-signals",
         "agent/background_review.py#skill-review-lesson-policy-skill-preferences",
@@ -1561,6 +1562,7 @@
     "apps/docs/content/en/user-guide/features/skills.md#worktree-project-trust-docs": "worktree-project-trust",
     "agent/background_review.py#skill-review-lesson-policy-lesson-layer": "skill-review-lesson-policy",
     "agent/background_review.py#skill-review-lesson-policy-policy": "skill-review-lesson-policy",
+    "agent/background_review.py#skill-review-lesson-policy-self-made-process": "skill-review-lesson-policy",
     "agent/background_review.py#skill-review-lesson-policy-skill-open": "skill-review-lesson-policy",
     "agent/background_review.py#skill-review-lesson-policy-skill-signals": "skill-review-lesson-policy",
     "agent/background_review.py#skill-review-lesson-policy-skill-preferences": "skill-review-lesson-policy",
