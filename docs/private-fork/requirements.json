@@ -413,6 +413,14 @@
       "tests": [
         "tests/forked/meta/test_active_kernel_scratch.py"
       ]
+    },
+    {
+      "id": "mask-spaced-passwords",
+      "outcome": "A printed secret variable leaves no part of a password or passphrase readable in tool results, logs, chat replies or approval cards: an unquoted NAME=value is masked to the end of its line, a quoted one to its closing quote, and names with PASSWORD, PASSWD, PASS or PASSPHRASE show no first or last characters. Prose, source code, form bodies, URLs and the other arguments of a command stay readable. Retire when upstream provides this outcome without a hybrid.",
+      "mode": "core",
+      "tests": [
+        "tests/forked/meta/test_mask_spaced_passwords.py"
+      ]
     }
   ]
 }
