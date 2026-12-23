@@ -435,9 +435,9 @@ async def claim_detached(authority, ref, live, first):
     result that runs as a turn reopens it after its claim. Either reopen clears the end that proves the reset, so the
     reset's receipt is written first, here, for every head (``keep_reset_receipt``): a store failure then retries on the
     drain's storage backoff, holding no lock while it waits, and never fails a result already claimed."""
-    from gateway.session_completion_notes import noted_completion, reopen_for_turn
+    from gateway.session_completion_notes import reopen_for_turn, reopens_at_claim
     await asyncio.to_thread(keep_reset_receipt, authority, ref, live)
-    if not noted_completion(first):
+    if reopens_at_claim(authority, ref, first):
         await reopen_for_turn(authority, ref)
 
 
