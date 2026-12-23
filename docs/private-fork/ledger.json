@@ -856,6 +856,43 @@
         "tools/code_kernel.py#active-kernel-scratch-sweep-doc",
         "tools/code_kernel.py#active-kernel-scratch-sweep"
       ]
+    },
+    {
+      "id": "mask-spaced-passwords",
+      "status": "implemented",
+      "paths": [
+        "agent/redaction/env_values.py",
+        "tests/forked/meta/test_mask_spaced_passwords.py"
+      ],
+      "brackets": [
+        "agent/redact.py#mask-spaced-passwords-health",
+        "agent/redact.py#mask-spaced-passwords-callable",
+        "agent/redact.py#mask-spaced-passwords-import",
+        "agent/redact.py#mask-spaced-passwords-passphrase",
+        "agent/redact.py#mask-spaced-passwords-key",
+        "agent/redact.py#mask-spaced-passwords-masked",
+        "agent/redact.py#mask-spaced-passwords-approval",
+        "agent/redact.py#mask-spaced-passwords-flag",
+        "agent/redact.py#mask-spaced-passwords-assignment",
+        "agent/redact.py#mask-spaced-passwords-json",
+        "agent/redact.py#mask-spaced-passwords-json-escaped",
+        "agent/redact.py#mask-spaced-passwords-yaml",
+        "agent/redact.py#mask-spaced-passwords-text-signature",
+        "agent/redact.py#mask-spaced-passwords-text-call",
+        "agent/redact.py#mask-spaced-passwords-shapes-signature",
+        "agent/redact.py#mask-spaced-passwords-shapes-call",
+        "agent/redact.py#mask-spaced-passwords-terminal",
+        "agent/redact.py#mask-spaced-passwords-env-line",
+        "agent/redact.py#mask-spaced-passwords-code-output",
+        "gateway/stream_consumer_redact.py#mask-spaced-passwords-stream-tail",
+        "gateway/stream_consumer_redact.py#mask-spaced-passwords-stream-opener",
+        "approval/smart.py#mask-spaced-passwords-smart-import",
+        "approval/smart.py#mask-spaced-passwords-smart-helper",
+        "approval/smart.py#mask-spaced-passwords-smart-command",
+        "agent/redact_structured.py#mask-spaced-passwords-list-item-import",
+        "agent/redact_structured.py#mask-spaced-passwords-list-item",
+        "apps/docs/content/en/guides/secure-hermes-on-a-work-machine.md#mask-spaced-passwords-docs"
+      ]
     }
   ],
   "files": {
@@ -943,7 +980,9 @@
     "tests/forked/meta/test_active_kernel_scratch.py": "active-kernel-scratch",
     "tests/forked/meta/test_kanban_intentional_resume.py": "kanban-intentional-resume",
     "tests/forked/meta/test_kanban_role_guidance.py": "kanban-role-guidance",
-    "tests/forked/meta/test_kanban_worker_reaping.py": "kanban-worker-reaping"
+    "tests/forked/meta/test_kanban_worker_reaping.py": "kanban-worker-reaping",
+    "agent/redaction/env_values.py": "mask-spaced-passwords",
+    "tests/forked/meta/test_mask_spaced_passwords.py": "mask-spaced-passwords"
   },
   "deletions": {},
   "external": {
@@ -1421,7 +1460,24 @@
     "hermes_cli/kanban_db_dispatch.py#kanban-worker-reaping-spawn": "    except FileNotFoundError:\n        log_f.close()\n        raise RuntimeError(\n            \"`hermes` executable not found on PATH. \"\n            \"Install Hermes Agent or activate its venv before running the kanban dispatcher.\"\n        )\n    # Intentionally NOT closing log_f: the child keeps writing after return;\n    # the OS-level FD stays open in the child until it exits.\n    if _kb._IS_WINDOWS:\n        _live_worker_procs[proc.pid] = proc\n",
     "hermes_cli/kanban_db_respawn_guard.py#kanban-intentional-resume-links": "    pr_times = [t for t, c in _rows_since(conn, \"task_comments\", task_id, now - _RESPAWN_GUARD_PR_WINDOW,\n                                          cols=\", body\", unreadable=now)  # duplicate-PR risk: fail closed\n                if _RESPAWN_GUARD_PR_URL_RE.search(_kb._lossy_text(c[\"body\"]) or \"\")]\n    if pr_times:\n        # Strictly after: a same-second tie stays guarded (fail closed).\n        if any(_is_handoff_event(e[\"kind\"], e[\"payload\"]) for _, e in _rows_since(\n                conn, \"task_events\", task_id, max(pr_times),\n                \"AND kind IN ('assigned', 'changes_requested', 'review_reopened')\", cols=\", kind, payload\", strict=True)):\n            return None\n",
     "tools/code_kernel.py#active-kernel-scratch-endpoint": "        rpc_endpoint = kernel.sock_path = os.path.join(sock_tmpdir, f\"hermes_rpc_{uuid.uuid4().hex}.sock\")\n",
-    "tools/code_kernel.py#active-kernel-scratch-sweep-doc": "    \"\"\"Remove ``hermes_kernel_*`` staging dirs untouched for over a week. A live host\n    rmtrees each dir within one idle timeout of the kernel's last use, so a week-old\n    dir belongs to a host that died before its cleanup could run; younger dirs are left\n    alone because a concurrently running host's live kernel may own one. rmtree never\n    follows symlinks, so a planted link is rejected rather than chased.\"\"\"\n"
+    "tools/code_kernel.py#active-kernel-scratch-sweep-doc": "    \"\"\"Remove ``hermes_kernel_*`` staging dirs untouched for over a week. A live host\n    rmtrees each dir within one idle timeout of the kernel's last use, so a week-old\n    dir belongs to a host that died before its cleanup could run; younger dirs are left\n    alone because a concurrently running host's live kernel may own one. rmtree never\n    follows symlinks, so a planted link is rejected rather than chased.\"\"\"\n",
+    "agent/redact.py#mask-spaced-passwords-import": "from agent.redaction.field_dumps import _YAML_CFG_NAMES, redact_labelled_fields\n",
+    "agent/redact.py#mask-spaced-passwords-passphrase": "_PASSWORD_WORD_RE = re.compile(r\"passwd|password\", re.IGNORECASE)\n",
+    "agent/redact.py#mask-spaced-passwords-key": "def _key_has_secret_keyword(key: str) -> bool:\n",
+    "agent/redact.py#mask-spaced-passwords-masked": "    if value == \"***\" or value.startswith(\"\u00abredacted\"):\n",
+    "agent/redact.py#mask-spaced-passwords-approval": "    return sanitize_command_for_display(redact_sensitive_text(str(text or \"\"), force=force), prose=prose)\n",
+    "agent/redact.py#mask-spaced-passwords-flag": "    masked = (mask or _mask_token)(stripped)\n",
+    "agent/redact.py#mask-spaced-passwords-assignment": "        return render(groups)\n",
+    "agent/redact.py#mask-spaced-passwords-json": "    return f'{m.group(1)}: \"{mask(m.group(3))}\"'\n",
+    "agent/redact.py#mask-spaced-passwords-json-escaped": "    return f'{m.group(1)}: {m.group(2)}\"{mask(m.group(4))}{m.group(2)}\"'\n",
+    "agent/redact.py#mask-spaced-passwords-yaml": "            return f\"{key}{sep}{quote}{mask(inner)}{quote}\"\n",
+    "agent/redact.py#mask-spaced-passwords-text-signature": "                          redact_url_credentials: bool = False, keep_phone_numbers: bool = False) -> str:\n    \"\"\"Apply all redaction patterns to a block of text.\n",
+    "agent/redact.py#mask-spaced-passwords-text-call": "                                    secret_file=secret_file, redact_url_credentials=redact_url_credentials,\n                                    keep_phone_numbers=keep_phone_numbers)\n",
+    "agent/redact.py#mask-spaced-passwords-terminal": "    code_file = not (secret_file or is_env_dump_command(command))\n    redacted = redact_sensitive_text(output, force=force, code_file=code_file, secret_file=secret_file)\n",
+    "agent/redact.py#mask-spaced-passwords-env-line": "        return f\"{prefix}{key}={quote}{_mask_token(inner)}{quote}\"\n",
+    "agent/redact.py#mask-spaced-passwords-code-output": "    redacted = redact_sensitive_text(output, force=force, code_file=True)\n",
+    "gateway/stream_consumer_redact.py#mask-spaced-passwords-stream-opener": "_LINE_OPENER_RE = re.compile(r\"\\b(?:(?:set-)?cookie:|(?:password|pwd)[ \\t]*=)\", re.IGNORECASE)\n",
+    "approval/smart.py#mask-spaced-passwords-smart-command": "            \"command\": redact_sensitive_text(command, force=True),\n"
   },
   "bracket_owners": {
     "gateway/run_notifications.py#completion-wake-batches-flush-identity": "completion-wake-batches",
@@ -1756,6 +1812,33 @@
     "tools/code_kernel.py#active-kernel-scratch-lease": "active-kernel-scratch",
     "tools/code_kernel.py#active-kernel-scratch-release": "active-kernel-scratch",
     "tools/code_kernel.py#active-kernel-scratch-sweep": "active-kernel-scratch",
-    "tools/code_kernel.py#active-kernel-scratch-sweep-doc": "active-kernel-scratch"
+    "tools/code_kernel.py#active-kernel-scratch-sweep-doc": "active-kernel-scratch",
+    "agent/redact.py#mask-spaced-passwords-health": "mask-spaced-passwords",
+    "agent/redact.py#mask-spaced-passwords-callable": "mask-spaced-passwords",
+    "agent/redact.py#mask-spaced-passwords-import": "mask-spaced-passwords",
+    "agent/redact.py#mask-spaced-passwords-passphrase": "mask-spaced-passwords",
+    "agent/redact.py#mask-spaced-passwords-key": "mask-spaced-passwords",
+    "agent/redact.py#mask-spaced-passwords-masked": "mask-spaced-passwords",
+    "agent/redact.py#mask-spaced-passwords-approval": "mask-spaced-passwords",
+    "agent/redact.py#mask-spaced-passwords-flag": "mask-spaced-passwords",
+    "agent/redact.py#mask-spaced-passwords-assignment": "mask-spaced-passwords",
+    "agent/redact.py#mask-spaced-passwords-json": "mask-spaced-passwords",
+    "agent/redact.py#mask-spaced-passwords-json-escaped": "mask-spaced-passwords",
+    "agent/redact.py#mask-spaced-passwords-yaml": "mask-spaced-passwords",
+    "agent/redact.py#mask-spaced-passwords-text-signature": "mask-spaced-passwords",
+    "agent/redact.py#mask-spaced-passwords-text-call": "mask-spaced-passwords",
+    "agent/redact.py#mask-spaced-passwords-shapes-signature": "mask-spaced-passwords",
+    "agent/redact.py#mask-spaced-passwords-shapes-call": "mask-spaced-passwords",
+    "agent/redact.py#mask-spaced-passwords-terminal": "mask-spaced-passwords",
+    "agent/redact.py#mask-spaced-passwords-env-line": "mask-spaced-passwords",
+    "agent/redact.py#mask-spaced-passwords-code-output": "mask-spaced-passwords",
+    "gateway/stream_consumer_redact.py#mask-spaced-passwords-stream-tail": "mask-spaced-passwords",
+    "gateway/stream_consumer_redact.py#mask-spaced-passwords-stream-opener": "mask-spaced-passwords",
+    "approval/smart.py#mask-spaced-passwords-smart-import": "mask-spaced-passwords",
+    "approval/smart.py#mask-spaced-passwords-smart-helper": "mask-spaced-passwords",
+    "approval/smart.py#mask-spaced-passwords-smart-command": "mask-spaced-passwords",
+    "agent/redact_structured.py#mask-spaced-passwords-list-item-import": "mask-spaced-passwords",
+    "agent/redact_structured.py#mask-spaced-passwords-list-item": "mask-spaced-passwords",
+    "apps/docs/content/en/guides/secure-hermes-on-a-work-machine.md#mask-spaced-passwords-docs": "mask-spaced-passwords"
   }
 }

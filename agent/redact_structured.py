@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import json
+# FORK-BEGIN mask-spaced-passwords-list-item-import
+import re
+# FORK-END mask-spaced-passwords-list-item-import
 from collections.abc import Iterable
 from typing import Any
 
@@ -142,6 +145,11 @@ def _redact_leaf(value: str, key: Any) -> str:
         lifted = json.loads(tail)
     except (json.JSONDecodeError, TypeError, ValueError):
         return _MASK
+# FORK-BEGIN mask-spaced-passwords-list-item
+    # An item that is only ``NAME=value`` is masked with its name, the result consumers of these payloads know.
+    if key is None and lifted != value and isinstance(lifted, str) and re.fullmatch(r"\w+=\*{3}", lifted):
+        return _MASK
+# FORK-END mask-spaced-passwords-list-item
     return lifted if isinstance(lifted, str) else _MASK
 
 

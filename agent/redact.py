@@ -1,3 +1,6 @@
+# FORK-BEGIN mask-spaced-passwords-health
+# health: allow FILE_LINES -- fork fences, removed or swapped for recorded upstream text, restore pinned upstream bytes
+# FORK-END mask-spaced-passwords-health
 """Regex-based secret redaction for logs and tool output.
 
 Short tokens (< 18 chars) are fully masked; longer ones keep the first 6 and
@@ -11,6 +14,9 @@ import os
 import re
 import shlex
 import threading
+# FORK-BEGIN mask-spaced-passwords-callable
+from collections.abc import Callable
+# FORK-END mask-spaced-passwords-callable
 from urllib.parse import unquote_plus
 
 # Shared with agent/file_safety's read-block list so the two defenses can't
@@ -22,7 +28,10 @@ from agent.redact_connstr import _CONNSTR_GATE, _CONNSTR_SECRET_KEY_RE, _KV_CONN
 from agent.redact_control_split import mask_control_split_tokens, mask_prefix_matches
 from agent.redact_db_url import _DSN_PW_PLACEHOLDER_RE, _is_userinfo_placeholder, redact_db_url_query_passwords
 from agent.redact_discord import _redact_discord_tokens
+# FORK-BEGIN mask-spaced-passwords-import
+from agent.redaction.env_values import Surface, mask_assignments
 from agent.redaction.field_dumps import _YAML_CFG_NAMES, redact_labelled_fields
+# FORK-END mask-spaced-passwords-import
 from agent.redact_credential_stores import (
     _LINE_NUMBER_GUTTER, _SECRET_CFG_NAMES, aws_credential_process_keys, outside_spans,
     may_have_assignment_key, redact_credential_store_lines,
@@ -425,7 +434,9 @@ def _has_word_bounded_keyword(key: str, keyword_re: re.Pattern[str]) -> bool:
     return any(_is_word_start(key, m.start()) and _is_word_end(key, m.end()) for m in keyword_re.finditer(key))
 
 
-_PASSWORD_WORD_RE = re.compile(r"passwd|password", re.IGNORECASE)
+# FORK-BEGIN mask-spaced-passwords-passphrase
+_PASSWORD_WORD_RE = re.compile(r"passwd|password|passphrase", re.IGNORECASE)
+# FORK-END mask-spaced-passwords-passphrase
 
 
 def _has_password_keyword(key: str) -> bool:
@@ -445,7 +456,26 @@ def _is_glued_credential_env(key: str) -> bool:
     return _GLUED_CREDENTIAL_ENV_RE.fullmatch(key.strip("\"'")) is not None
 
 
+# FORK-BEGIN mask-spaced-passwords-key
+def _is_password_key(key: str) -> bool:
+    return (_has_word_bounded_keyword(key, _PASSWORD_KEY_RE) or _has_password_keyword(key)
+            or _is_glued_credential_env(key))
+
+
+def _hide_password(key: str, value: str) -> str:
+    """The text a mask may show the ends of: nothing of a password, whose ends narrow a guess."""
+    return "***" if _is_password_key(key) else value
+
+
+def mask_spaced_values(text: str, surface: Surface, password_mask: Callable[[str], str] | None = None) -> str:
+    """:func:`mask_assignments` under this module's key and value policy."""
+    return mask_assignments(text, surface, is_password=_is_password_key,
+                            password_mask=password_mask or (lambda _value: "***"),
+                            should_redact=lambda k, v: _should_redact_assignment(k, v, check_keyword=True))
+
+
 def _key_has_secret_keyword(key: str) -> bool:
+# FORK-END mask-spaced-passwords-key
     """Post-match key validator: ``API_KEY``/``DB_PW`` count, ``KEYBOARD``/``secretary`` do not."""
     return (_has_word_bounded_keyword(key, _KEY_KEYWORD_RE) or _has_password_keyword(key)
             or _is_glued_credential_env(key))
@@ -483,7 +513,10 @@ def _should_redact_assignment(key: str, value: str, *, check_keyword: bool) -> b
     # An earlier pass already masked this value (``***`` or the ``«redacted:…»`` sentinel). Masking it
     # again only erases what the sentinel deliberately kept — the vendor label (``Digest ***`` →
     # ``***``, ``«redacted:ghp_…»`` → ``«redacted-secret»``). Same guard _redact_python_repr_fields uses.
-    if value == "***" or value.startswith("«redacted"):
+# FORK-BEGIN mask-spaced-passwords-masked
+    # ``***", "NEXT=1"``: the one-word patterns read past a masked value inside a quoted or JSON-encoded dump.
+    if value.startswith("«redacted") or re.match(r"[\"']?\*{3}(?:\r?$|[\"'\\,;)\]}`&|<>($\{])", value):
+# FORK-END mask-spaced-passwords-masked
         return False
     # ``redact_secrets: true`` is configuration state, not a credential: masking a boolean/null
     # literal under a secret-named key corrupts the config view the agent copies back (#142574).
@@ -944,7 +977,12 @@ def mask_secret(value: str, *, head: int = 4, tail: int = 4, floor: int = 12,
 
 def redact_approval_display(text: str | None, *, force: bool = False, prose: bool = False) -> str:
     """Secret redaction plus :func:`sanitize_command_for_display`, for every approval surface."""
-    return sanitize_command_for_display(redact_sensitive_text(str(text or ""), force=force), prose=prose)
+# FORK-BEGIN mask-spaced-passwords-approval
+    shown = str(text or "")
+    if not prose and (force or _redact_enabled()):
+        shown = mask_spaced_values(shown, Surface.COMMAND)
+    return sanitize_command_for_display(redact_sensitive_text(shown, force=force), prose=prose)
+# FORK-END mask-spaced-passwords-approval
 
 
 def _mask_token(token: str) -> str:
@@ -987,7 +1025,10 @@ def _mask_flag_value(match: "re.Match[str]", mask=None) -> str:
             return match.group(0)
         if _is_flag_path_reference(match.group("flag"), stripped):
             return match.group(0)
-    masked = (mask or _mask_token)(stripped)
+# FORK-BEGIN mask-spaced-passwords-flag
+    flag = match.groupdict().get("flag") or ""
+    masked = (mask or _mask_token)("***" if match.re is _CLI_LOGIN_P_RE else _hide_password(flag.lstrip("-"), stripped))
+# FORK-END mask-spaced-passwords-flag
     start = match.start("value") - match.start(0)
     end = match.end("value") - match.start(0)
     return match.group(0)[:start] + masked + match.group(0)[end:]
@@ -1309,7 +1350,9 @@ def _assignment_sub(render, *, check_keyword: bool):
         groups = m.groups()
         if not _should_redact_assignment(groups[0], groups[-1], check_keyword=check_keyword):
             return m.group(0)
-        return render(groups)
+# FORK-BEGIN mask-spaced-passwords-assignment
+        return render((*groups[:-1], _hide_password(groups[0], groups[-1])))
+# FORK-END mask-spaced-passwords-assignment
     return _sub
 
 
@@ -1335,13 +1378,17 @@ def _json_affixed_key_secret(key: str, value: str) -> bool:
 def _redact_json_affixed_key(m: "re.Match[str]", mask) -> str:
     if not _json_affixed_key_secret(m.group(2), m.group(3)):
         return m.group(0)
-    return f'{m.group(1)}: "{mask(m.group(3))}"'
+# FORK-BEGIN mask-spaced-passwords-json
+    return f'{m.group(1)}: "{mask(_hide_password(m.group(2), m.group(3)))}"'
+# FORK-END mask-spaced-passwords-json
 
 
 def _redact_json_affixed_key_escaped(m: "re.Match[str]", mask) -> str:
     if not _json_affixed_key_secret(m.group(3), m.group(4)):
         return m.group(0)
-    return f'{m.group(1)}: {m.group(2)}"{mask(m.group(4))}{m.group(2)}"'
+# FORK-BEGIN mask-spaced-passwords-json-escaped
+    return f'{m.group(1)}: {m.group(2)}"{mask(_hide_password(m.group(3), m.group(4)))}{m.group(2)}"'
+# FORK-END mask-spaced-passwords-json-escaped
 
 
 def _redact_assignments(text: str, *, mask_nonreusable: bool = False) -> str:
@@ -1421,7 +1468,9 @@ def _redact_assignments(text: str, *, mask_nonreusable: bool = False) -> str:
                 return m.group(0)
             if not _should_redact_assignment(key, inner, check_keyword=True):
                 return m.group(0)
-            return f"{key}{sep}{quote}{mask(inner)}{quote}"
+# FORK-BEGIN mask-spaced-passwords-yaml
+            return f"{key}{sep}{quote}{mask(_hide_password(key, inner))}{quote}"
+# FORK-END mask-spaced-passwords-yaml
         text = _YAML_ASSIGN_RE.sub(_redact_yaml, text)
     return text
 
@@ -1494,8 +1543,14 @@ def _redact_phone(m):
 
 def redact_sensitive_text(text: str, *, force: bool = False, code_file: bool = False,
                           file_read: bool = False, secret_file: bool = False,
-                          redact_url_credentials: bool = False, keep_phone_numbers: bool = False) -> str:
+# FORK-BEGIN mask-spaced-passwords-text-signature
+                          redact_url_credentials: bool = False, keep_phone_numbers: bool = False,
+                          surface: Surface | None = None) -> str:
     """Apply all redaction patterns to a block of text.
+
+    ``surface`` says what the text is (agent/redaction/env_values.py), which decides how far an unquoted
+    ``NAME=value`` reaches. Unset, it is ordinary text, or source code under ``code_file``.
+# FORK-END mask-spaced-passwords-text-signature
 
     Safe on any string. Enabled by default (``security.redact_secrets: false``
     disables); ``force=True`` is for safety boundaries that must never return
@@ -1542,12 +1597,17 @@ def redact_sensitive_text(text: str, *, force: bool = False, code_file: bool = F
     if not (force or _redact_enabled()):
         return text
     return redact_credential_shapes(text, force=force, code_file=code_file, file_read=file_read,
+# FORK-BEGIN mask-spaced-passwords-text-call
                                     secret_file=secret_file, redact_url_credentials=redact_url_credentials,
-                                    keep_phone_numbers=keep_phone_numbers)
+                                    keep_phone_numbers=keep_phone_numbers, surface=surface)
+# FORK-END mask-spaced-passwords-text-call
 
 
 def redact_credential_shapes(text: str, *, force: bool = False, code_file: bool = False,
                              file_read: bool = False, secret_file: bool = False,
+# FORK-BEGIN mask-spaced-passwords-shapes-signature
+                             surface: Surface | None = None,
+# FORK-END mask-spaced-passwords-shapes-signature
                              redact_url_credentials: bool = False, keep_phone_numbers: bool = False) -> str:
     """The pattern passes of ``redact_sensitive_text`` alone: no registered exact values, no preference
     gate. A classifier (does this value have a credential shape?) must not read a registry, or another
@@ -1559,6 +1619,11 @@ def redact_credential_shapes(text: str, *, force: bool = False, code_file: bool 
     # Key blocks first: a body line holding a token prefix (``gAAAA``) would otherwise be masked into
     # ``gAAAAh...Y2Nj`` and end the partial-key run there, leaving the lines past it visible.
     text = _redact_private_key_blocks(text)
+# FORK-BEGIN mask-spaced-passwords-shapes-call
+    # Before the prefix and one-word assignment passes: they would mask a value's first word and leave the rest.
+    if surface is not None or not code_file:
+        text = mask_spaced_values(text, surface or Surface.TEXT, _mask_token_nonreusable if file_read else None)
+# FORK-END mask-spaced-passwords-shapes-call
     # Control/zero-width chars can split a token body so _PREFIX_RE alone misses it.
     if _has_known_prefix_substring(text):
         _prefix_sub = _mask_token_nonreusable if file_read else _mask_token
@@ -1824,8 +1889,12 @@ def redact_terminal_output(output: str, command: str | None = None, *, force: bo
     if not output:
         return output
     secret_file = _command_reads_secret_file(command)
-    code_file = not (secret_file or is_env_dump_command(command))
-    redacted = redact_sensitive_text(output, force=force, code_file=code_file, secret_file=secret_file)
+# FORK-BEGIN mask-spaced-passwords-terminal
+    env_dump = is_env_dump_command(command)
+    code_file = not (secret_file or env_dump)
+    surface = Surface.ENV_DUMP if env_dump else Surface.TEXT if secret_file else Surface.PROGRAM_OUTPUT
+    redacted = redact_sensitive_text(output, force=force, code_file=code_file, secret_file=secret_file, surface=surface)
+# FORK-END mask-spaced-passwords-terminal
     # Source-preserving output still gets the Python-repr pass on high-confidence
     # diagnostic lines (pytest ``E   `` introspection, final exception lines): that is
     # where {'BRAVE_API_KEY': '…'} leaks, not in source dumps.
@@ -1850,14 +1919,18 @@ def _mask_env_dump_line(m: "re.Match[str]", mask_env) -> str:
     quote = value[0] if len(value) > 1 and value[0] in "'\"" and value[-1] == value[0] else ""
     inner = value[1:-1] if quote else value
     if _should_redact_assignment(key, inner, check_keyword=True):
-        return f"{prefix}{key}={quote}{_mask_token(inner)}{quote}"
+# FORK-BEGIN mask-spaced-passwords-env-line
+        return f"{prefix}{key}={quote}{_mask_token(_hide_password(key, inner))}{quote}"
+# FORK-END mask-spaced-passwords-env-line
     return _ENV_ASSIGN_RE.sub(mask_env, m.group(0))
 
 
 def redact_code_output(output: str, *, force: bool = False) -> str:
     """Redaction for execute_code stdout/stderr: code_file=True, plus the ENV-assignment pass on
     lines shaped like an env dump so opaque prefix-less credentials are masked."""
-    redacted = redact_sensitive_text(output, force=force, code_file=True)
+# FORK-BEGIN mask-spaced-passwords-code-output
+    redacted = redact_sensitive_text(output, force=force, code_file=True, surface=Surface.PROGRAM_OUTPUT)
+# FORK-END mask-spaced-passwords-code-output
     if not redacted or "=" not in redacted or not (force or _redact_enabled()):
         return redacted
     mask_env = _assignment_sub(lambda g: f"{g[0]}={g[1]}{_mask_token(g[2])}{g[1]}", check_keyword=True)

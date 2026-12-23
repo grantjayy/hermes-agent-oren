@@ -58,13 +58,21 @@ _OPEN_TAIL_RE = re.compile(
     rf"|(?<![\w-])-p\s+{_OPEN_FLAG_VALUE}\Z"                                     # docker login -p
     rf"|(?<![\w.-])\\?[\"']?[\w.-]*{_KW}[\w.-]*\\?[\"']?\s*(?:[:=]\s*{_OPEN_VALUE})?\Z"  # NAME[:=] value
     rf"|\b(?:password|pwd)[ \t]*=[^\n]*\Z"     # connection string: a later host=/user= masks it
+# FORK-BEGIN mask-spaced-passwords-stream-tail
+    # A password's value runs to the end of its line, so its words are held until the line is complete.
+    r"|(?<![\w.?&\-])\w{0,50}(?:passw(?:or)?d|passphrase|pass|pw|secret|credential|auth)[A-Z0-9_]{0,50}=[^\n]*\Z"
+# FORK-END mask-spaced-passwords-stream-tail
     rf"|\b(?:set-)?cookie:[ \t]*(?:[^\s;]+;[ \t]*)*\S*\Z",
     re.IGNORECASE,
 )
 # The labels alone (every alternative without its ``\Z``): where an open label can start.
 _OPEN_HEAD_RE = re.compile(_OPEN_TAIL_RE.pattern.replace(r"\Z", ""), re.IGNORECASE)
 _PEM_END_RE = re.compile(r"-----END[A-Z0-9 ]*-----")
-_LINE_OPENER_RE = re.compile(r"\b(?:(?:set-)?cookie:|(?:password|pwd)[ \t]*=)", re.IGNORECASE)
+# FORK-BEGIN mask-spaced-passwords-stream-opener
+_LINE_OPENER_RE = re.compile(
+    r"\b(?:(?:set-)?cookie:|(?:password|pwd)[ \t]*=)"
+    r"|(?<![\w.?&\-])\w{0,50}(?:passw(?:or)?d|passphrase|pass|pw|secret|credential|auth)[A-Z0-9_]{0,50}=", re.IGNORECASE)
+# FORK-END mask-spaced-passwords-stream-opener
 _PEM_BEGIN = "-----BEGIN"
 _PEM_HEADER_CHARS = frozenset("ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-")  # an END line's own dashes
 # A BEGIN header still being typed, or a closed one naming a block the redactor masks (PEM and

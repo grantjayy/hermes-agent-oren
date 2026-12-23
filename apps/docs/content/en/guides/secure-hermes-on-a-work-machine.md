@@ -27,6 +27,10 @@ Fresh install, no configuration — these protections are active:
 
 **Phone numbers are masked too.** The same redactor masks E.164 phone numbers (`+16235551234` becomes `+162****1234`). Set `security.redact_phones: false` to show full phone numbers while keys and tokens stay masked. The setting is read once at startup, so in a multi-profile gateway the launch profile's value applies to every profile it serves.
 <!-- FORK-END redact-phones-toggle-docs -->
+<!-- FORK-BEGIN mask-spaced-passwords-docs -->
+
+**Passwords are masked whole.** When a variable such as `DB_PASSWORD` or `SSH_PASSPHRASE` is printed, its value becomes `***` with no first or last characters. A value with spaces is masked to the end of its line, or to its closing quote. API keys and tokens keep a short form (`abcdef...0123`) so you can tell them apart. Inside a sentence, only the first word after `NAME=` is masked, because the rest cannot be told from the text; put such a value in quotes.
+<!-- FORK-END mask-spaced-passwords-docs -->
 
 **Your data goes only where you point it.** API calls go **only to the LLM provider you configure**. Hermes Agent does not collect telemetry, usage data, or analytics. Your conversations, memory, and skills are stored locally in `~/.hermes/`. See the [FAQ](../reference/faq.md#is-my-data-sent-anywhere).
 
