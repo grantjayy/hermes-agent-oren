@@ -5,18 +5,22 @@
 agent/redact.py read a value as one word, so the rest of a passphrase stayed readable. This pass
 runs before them and decides how far a value reaches:
 
-- quoted: to its closing quote;
-- the first assignment of a line, of a quoted string or of an escaped line: to the end of it;
+- the first assignment of a line, of a quoted string or of an escaped line: to the end of it. Quotes
+  or a space at the start of the value change nothing, because ``env`` prints those raw too;
 - a later assignment on a line that starts with one: to the next ``NAME=``;
-- anywhere else (prose, a command's arguments): one word, so the text after it stays.
+- anywhere else (prose, a command's arguments): one word or one quoted string, so the text after it stays;
+- in all of these, one shell word when a command follows it: ``DB_PASSWORD=x psql -h db``.
 
 A password-class value becomes ``***`` with no first or last characters. Other secret names are
 only taken over here when the value has several words; agent/redact.py keeps their short form.
+A command on an approval card has its own reader, agent/redaction/command_values.py.
 """
 
 import re
 from collections.abc import Callable
 from enum import Enum
+
+from agent.redaction.shell_syntax import quote_close, reads_as_command, substitution_at, substitution_end, word_end
 
 
 class Surface(Enum):
@@ -25,8 +29,10 @@ class Surface(Enum):
     TEXT = "text"  # chat replies, logs, stored text
     ENV_DUMP = "env-dump"  # output of env / printenv / set / export: every line is raw NAME=value
     PROGRAM_OUTPUT = "program-output"  # output of any other command, which may be source code
-    COMMAND = "command"  # a command a human approves: only the shell word is the value
+    SHELL_SOURCE = "shell-source"  # the text of a shell script: an unquoted value is one shell word
 
+
+_SOURCE_SURFACES = frozenset({Surface.PROGRAM_OUTPUT, Surface.SHELL_SOURCE})
 
 _KEYWORD_RE = re.compile(r"key|token|secret|pass|pw|credential|auth", re.IGNORECASE)
 # The name starts a word. ``?``/``&`` before it is a URL or form parameter, ``--`` a flag, ``.`` a config
@@ -45,27 +51,29 @@ _NEXT_NAME_RE = re.compile(r"[ \t]+(?=[A-Za-z_][A-Za-z0-9_]*=)")
 _COMMENT_RE = re.compile(r"[ \t]+#")
 _WORD_RE = re.compile(r"(?:\\.|[^\s\\])+|\\")
 _CONCATENATION_RE = re.compile(r"[ \t]*[+%][ \t]*[A-Za-z_(\"']")
+_PAIRED_SLASHES = r"(?<!\\)(?:\\\\)*"  # a value may end in an escaped backslash
 _OPENER_RE = re.compile(r"\\*[\"']")
 # ``"command": "NAME=x tool"`` and ``sh -c "NAME=x tool"``: the string is a command, not a dump line.
 _COMMAND_STRING_RE = re.compile(r"(?:(?:command|cmd|script|code)\\*\"\s*:\s*|\s-\w*c\s+)\\*[\"']\Z")
-# ``docker run -e "NAME=a b"``: the string is one variable, not a command.
-_ENV_ARGUMENT_RE = re.compile(r"(?:^|\s)(?:-e|--env|--build-arg|env|export)[ \t=]+[\"']\Z")
 _FORM_BODY_RE = re.compile(r"\s*[A-Za-z_][\w.\-]*=[^&\s]*(?:&[A-Za-z_][\w.\-]*=[^&\s]*)+\s*")
 
 # An earlier pass decided this value's extent. The words after it are other text: a command on an approval
 # card, the next line of a log record.
-_MASKED_RE = re.compile(r"\\*[\"']?(?:\*{3}|\S{6}\.\.\.\S{4})(?=[\s\"'\\,;)\]}&|<>($`{]|\Z)|«redacted|\[REDACTED")
+_MASKED_RE = re.compile(r"\\*[\"']?(?:\*{3}|\S{6}\.\.\.\S{4})(?=[\s\"'\\,;)\]}&|<>($`{+]|\Z)|«redacted|\[REDACTED")
 # A shell reference names the secret; ``$lower`` alone could be a literal, so it must be the whole value.
 _REFERENCE_RE = re.compile(
-    r"([\"']?)(?:\$[A-Z_][A-Z0-9_]*(?!\w)|\$[0-9@*#?]|\$\{[^}]*\}|\$\(.*\)|`[^`]*`|\$\w+(?=[\"']?\Z)).*", re.DOTALL)
-_FORMATTED_RE = re.compile(r"(?<![A-Za-z0-9_])(?:f|t|rf|fr|rt|tr)\Z", re.IGNORECASE)
-_SUBSTITUTION_RE = re.compile(r"\$\(|`[^`]+`")
-_PLACEHOLDER_RE = re.compile(r"[\"']?(?:<[^<>]{1,64}>|\{[^{}]*\}|\{\{.*\}\}|%\(\w+\)s|%s|\.{3})[\"']?(?:(?:[,;)]|[ \t]{2,}|[ \t]+#).*)?", re.DOTALL)
-_CODE_RE = re.compile(
-    r"(?:os\.(?:getenv|environ)|process\.env)\b.*"
-    r"|(?:await |new )?[A-Za-z_][\w.]*[(\[].*[)\]][ \t]*[,;]?(?:[ \t]*(?:#|//).*)?"
-    r"|(?:[A-Za-z_]\w*\.)+\w*(?:pass|pw|secret|token|key)\w*[,;)\]]*", re.IGNORECASE | re.DOTALL)
-_OPEN_CALL_RE = re.compile(r"[A-Za-z_][\w.]*\([^)]*")
+    r"([\"']?)(?:\$[A-Z_][A-Z0-9_]*(?!\w)|\$[0-9]|\$[@*#?](?![^\s\"'/.:])|\$\{[^}\n]*\}|\$\w+(?=[\"']?\Z))[^\s\"']*\1")
+_PLACEHOLDER_RE = re.compile(r"[\"']?(?:<[^<>\s]{1,64}>|<[^<>]*\b(?:your|password|passphrase|secret|here|value)\b[^<>]*>|\{[^{}\s]*\}|\{\{.*\}\}|%\(\w+\)s|%s|\.{3})[\"']?[,;)]*")
+_LOOKUP_RE = re.compile(r"(?:os\.(?:getenv|environ)|process\.env)\b")
+_ATTRIBUTE_RE = re.compile(r"(?:[A-Za-z_]\w*\.)+\w*(?:pass|pw|secret|token|key)\w*[,;)\]]*", re.IGNORECASE)
+_CALLED_RE = re.compile(r"(?:await |new )?[A-Za-z_][\w.]*(?=[(\[])")
+_STRING_RE = re.compile(r"\"[^\"]*\"|'[^']*'")
+_TWO_WORDS_RE = re.compile(r"[^\s,=:(\[]\s+[^\s=)\]]")
+_AFTER_CALL_RE = re.compile(r"[ \t]*[,;)]*(?:[ \t]+(?:#|//).*)?")
+_OPEN_CALL_RE = re.compile(r"[A-Za-z_][\w.]*\((?:[^()]*,)?[ \t]*")
+# What may follow a quoted value that is syntax and not the raw text of a dump: punctuation or a next name.
+_AFTER_QUOTED_RE = re.compile(
+    r"[ \t]*(?:[,;)\]}\\]*[ \t]*\Z|[,;)\]}]+[ \t]*[A-Za-z_\"'][\w\"']*[ \t]*[=:]|[A-Z_][A-Z0-9_]*=)")
 _CODE_SIGN_RE = re.compile(r"[(){}\[\];&]|,\s*\Z|://|\w=| [/+|] | if | or | and ")
 _ONE_WORD_RE = re.compile(r"\S+(?:[ \t]+#.*)?")
 # Several plain words. ``PASSWORD = load(x)`` and ``PASSWORD = other`` are code, no code reads like this.
@@ -97,51 +105,42 @@ def _file_bodies(command: str) -> list[tuple[int, int]]:
     return bodies
 
 
-def _shell_word_end(text: str, i: int, limit: int) -> int:
-    start = i
-    while i < limit:
-        c = text[i]
-        if c == "\\":
-            i += 2
-        elif c in "\"'":
-            i += 1
-            while i < limit and text[i] != c:
-                i += 2 if c == '"' and text[i] == "\\" else 1
-            if i >= limit:  # an open quote: a value of one word, so what follows it stays readable
-                word = _WORD_RE.match(text, start, limit)
-                return word.end() if word else limit
-            i += 1
-        elif c in " \t\n\r;|&<>)":
-            break
-        else:
-            i += 1
-    return min(i, limit)
+def _bracket_end(text: str, i: int) -> int:
+    """Index after the bracket group at ``i``; -1 when it stays open or closes in the wrong order."""
+    expected: list[str] = []
+    for at in range(i, len(text)):
+        if text[at] in "([":
+            expected.append(")" if text[at] == "(" else "]")
+        elif text[at] in ")]":
+            if text[at] != expected.pop():
+                return -1
+            if not expected:
+                return at + 1
+    return -1
 
 
-def _code_start(value: str) -> int | None:
-    """Where a value starts to run code: a substitution, a call or an f-string field. None for a literal."""
-    starts = [i for escapes in (False, True) if (i := _scan_code(value, escapes)) is not None]
-    return min(starts, default=None)
+def _is_call(value: str) -> bool:
+    """``load(path)["db"]``, with at most punctuation and a comment after it."""
+    m = _CALLED_RE.match(value)
+    if m is None:
+        return False
+    end = m.end()
+    while end < len(value) and value[end] in "([":
+        start, end = end, _bracket_end(value, end)
+        # Arguments are separated by commas; ``word(first second)`` is a phrase.
+        if end < 0 or _TWO_WORDS_RE.search(_STRING_RE.sub("", value[start:end])):
+            return False
+        if tail := re.compile(r"\.[A-Za-z_][\w.]*(?=[(\[])").match(value, end):
+            end = tail.end()
+    return _AFTER_CALL_RE.fullmatch(value, end) is not None
 
 
-def _scan_code(value: str, escapes: bool) -> int | None:
-    """``escapes``: a backslash works inside single quotes, as in Python and unlike in a shell."""
-    formatted, quote, i = False, "", 0
-    while i < len(value):
-        c = value[i]
-        if c == "\\" and (quote != "'" or escapes):
-            i += 2
-            continue
-        if formatted and c == "{" or quote != "'" and (c == "`" or value.startswith("$(", i)):
-            return i
-        if not quote and c == "(" and i and (value[i - 1].isalnum() or value[i - 1] in "_)]"):
-            return i
-        if c == quote:
-            formatted, quote = False, ""
-        elif not quote and c in "\"'":
-            formatted, quote = _FORMATTED_RE.search(value, 0, i) is not None, c
-        i += 1
-    return None
+def _is_substitution(value: str) -> bool:
+    """The whole value is one ``$(...)``, or backticks around what reads as a command."""
+    inner = value[1:-1] if len(value) > 1 and value[0] == value[-1] == '"' else value
+    if not inner or not substitution_at(inner, 0) or substitution_end(inner, 0, len(inner)) != len(inner):
+        return False
+    return inner[-1] == ")" if inner[0] == "$" else len(inner) > 1 and inner[-1] == "`" and reads_as_command(inner[1:-1])
 
 
 class _Line:
@@ -183,7 +182,7 @@ def _enclosing_limit(text: str, line: _Line, start: int, value: int) -> int | No
     # An apostrophe inside a single-quoted string does not end it.
     after = r"(?!\w)" if quotes == "'" else ""
     slash = r"(?<!\\)" + r"\\" * depth
-    return min(line.next(rf"{slash}{quotes}{after}", value), line.next(rf"{slash}\\[nr]", value))
+    return min(line.next(rf"{slash}{quotes}{after}", value), line.next(rf"{slash if depth else _PAIRED_SLASHES}\\[nr]", value))
 
 
 def _quoted_end(text: str, opener: str, start: int, limit: int, *, whole_line: bool) -> int:
@@ -208,15 +207,15 @@ def mask_assignments(text: str, surface: Surface, *, is_password: Callable[[str]
     """Mask the secret-named assignments of ``text`` whole. The policy callables are agent.redact's own."""
     if "=" not in text or not _KEYWORD_RE.search(text):
         return text
-    bodies = _file_bodies(text) if surface is Surface.COMMAND else []
+    bodies = _file_bodies(text) if surface is Surface.SHELL_SOURCE else []
     out: list[str] = []
     pos, line = 0, None
     for m in _NAME_RE.finditer(text):
         name, value_start = m.group(1), m.end()
-        if m.start() < pos or not _KEYWORD_RE.search(name) or _METADATA_NAME_RE.search(name):
+        if m.start() < pos or not is_secret_name(name):
             continue
         password = is_password(name)
-        if not password and (surface is Surface.PROGRAM_OUTPUT or not name.isupper()):
+        if not password and (surface in _SOURCE_SURFACES or not name.isupper()):
             continue
         if line is None or m.start() >= line.end:
             line = _Line(text, m.start())
@@ -231,26 +230,40 @@ def mask_assignments(text: str, surface: Surface, *, is_password: Callable[[str]
         if not password and not quote:  # ``API_KEY=x  # note``: only a password is taken to hold a `` #``
             inner = value = _COMMENT_RE.split(value, maxsplit=1)[0]
             end = value_start + len(value)
-        if not password and not any(c.isspace() for c in inner):
+        if not password and not any(c.isspace() for c in inner.strip()):
             continue
-        if password and reads_as is Surface.COMMAND:
-            # Every value gets its mask, ``true`` or an empty one too: the card is redacted again as chat text,
-            # where an unmasked value reaches to the end of the line and would hide what runs. Code inside the
-            # value stays readable, because it runs.
-            code = _code_start(value)
-            if code is not None:
-                end, quote, inner = value_start + code, "", value[:code]
-        elif not inner.strip(" \t+") or not _is_literal(name, value, reads_as) or not should_redact(name, inner):
+        if not inner.strip(" \t+") or not _is_literal(name, value, reads_as) or not should_redact(name, inner.strip()):
             continue
         if not password and reads_as is not Surface.ENV_DUMP and (
-                _TOKEN_NAME_RE.search(name) or _COMMAND_TAIL_RE.search(inner)
+                _TOKEN_NAME_RE.search(name) or _COMMAND_TAIL_RE.search(inner, word_end(inner, 0, len(inner)))
                 or not should_redact(name, inner.split()[0])):
             continue
-        hidden = len(inner.split()) - 1 if in_file else 0
-        note = f" ⟨+{hidden} words masked⟩" if hidden else ""
-        out += [text[pos:value_start], quote, password_mask(inner), quote, note]
+        out += [text[pos:value_start], quote, password_mask(inner), quote]
         pos = end
     return "".join(out) + text[pos:] if out else text
+
+
+def is_secret_name(name: str) -> bool:
+    """A name that can hold a secret. ``PASSWORD_FILE`` and the like are about one."""
+    return _KEYWORD_RE.search(name) is not None and _METADATA_NAME_RE.search(name) is None
+
+
+def is_password_name(name: str) -> bool:
+    return _PASSWORD_NAME_RE.search(name) is not None
+
+
+def mask_phrase(name: str, value: str, mask: Callable[[str], str | None]) -> str | None:
+    """The masked value of a ``name: value`` line; None when it is one word, a call or a sample. A `` #`` after
+    unquoted words can be part of a password, so it is masked with them."""
+    quote = value[0] if value[0] in "\"'" else ""
+    if quote and (close := quote_close(value, 1, len(value), quote, escapes=True)) >= 0 and (
+            close + 1 == len(value) or _AFTER_QUOTED_RE.match(value, close + 1) or _COMMENT_RE.match(value, close + 1)):
+        inner = value[1:close]
+        masked = mask(inner) if any(c.isspace() for c in inner) and _is_literal(name, inner, Surface.TEXT) else None
+        return None if masked is None else f"{quote}{masked}{quote}{value[close + 1:]}"
+    if not any(c.isspace() for c in value.rstrip()) or not _is_literal(name, value.rstrip(), Surface.TEXT):
+        return None
+    return mask(value)
 
 
 def _value_span(text: str, line: _Line, m: "re.Match[str]", surface: Surface) -> tuple[int, str] | None:
@@ -261,58 +274,71 @@ def _value_span(text: str, line: _Line, m: "re.Match[str]", surface: Surface) ->
     limit = line.end if enclosed is None else enclosed
     if value >= limit or _MASKED_RE.match(text, value, limit):
         return None
-    if text[value] == "=" and surface is not Surface.ENV_DUMP and not first:  # ``if NAME=="x"``
+    if text[value] == "=" and surface is not Surface.ENV_DUMP and not first and enclosed is None:  # ``if NAME==\"x\"``
         return None
-    if line.form_body and surface is not Surface.ENV_DUMP:
+    if line.form_body and surface is not Surface.ENV_DUMP and not (first and surface in _SOURCE_SURFACES and m.group(1).isupper()):
         return None
     opener = _OPENER_RE.match(text, value, limit)
     if _reads_as_code(text, line, m, limit, surface, quoted=opener is not None):
         return None
     before = text[max(line.start, start - 40):start]
-    if surface is Surface.COMMAND and enclosed is not None and _ENV_ARGUMENT_RE.search(before):
-        return limit, ""
-    is_command = surface is Surface.COMMAND or enclosed is not None and _COMMAND_STRING_RE.search(before) is not None
-    if text[value] in " \t" and surface is Surface.COMMAND:
-        return value, ""  # ``NAME= tool``: an empty value
-    if text[value] in " \t" and (is_command or surface is Surface.TEXT or not first and enclosed is None):
+    is_command = enclosed is not None and _COMMAND_STRING_RE.search(before) is not None \
+        or enclosed is None and surface is Surface.SHELL_SOURCE
+    whole = first or enclosed is not None or 0 <= line.head < start
+    if text[value] in " \t" and (is_command or not whole):
         return None
-    if is_command and not (opener and "\\" in opener.group()):
-        # The quoted value of a command may span lines; a string around the command still bounds it.
-        end = _shell_word_end(text, value, len(text) if enclosed is None and opener else limit)
-        quote = opener.group() if opener and _quoted_end(text, opener.group(), opener.end(), end, whole_line=False) == end \
-            else ""
-        return end, quote
+    if surface is not Surface.ENV_DUMP and (is_command or whole):
+        stop = limit if is_command or first or enclosed is not None else min(limit, line.next(_NEXT_NAME_RE.pattern, value))
+        if is_command and enclosed is None and opener:  # the quoted value of a script may span lines
+            stop = len(text)
+        word = word_end(text, value, stop, nested=enclosed is not None)
+        if is_command or word > value and reads_as_command(text[word:stop]):
+            return _shell_value(text, value, word, opener) if word == value or not opener \
+                or quote_close(text, opener.end(), stop, opener.group()) >= 0 else (limit, "")
     if opener:
         end = _quoted_end(text, opener.group(), opener.end(), limit, whole_line=first)
         if not m.group(1).isupper() and surface is Surface.TEXT and _CONCATENATION_RE.match(text, max(end, 0), limit):
             return None  # ``password = "prefix-" + suffix``
-        if end >= 0 and (surface is not Surface.ENV_DUMP or end == limit or not first):
+        # ``env`` prints the quotes a value holds as they are, so what follows them can be the password too.
+        if end >= 0 and (not whole or end == limit or surface is not Surface.ENV_DUMP and _AFTER_QUOTED_RE.match(text, end, limit)
+                         or not first and enclosed is None and _NEXT_NAME_RE.match(text, end, limit)):
             return end, opener.group()
-        return limit, ""
     if first or enclosed is not None:
         return limit, ""
-    if 0 <= line.head < start:
+    if whole:
         return min(limit, line.next(_NEXT_NAME_RE.pattern, value)), ""
-    word = _WORD_RE.match(text, value, limit)
-    if word is None:
+    if opener:
+        return limit, ""
+    plain = _WORD_RE.match(text, value, limit)
+    if plain is None:
         return None
-    end = word.end()
-    if surface is Surface.PROGRAM_OUTPUT:  # keep the syntax of printed source
+    end = plain.end()
+    if surface in _SOURCE_SURFACES:  # keep the syntax of printed source
         end = value + len(text[value:end].rstrip(",;)]}\"'`"))
     return (end, "") if end > value else None
+
+
+def _shell_value(text: str, value: int, end: int, opener: "re.Match[str] | None") -> tuple[int, str] | None:
+    """The shell word ``text[value:end]``, without its quotes when one pair holds all of it."""
+    if end == value:
+        return None  # ``NAME= tool``: an empty value
+    quote = opener.group() if opener else ""
+    if quote and _quoted_end(text, quote, value + len(quote), end, whole_line=False) != end:
+        quote = ""
+    return end, quote
 
 
 def _reads_as_code(text: str, line: _Line, m: "re.Match[str]", limit: int, surface: Surface, *, quoted: bool) -> bool:
     """True for an assignment of printed source, or a lowercase name whose value is not clearly a password."""
     name, value = m.group(1), m.end()
     if m.group(2) != "=":
-        if surface is Surface.PROGRAM_OUTPUT and (quoted or not _WORDS_RE.fullmatch(text, value, limit)):
+        if surface in _SOURCE_SURFACES and (quoted or not _WORDS_RE.fullmatch(text, value, limit)):
             return True  # a dump prints no spaces around the sign
         if surface is Surface.TEXT and not quoted and _CODE_SIGN_RE.search(text, value, limit):
             return True
     if name.isupper() or surface is Surface.ENV_DUMP:
         return False
-    if surface is Surface.PROGRAM_OUTPUT or not _PASSWORD_NAME_RE.search(name):
+    if surface in _SOURCE_SURFACES or not _PASSWORD_NAME_RE.search(name):
         return True
     if m.start() != line.plain_head and not (quoted and "_" in name):
         return True
@@ -325,10 +351,12 @@ def _is_literal(name: str, value: str, surface: Surface) -> bool:
     """False when the value is code, a reference or a sample instead of the secret itself."""
     if surface is Surface.ENV_DUMP:
         return True
-    if surface is Surface.TEXT and not value.startswith("'") and _SUBSTITUTION_RE.search(value):
-        return False  # an approval card that is redacted again as chat text must keep showing what it runs
     if _COUNT_RE.fullmatch(f"{name}={value}"):
         return False
-    if surface is Surface.PROGRAM_OUTPUT and _OPEN_CALL_RE.fullmatch(value):
+    if surface in _SOURCE_SURFACES and _OPEN_CALL_RE.fullmatch(value):
         return False
-    return not any(p.fullmatch(value) for p in (_REFERENCE_RE, _PLACEHOLDER_RE, _CODE_RE))
+    if _LOOKUP_RE.match(value) or _is_call(value) or _is_substitution(value):
+        return False
+    if surface in _SOURCE_SURFACES and _REFERENCE_RE.fullmatch(value):
+        return False  # in text agent/redact.py masks it anyway, and may read past its end
+    return not (_PLACEHOLDER_RE.fullmatch(value) or _ATTRIBUTE_RE.fullmatch(value))

@@ -29,8 +29,11 @@ from agent.redact_control_split import mask_control_split_tokens, mask_prefix_ma
 from agent.redact_db_url import _DSN_PW_PLACEHOLDER_RE, _is_userinfo_placeholder, redact_db_url_query_passwords
 from agent.redact_discord import _redact_discord_tokens
 # FORK-BEGIN mask-spaced-passwords-import
-from agent.redaction.env_values import Surface, mask_assignments
+from agent.redaction.command_values import mask_command
+from agent.redaction.env_values import Surface, is_secret_name, mask_assignments
+from agent.redaction.environment_dumps import mask_environment
 from agent.redaction.field_dumps import _YAML_CFG_NAMES, redact_labelled_fields
+from agent.redaction.shell_syntax import is_shell_source
 # FORK-END mask-spaced-passwords-import
 from agent.redact_credential_stores import (
     _LINE_NUMBER_GUTTER, _SECRET_CFG_NAMES, aws_credential_process_keys, outside_spans,
@@ -474,6 +477,38 @@ def mask_spaced_values(text: str, surface: Surface, password_mask: Callable[[str
                             should_redact=lambda k, v: _should_redact_assignment(k, v, check_keyword=True))
 
 
+def mask_command_values(command: str) -> str:
+    """:func:`mask_command` under this module's key and value policy."""
+    def mask(name: str, value: str) -> str | None:
+        if not is_secret_name(name):
+            return None
+        if _is_password_key(name):
+            return "***"
+        if not name.isupper() or not _key_has_secret_keyword(name):
+            return None
+        if any(c.isspace() for c in value):
+            return "***"  # the short form would show the words at the ends of a phrase
+        return _mask_token(value) if not value or _should_redact_assignment(name, value, check_keyword=True) else None
+    return mask_command(command, mask)
+
+
+def _mask_environment(text: str, *, source: bool, mask: Callable[[str], str]) -> str:
+    """:func:`mask_environment` under this module's key and value policy."""
+    def field(name: str, value: str, recognised: bool) -> str | None:
+        # Names like ``AUTH_METHOD`` and ``passwordChanged`` describe a credential; only among the variables of a
+        # recognised environment is every secret-like name taken for one.
+        holds = (_is_password_key(name) if name.isupper() else name.lower().endswith("passphrase")) \
+            or _is_python_repr_secret_key(name)
+        if not is_secret_name(name) or not (holds or recognised and name.isupper()):
+            return None
+        if not recognised and _CONFIG_PLACEHOLDER_VALUE_RE.fullmatch(value):
+            return None
+        if "***" in value or name == "PASS" and value.isdigit():
+            return None
+        return mask(_hide_password(name, value)) if _should_redact_assignment(name, value, check_keyword=True) else None
+    return mask_environment(text, source=source, mask=field)
+
+
 def _key_has_secret_keyword(key: str) -> bool:
 # FORK-END mask-spaced-passwords-key
     """Post-match key validator: ``API_KEY``/``DB_PW`` count, ``KEYBOARD``/``secretary`` do not."""
@@ -515,7 +550,10 @@ def _should_redact_assignment(key: str, value: str, *, check_keyword: bool) -> b
     # ``***``, ``«redacted:ghp_…»`` → ``«redacted-secret»``). Same guard _redact_python_repr_fields uses.
 # FORK-BEGIN mask-spaced-passwords-masked
     # ``***", "NEXT=1"``: the one-word patterns read past a masked value inside a quoted or JSON-encoded dump.
-    if value.startswith("«redacted") or re.match(r"[\"']?\*{3}(?:\r?$|[\"'\\,;)\]}`&|<>($\{])", value):
+    if value.startswith("«redacted") or re.match(r"\\*[\"']?\*{3}(?:\r?$|[\"'\\,;)\]}`&|<>($\{+])", value):
+        return False
+    # ``KEY=abc...xyz;tool`` on a card that is redacted again as chat text: the pattern read past the masked key.
+    if re.match(r"[^\s\"';|&<>()`]{6}\.\.\.[^\s\"';|&<>()`]{4}(?:[;|&<>(`]|\)[;|&<>)])", value) and not _is_password_key(key):
 # FORK-END mask-spaced-passwords-masked
         return False
     # ``redact_secrets: true`` is configuration state, not a credential: masking a boolean/null
@@ -980,7 +1018,7 @@ def redact_approval_display(text: str | None, *, force: bool = False, prose: boo
 # FORK-BEGIN mask-spaced-passwords-approval
     shown = str(text or "")
     if not prose and (force or _redact_enabled()):
-        shown = mask_spaced_values(shown, Surface.COMMAND)
+        shown = mask_command_values(shown)
     return sanitize_command_for_display(redact_sensitive_text(shown, force=force), prose=prose)
 # FORK-END mask-spaced-passwords-approval
 
@@ -1028,6 +1066,8 @@ def _mask_flag_value(match: "re.Match[str]", mask=None) -> str:
 # FORK-BEGIN mask-spaced-passwords-flag
     flag = match.groupdict().get("flag") or ""
     masked = (mask or _mask_token)("***" if match.re is _CLI_LOGIN_P_RE else _hide_password(flag.lstrip("-"), stripped))
+    if re.match(r"\*{3}[$`]", value):  # an approval card: masked already, and what follows runs
+        masked = value
 # FORK-END mask-spaced-passwords-flag
     start = match.start("value") - match.start(0)
     end = match.end("value") - match.start(0)
@@ -1623,6 +1663,7 @@ def redact_credential_shapes(text: str, *, force: bool = False, code_file: bool 
     # Before the prefix and one-word assignment passes: they would mask a value's first word and leave the rest.
     if surface is not None or not code_file:
         text = mask_spaced_values(text, surface or Surface.TEXT, _mask_token_nonreusable if file_read else None)
+        text = _mask_environment(text, source=code_file, mask=_mask_token_nonreusable if file_read else _mask_token)
 # FORK-END mask-spaced-passwords-shapes-call
     # Control/zero-width chars can split a token body so _PREFIX_RE alone misses it.
     if _has_known_prefix_substring(text):
@@ -1881,6 +1922,15 @@ def redact_for_egress(text: str, *, urls: bool = False, keep_phone_numbers: bool
     return text
 
 
+# FORK-BEGIN mask-spaced-passwords-source-surface
+def _source_surface(output: str, command: str | None) -> Surface:
+    """Shell grammar for the text of a script, where what follows ``NAME=value`` runs; else unknown output."""
+    script = isinstance(command, str) and is_shell_source(
+        output, _command_segments(command), _FILE_READ_COMMANDS, _PATTERN_FIRST_COMMANDS)
+    return Surface.SHELL_SOURCE if script else Surface.PROGRAM_OUTPUT
+
+
+# FORK-END mask-spaced-passwords-source-surface
 def redact_terminal_output(output: str, command: str | None = None, *, force: bool = False) -> str:
     """Single redaction policy for ALL terminal-output surfaces: the ENV/YAML-assignment
     pass runs only when ``command`` is an env dump or reads a secret-bearing file (``.env``,
@@ -1892,7 +1942,7 @@ def redact_terminal_output(output: str, command: str | None = None, *, force: bo
 # FORK-BEGIN mask-spaced-passwords-terminal
     env_dump = is_env_dump_command(command)
     code_file = not (secret_file or env_dump)
-    surface = Surface.ENV_DUMP if env_dump else Surface.TEXT if secret_file else Surface.PROGRAM_OUTPUT
+    surface = Surface.ENV_DUMP if env_dump else Surface.TEXT if secret_file else _source_surface(output, command)
     redacted = redact_sensitive_text(output, force=force, code_file=code_file, secret_file=secret_file, surface=surface)
 # FORK-END mask-spaced-passwords-terminal
     # Source-preserving output still gets the Python-repr pass on high-confidence
@@ -1908,7 +1958,10 @@ def redact_terminal_output(output: str, command: str | None = None, *, force: bo
 # classifier never sees an env dump there (#95509). A whole line of ``NAME=value`` (optionally
 # ``export``-prefixed, no space around ``=``) is the ``.env`` / ``env`` shape; source assignments
 # (``MAX_TOKENS = 100``, indented or embedded code) do not match and keep the code_file behaviour.
-_ENV_DUMP_LINE_RE = re.compile(r"^((?:export[ \t]+)?)([A-Z][A-Z0-9_]*)=(\S.*)$", re.MULTILINE)
+# FORK-BEGIN mask-spaced-passwords-env-line-shape
+# A space after the ``=`` is part of the value: ``env`` prints it as it is.
+_ENV_DUMP_LINE_RE = re.compile(r"^((?:export[ \t]+)?)([A-Z][A-Z0-9_]*)=([ \t]*\S.*)$", re.MULTILINE)
+# FORK-END mask-spaced-passwords-env-line-shape
 
 
 def _mask_env_dump_line(m: "re.Match[str]", mask_env) -> str:
@@ -1920,7 +1973,11 @@ def _mask_env_dump_line(m: "re.Match[str]", mask_env) -> str:
     inner = value[1:-1] if quote else value
     if _should_redact_assignment(key, inner, check_keyword=True):
 # FORK-BEGIN mask-spaced-passwords-env-line
-        return f"{prefix}{key}={quote}{_mask_token(_hide_password(key, inner))}{quote}"
+        if re.match(r"[\"']?\*{3}", value):  # masked by mask_spaced_values: what follows it is a command
+            return m.group(0)
+        # The first and last characters of a phrase are words of it, not a hint at which key this is.
+        shown = "***" if any(c.isspace() for c in inner) else _hide_password(key, inner)
+        return f"{prefix}{key}={quote}{_mask_token(shown)}{quote}"
 # FORK-END mask-spaced-passwords-env-line
     return _ENV_ASSIGN_RE.sub(mask_env, m.group(0))
 

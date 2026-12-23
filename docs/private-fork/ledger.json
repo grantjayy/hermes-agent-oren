@@ -861,7 +861,10 @@
       "id": "mask-spaced-passwords",
       "status": "implemented",
       "paths": [
+        "agent/redaction/command_values.py",
         "agent/redaction/env_values.py",
+        "agent/redaction/environment_dumps.py",
+        "agent/redaction/shell_syntax.py",
         "tests/forked/meta/test_mask_spaced_passwords.py"
       ],
       "brackets": [
@@ -884,9 +887,13 @@
         "agent/redact.py#mask-spaced-passwords-terminal",
         "agent/redact.py#mask-spaced-passwords-env-line",
         "agent/redact.py#mask-spaced-passwords-code-output",
+        "agent/redact.py#mask-spaced-passwords-env-line-shape",
+        "agent/redact.py#mask-spaced-passwords-source-surface",
         "gateway/stream_consumer_redact.py#mask-spaced-passwords-stream-tail",
         "gateway/stream_consumer_redact.py#mask-spaced-passwords-stream-opener",
-        "approval/smart.py#mask-spaced-passwords-smart-import",
+        "gateway/stream_consumer_redact.py#mask-spaced-passwords-stream-import",
+        "gateway/stream_consumer_redact.py#mask-spaced-passwords-stream-environment",
+        "gateway/stream_consumer_redact.py#mask-spaced-passwords-stream-context",
         "approval/smart.py#mask-spaced-passwords-smart-helper",
         "approval/smart.py#mask-spaced-passwords-smart-command",
         "agent/redact_structured.py#mask-spaced-passwords-list-item-import",
@@ -982,7 +989,10 @@
     "tests/forked/meta/test_kanban_role_guidance.py": "kanban-role-guidance",
     "tests/forked/meta/test_kanban_worker_reaping.py": "kanban-worker-reaping",
     "agent/redaction/env_values.py": "mask-spaced-passwords",
-    "tests/forked/meta/test_mask_spaced_passwords.py": "mask-spaced-passwords"
+    "tests/forked/meta/test_mask_spaced_passwords.py": "mask-spaced-passwords",
+    "agent/redaction/command_values.py": "mask-spaced-passwords",
+    "agent/redaction/environment_dumps.py": "mask-spaced-passwords",
+    "agent/redaction/shell_syntax.py": "mask-spaced-passwords"
   },
   "deletions": {},
   "external": {
@@ -1477,7 +1487,8 @@
     "agent/redact.py#mask-spaced-passwords-env-line": "        return f\"{prefix}{key}={quote}{_mask_token(inner)}{quote}\"\n",
     "agent/redact.py#mask-spaced-passwords-code-output": "    redacted = redact_sensitive_text(output, force=force, code_file=True)\n",
     "gateway/stream_consumer_redact.py#mask-spaced-passwords-stream-opener": "_LINE_OPENER_RE = re.compile(r\"\\b(?:(?:set-)?cookie:|(?:password|pwd)[ \\t]*=)\", re.IGNORECASE)\n",
-    "approval/smart.py#mask-spaced-passwords-smart-command": "            \"command\": redact_sensitive_text(command, force=True),\n"
+    "approval/smart.py#mask-spaced-passwords-smart-command": "            \"command\": redact_sensitive_text(command, force=True),\n",
+    "agent/redact.py#mask-spaced-passwords-env-line-shape": "_ENV_DUMP_LINE_RE = re.compile(r\"^((?:export[ \\t]+)?)([A-Z][A-Z0-9_]*)=(\\S.*)$\", re.MULTILINE)\n"
   },
   "bracket_owners": {
     "gateway/run_notifications.py#completion-wake-batches-flush-identity": "completion-wake-batches",
@@ -1834,11 +1845,15 @@
     "agent/redact.py#mask-spaced-passwords-code-output": "mask-spaced-passwords",
     "gateway/stream_consumer_redact.py#mask-spaced-passwords-stream-tail": "mask-spaced-passwords",
     "gateway/stream_consumer_redact.py#mask-spaced-passwords-stream-opener": "mask-spaced-passwords",
-    "approval/smart.py#mask-spaced-passwords-smart-import": "mask-spaced-passwords",
     "approval/smart.py#mask-spaced-passwords-smart-helper": "mask-spaced-passwords",
     "approval/smart.py#mask-spaced-passwords-smart-command": "mask-spaced-passwords",
     "agent/redact_structured.py#mask-spaced-passwords-list-item-import": "mask-spaced-passwords",
     "agent/redact_structured.py#mask-spaced-passwords-list-item": "mask-spaced-passwords",
-    "apps/docs/content/en/guides/secure-hermes-on-a-work-machine.md#mask-spaced-passwords-docs": "mask-spaced-passwords"
+    "apps/docs/content/en/guides/secure-hermes-on-a-work-machine.md#mask-spaced-passwords-docs": "mask-spaced-passwords",
+    "agent/redact.py#mask-spaced-passwords-env-line-shape": "mask-spaced-passwords",
+    "agent/redact.py#mask-spaced-passwords-source-surface": "mask-spaced-passwords",
+    "gateway/stream_consumer_redact.py#mask-spaced-passwords-stream-import": "mask-spaced-passwords",
+    "gateway/stream_consumer_redact.py#mask-spaced-passwords-stream-environment": "mask-spaced-passwords",
+    "gateway/stream_consumer_redact.py#mask-spaced-passwords-stream-context": "mask-spaced-passwords"
   }
 }

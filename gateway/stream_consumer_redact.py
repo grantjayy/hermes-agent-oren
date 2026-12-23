@@ -22,6 +22,9 @@ import re
 from agent.redact import _PREFIX_SUBSTRINGS
 from agent.redact_control_split import _strip_shadow
 from agent.redact_phone_policy import redact_for_chat_egress as redact_for_egress
+# FORK-BEGIN mask-spaced-passwords-stream-import
+from agent.redaction.environment_dumps import holds_environment, open_environment_start, paragraph_start
+# FORK-END mask-spaced-passwords-stream-import
 
 _TAIL_SCAN = 512        # how far back from the end (or from an open value's start) a label can start
 _LABEL_MAX = 256        # longest label (plus separators) an open value can follow
@@ -61,6 +64,14 @@ _OPEN_TAIL_RE = re.compile(
 # FORK-BEGIN mask-spaced-passwords-stream-tail
     # A password's value runs to the end of its line, so its words are held until the line is complete.
     r"|(?<![\w.?&\-])\w{0,50}(?:passw(?:or)?d|passphrase|pass|pw|secret|credential|auth)[A-Z0-9_]{0,50}=[^\n]*\Z"
+    # ``environ({'NAME': 'it\\'s ...``: an escaped quote does not end the value.
+    # ``b'NAME': b'...``, ``('NAME', '...`` and Ruby's ``"NAME" => "...`` too. ``pprint`` goes on with the
+    # value in a string on the next line, so a closed one is held until something else follows it.
+    r"|(?:(?<!\w)|(?<=\bb))[\"']\w{0,50}(?:passw(?:or)?d|passphrase|pass|pw|secret|credential|auth)\w{0,50}[\"']"
+    r"(?:\s*(?::|,|=>?))?\s*(?:\(\s*)?b?(?:(?:'(?:\\.|[^'\\\n])*'|\"(?:\\.|[^\"\\\n])*\")\s+b?)*"
+    r"(?:'(?:\\.|[^'\\\n])*'?|\"(?:\\.|[^\"\\\n])*\"?)?\\?\Z"
+    # ``password: first second`` and ``[NAME] => first second`` run to the end of their line.
+    r"|(?:\A|(?<=\n))[ \t]*(?:[0-9]+[|:\-\t][ \t]*)?\[?[\w.\-]{0,64}(?:passw(?:or)?d|passphrase)[\w.\-]{0,64}\]?[ \t]*(?::|=>?)[^\n]*\Z"
 # FORK-END mask-spaced-passwords-stream-tail
     rf"|\b(?:set-)?cookie:[ \t]*(?:[^\s;]+;[ \t]*)*\S*\Z",
     re.IGNORECASE,
@@ -71,7 +82,10 @@ _PEM_END_RE = re.compile(r"-----END[A-Z0-9 ]*-----")
 # FORK-BEGIN mask-spaced-passwords-stream-opener
 _LINE_OPENER_RE = re.compile(
     r"\b(?:(?:set-)?cookie:|(?:password|pwd)[ \t]*=)"
-    r"|(?<![\w.?&\-])\w{0,50}(?:passw(?:or)?d|passphrase|pass|pw|secret|credential|auth)[A-Z0-9_]{0,50}=", re.IGNORECASE)
+    r"|(?<![\w.?&\-])\w{0,50}(?:passw(?:or)?d|passphrase|pass|pw|secret|credential|auth)[A-Z0-9_]{0,50}="
+    r"|(?<![A-Za-z0-9_.\-])\[?[\w.\-]{0,64}(?:passw(?:or)?d|passphrase)[\w.\-]{0,64}\]?[ \t]*(?::|=>)"
+    r"|(?:(?<!\w)|(?<=\bb))[\"']\w{0,50}(?:passw(?:or)?d|passphrase|pass|pw|secret|credential|auth)\w{0,50}[\"']\s*(?::|,|=>)",
+    re.IGNORECASE)
 # FORK-END mask-spaced-passwords-stream-opener
 _PEM_BEGIN = "-----BEGIN"
 _PEM_HEADER_CHARS = frozenset("ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-")  # an END line's own dashes
@@ -209,6 +223,10 @@ def settled_end(text: str) -> int:
             end = token_start
     if (start := _open_tail_start(text, n)) >= 0:
         end = min(end, start)
+# FORK-BEGIN mask-spaced-passwords-stream-environment
+    if (start := open_environment_start(text)) >= 0:
+        end = min(end, start)
+# FORK-END mask-spaced-passwords-stream-environment
     block_lo = max(0, n - _BLOCK_SCAN)
     ppk = text.rfind("Private-Lines:", block_lo)
     if ppk >= 0 and _PPK_OPEN_RE.fullmatch(text, ppk):
@@ -269,6 +287,11 @@ def redact_settled(text: str, redacted_prefix: str, *, done: bool) -> tuple[str,
     if done:
         # A value longer than _LOOKBACK may sit across ``upto``: redact back to its line's start.
         start = min(start, text.rfind("\n", 0, upto) + 1)
+# FORK-BEGIN mask-spaced-passwords-stream-context
+    paragraph = paragraph_start(text, upto)
+    if paragraph < start and holds_environment(text, paragraph, settled):
+        start = paragraph  # its lines are only recognised together
+# FORK-END mask-spaced-passwords-stream-context
     if settled <= start:
         return text, settled
     redacted = redact_to_fixpoint(text[start:settled])

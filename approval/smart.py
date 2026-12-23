@@ -12,9 +12,6 @@ import logging
 import re
 import time
 import unicodedata
-# FORK-BEGIN mask-spaced-passwords-smart-import
-from agent.redaction.env_values import Surface
-# FORK-END mask-spaced-passwords-smart-import
 from approval import context as _ctx
 from approval.detection.patterns import _scan_shell
 
@@ -240,11 +237,11 @@ def _smart_verdict(command: str, description: str, pattern_key: str,
         from agent.redact import redact_sensitive_text
 # FORK-BEGIN mask-spaced-passwords-smart-helper
         # health: allow PLC0415 -- lazy like the import above: a failing redactor must not block the verdict
-        from agent.redact import mask_spaced_values
+        from agent.redact import mask_command_values
 # FORK-END mask-spaced-passwords-smart-helper
         payload = {
 # FORK-BEGIN mask-spaced-passwords-smart-command
-            "command": redact_sensitive_text(mask_spaced_values(command, Surface.COMMAND), force=True),
+            "command": redact_sensitive_text(mask_command_values(command), force=True),
 # FORK-END mask-spaced-passwords-smart-command
             "description": redact_sensitive_text(description, force=True),
             "pattern_key": pattern_key, "pattern_keys": list(pattern_keys),
