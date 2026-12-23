@@ -58,6 +58,18 @@ def test_automatic_review_writes_only_conditional_lessons(review_memory):
     assert prompt.endswith("say 'Nothing to save.' and stop.")
 
 
+@pytest.mark.parametrize("review_memory", [False, True], ids=["skill", "combined"])
+def test_automatic_review_does_not_save_process_the_session_invented(review_memory):
+    prompt = _automatic_review_prompt(review_memory)
+    do_not_capture = prompt[prompt.index("Do NOT capture"):]
+
+    assert do_not_capture.count("Process rules the session invented for itself") == 1
+    # A rule somebody asked for, or one that caught a real mistake, is still a lesson.
+    assert "Save one only if the user or the project asked for it" in do_not_capture
+    assert "or it caught a real mistake in the work." in do_not_capture
+    assert "not another check around it." in do_not_capture
+
+
 def test_each_automatic_review_names_its_own_no_op():
     assert _automatic_review_prompt(False).endswith("If no new lesson qualifies, say 'Nothing to save.' and stop.")
     combined = _automatic_review_prompt(True)

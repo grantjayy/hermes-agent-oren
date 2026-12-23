@@ -548,6 +548,12 @@ _DO_NOT_CAPTURE_BLOCK = (
     "retrying worked, the lesson is the retry pattern, not the original failure.\n"
     "  • One-off task narratives. A user asking 'summarize today's market' or 'analyze this PR' is "
     "not a class of work that warrants a skill.\n\n"
+# FORK-BEGIN skill-review-lesson-policy-self-made-process
+    "  • Process rules the session invented for itself: a new stop, wait, approval, limit or "
+    "repeated check. Save one only if the user or the project asked for it, or it caught a real "
+    "mistake in the work. When an agent's own script, checklist or permission failed, the lesson is "
+    "how to get the work done without it, not another check around it.\n"
+# FORK-END skill-review-lesson-policy-self-made-process
     "  • Unresolved failures: if the session ended WITHOUT actually finding a working method — you "
     "tried several things, none worked, and told the user to check manually — do NOT write those "
     "attempts up as a 'reliable workflow' or 'recommended approach'. That presents an untested "
