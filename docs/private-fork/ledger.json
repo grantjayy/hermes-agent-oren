@@ -897,8 +897,6 @@
         "terminal_backends/process_registry.py#agent-command-memory-limit-background-note",
         "terminal_backends/process_registry_checkpoint.py#agent-command-memory-limit-checkpoint-import",
         "terminal_backends/process_registry_checkpoint.py#agent-command-memory-limit-checkpoint",
-        "terminal_backends/process_registry_checkpoint.py#agent-command-memory-limit-stopped-while-down",
-        "terminal_backends/process_registry_checkpoint.py#agent-command-memory-limit-finish-stopped",
         "tools/code_kernel.py#agent-command-memory-limit-kernel-import",
         "tools/code_kernel.py#agent-command-memory-limit-kernel-unit",
         "tools/code_kernel.py#agent-command-memory-limit-kernel-why",
@@ -910,8 +908,7 @@
         "tools/code_kernel.py#agent-command-memory-limit-kernel-note",
         "gateway/session_managed_worker.py#agent-command-memory-limit-worker-env",
         "gateway/session_managed_worker.py#agent-command-memory-limit-detached-worker-env",
-        "gateway/run_bootstrap.py#agent-command-memory-limit-boot",
-        "terminal_backends/process_registry_checkpoint.py#agent-command-memory-limit-refresh-decl"
+        "gateway/run_bootstrap.py#agent-command-memory-limit-boot"
       ]
     }
   ],
@@ -1860,9 +1857,6 @@
     "tools/code_kernel.py#agent-command-memory-limit-kernel-died": "agent-command-memory-limit",
     "tools/code_kernel.py#agent-command-memory-limit-kernel-evicted": "agent-command-memory-limit",
     "gateway/session_managed_worker.py#agent-command-memory-limit-detached-worker-env": "agent-command-memory-limit",
-    "gateway/run_bootstrap.py#agent-command-memory-limit-boot": "agent-command-memory-limit",
-    "terminal_backends/process_registry_checkpoint.py#agent-command-memory-limit-stopped-while-down": "agent-command-memory-limit",
-    "terminal_backends/process_registry_checkpoint.py#agent-command-memory-limit-finish-stopped": "agent-command-memory-limit",
-    "terminal_backends/process_registry_checkpoint.py#agent-command-memory-limit-refresh-decl": "agent-command-memory-limit"
+    "gateway/run_bootstrap.py#agent-command-memory-limit-boot": "agent-command-memory-limit"
   }
 }

@@ -611,7 +611,7 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
         if fate == "running":
             return session
 # FORK-BEGIN agent-command-memory-limit-adopted-job
-        if fate != "running" and command_scope.memory_stop_note(session.systemd_unit, None):
+        if fate == "gone" and command_scope.memory_stop_note(session.systemd_unit, None):
             self._finish_exited(session, 137, reason="killed", source="memory_limit")
             return session
 # FORK-END agent-command-memory-limit-adopted-job
