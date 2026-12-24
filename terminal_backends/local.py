@@ -31,6 +31,9 @@ from terminal_backends.environment_output import _pipe_stdin
 from hermes_cli._subprocess_compat import windows_hide_flags
 from hermes_cli.process_identity import own_process_groups, release_process_groups
 from gateway import systemd_scope
+# FORK-BEGIN agent-command-memory-limit-local-import
+from gateway import command_scope
+# FORK-END agent-command-memory-limit-local-import
 from gateway.status import _pid_exists
 from gateway.bridged_env import BRIDGED_ENV_MARKER_PREFIX, bridged_env_digest, drop_bridge_markers
 from terminal_backends.local_env_policy import (
@@ -1399,10 +1402,13 @@ def _foreground_scope_argv(args: list[str], run_env: dict) -> "tuple[list[str], 
     # Same gate and order as ``restart_safe_gateway_child_argv``: only a systemd-managed
     # gateway has a user manager to scope into (an s6/Docker supervised gateway has none and
     # must not warn), and the free env check runs before the gateway-identity probe.
-    if not (systemd_scope._IS_LINUX and os.environ.get("INVOCATION_ID")):
+# FORK-BEGIN agent-command-memory-limit-foreground-gate
+    command_pid = command_scope.owner_pid()
+    if command_pid is None and not (systemd_scope._IS_LINUX and os.environ.get("INVOCATION_ID")):
         return args, None, run_env
-    if not systemd_scope._is_supervised_gateway_process():
+    if command_pid is None and not systemd_scope._is_supervised_gateway_process():
         return args, None, run_env
+# FORK-END agent-command-memory-limit-foreground-gate
     # Past this point the command is *meant* to be isolated, so every fallback is a
     # degraded failure domain and must be reported (once), not silently degraded.
     if not systemd_scope._systemd_run_user_scope_available():
@@ -1423,6 +1429,15 @@ def _foreground_scope_argv(args: list[str], run_env: dict) -> "tuple[list[str], 
     inner = args
     if own_bus and own_bus != bus_env["DBUS_SESSION_BUS_ADDRESS"]:
         inner = ["env", f"DBUS_SESSION_BUS_ADDRESS={own_bus}", *args]
+# FORK-BEGIN agent-command-memory-limit-foreground-scope
+    if command_pid is not None:
+        unit = command_scope.new_unit(command_pid)
+        scoped = command_scope.scope_argv(inner, unit, memory_max=False)
+        if scoped is inner:
+            _warn_foreground_scope_degraded("no systemd-run wrapper could be built")
+            return args, None, run_env
+        return scoped, f"{unit}.scope", bus_env
+# FORK-END agent-command-memory-limit-foreground-scope
     # Random, not a counter: a scope leaked past a restart must not collide with a later
     # gateway that reuses the same PID ("Unit ... already exists").
     suffix = f"{os.getpid()}-{uuid.uuid4().hex[:8]}"
@@ -1465,6 +1480,9 @@ def sweep_dead_foreground_scopes() -> int:
             continue
         if systemd_scope._stop_systemd_unit(unit, no_block=True):
             swept += 1
+# FORK-BEGIN agent-command-memory-limit-sweep
+    swept += command_scope.sweep_dead()
+# FORK-END agent-command-memory-limit-sweep
     return swept
 
 
@@ -1477,6 +1495,9 @@ def stop_foreground_scopes() -> None:
     The stop is enqueued, not awaited: a SIGTERM-ignoring escapee must not hold gateway
     shutdown for the stop job's timeout.
     """
+# FORK-BEGIN agent-command-memory-limit-stop-own
+    command_scope.stop_own()
+# FORK-END agent-command-memory-limit-stop-own
     if not _foreground_scope_issued:
         return
     systemd_scope._stop_systemd_unit(f"{_FOREGROUND_SCOPE_PREFIX}-{os.getpid()}-*.scope", no_block=True)
@@ -1716,7 +1737,12 @@ class LocalEnvironment(BaseEnvironment):
         (``ProcessRegistry.adopt_local`` clears ``_hermes_owned_pgid``). The secret hand-off reader
         is joined first, so the next command sees what this one exported."""
         try:
-            return super()._wait_for_process(proc, *args, **kwargs)
+# FORK-BEGIN agent-command-memory-limit-foreground-note
+            result = super()._wait_for_process(proc, *args, **kwargs)
+            if note := command_scope.memory_stop_note(getattr(proc, "_hermes_scope_unit", None), proc.poll() or 0):
+                result["output"] = f"{result.get('output') or ''}\n{note}".lstrip("\n")
+            return result
+# FORK-END agent-command-memory-limit-foreground-note
         finally:
             # A failed shell startup may never have evaluated its unlink prefix.
             command_file = getattr(proc, "_hermes_command_file", None)

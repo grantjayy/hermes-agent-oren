@@ -44,6 +44,9 @@ from pm.filesystem import lock_fd
 # FORK-END active-kernel-scratch-import
 
 from agent import deadline as agent_deadline
+# FORK-BEGIN agent-command-memory-limit-kernel-import
+from gateway import command_scope
+# FORK-END agent-command-memory-limit-kernel-import
 from agent.delegation_context import current_delegation_id, is_delegated_child_context
 from tools.code_execution_rpc import RpcLog, dispatch_sandbox_call
 # FORK-BEGIN code-mode-bridge-turn-end-import
@@ -533,6 +536,9 @@ class SessionKernel:
         self.raw, self.stderr = _BoundedBuffer(), _BoundedBuffer()
         self.execution_count, self.last_used = 0, time.monotonic()
         self.cell_authority: Optional[CellAuthority] = None
+# FORK-BEGIN agent-command-memory-limit-kernel-unit
+        self.scope_unit = ""
+# FORK-END agent-command-memory-limit-kernel-unit
 
     def alive(self) -> bool:
         return self.proc is not None and self.proc.poll() is None
@@ -939,8 +945,12 @@ def _spawn(kernel: SessionKernel, *, child_python: str, child_cwd: str,
     # process dies, by any cause. A kernel-only death pipe let a cell's subprocesses outlive the host.
     from hermes_cli.process_identity import spawn_owned
     try:
+# FORK-BEGIN agent-command-memory-limit-kernel-scope
+        kernel_argv, child_env, kernel.scope_unit = command_scope.scope_kernel(
+            [child_python, os.path.join(kernel.tmpdir, "hermes_kernel_runner.py")], child_env)
         kernel.proc = spawn_owned(
-            [child_python, os.path.join(kernel.tmpdir, "hermes_kernel_runner.py")], purpose="code-kernel",
+            kernel_argv, purpose="code-kernel",
+# FORK-END agent-command-memory-limit-kernel-scope
             # Strict mode passes an empty cwd: the kernel's staging dir plays the per-call tmpdir's role.
             cwd=child_cwd or kernel.tmpdir, env=child_env,
             stdout=subprocess.PIPE, stderr=subprocess.PIPE, stdin=subprocess.PIPE,
@@ -1255,6 +1265,10 @@ def _cell_result(kernel: SessionKernel, key: tuple, status: str, payload: dict[s
         _REGISTRY.discard(key, kernel)
         result.update(exit_code=-1, error="The session kernel died while running the cell"
                       + (": " + stderr_raw.strip() if stderr_raw.strip() else "."))
+# FORK-BEGIN agent-command-memory-limit-kernel-note
+        if note := command_scope.memory_stop_note(kernel.scope_unit, kernel.proc.poll() if kernel.proc else 0):
+            result["error"] += f" {note}"
+# FORK-END agent-command-memory-limit-kernel-note
     elif cell_stderr:
         result["output"] = _with_stderr(stdout_text, cell_stderr)
     return result

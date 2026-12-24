@@ -840,7 +840,10 @@ def _worker_launch(authority, row, policy):
     the worker's own env. Without a scope there (``degraded``) the restart kills the worker anyway,
     so it is not detachable and keeps the ordinary Stop. Everywhere else ``start_new_session``
     already detaches it, with ``_worker_env`` unchanged."""
-    argv, env = [sys.executable, '-m', 'agent.managed_worker'], _worker_env(authority)
+# FORK-BEGIN agent-command-memory-limit-worker-env
+    from gateway.command_scope import worker_env
+    argv, env = [sys.executable, '-m', 'agent.managed_worker'], worker_env(_worker_env(authority))
+# FORK-END agent-command-memory-limit-worker-env
     from gateway.session_detached_workers import detach_enabled
     if policy is None or not detach_enabled(policy):
         return argv, env, False
