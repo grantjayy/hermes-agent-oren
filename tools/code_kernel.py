@@ -549,6 +549,14 @@ class SessionKernel:
         dead made every racer replace it, orphaning the winner's process outside the registry."""
         return self.proc is not None and self.proc.poll() is not None
 
+# FORK-BEGIN agent-command-memory-limit-kernel-why
+    def why_lost(self, why: str) -> str:
+        """*why* this kernel is dropped, or the note of a memory stop that ended it between two cells."""
+        if self.proc is None or self.proc.poll() is None:
+            return why
+        return command_scope.memory_stop_note(self.scope_unit, self.proc.returncode, wait=0) or why
+
+# FORK-END agent-command-memory-limit-kernel-why
     def teardown(self) -> None:
         self.stop_event.set()
         if self.alive():
@@ -652,6 +660,10 @@ _LOST_STATE_NOTES = {
 
 def lost_state_note(why: str) -> str:
     """The model-facing note for a kernel the registry dropped on its own (``KernelRegistry.lost``)."""
+# FORK-BEGIN agent-command-memory-limit-kernel-lost-note
+    if command_scope.is_memory_stop_note(why):
+        return f"{_LOST_STATE_NOTES['died']} {why}"
+# FORK-END agent-command-memory-limit-kernel-lost-note
     return _LOST_STATE_NOTES.get(why, _LOST_STATE_NOTES["died"])
 
 
@@ -971,7 +983,9 @@ def _spawn(kernel: SessionKernel, *, child_python: str, child_cwd: str,
 def _pop_idle_expired(now: float, idle_timeout: float) -> list[SessionKernel]:
     """Pop (caller holds ``_REGISTRY.lock``) every kernel idle past *idle_timeout*. Kernels with
     attached cells are skipped: the last cell out tears them down."""
-    return [_REGISTRY.pop_lost(k, "idle") for k in list(_KERNELS)
+# FORK-BEGIN agent-command-memory-limit-kernel-idle
+    return [_REGISTRY.pop_lost(k, _KERNELS[k].why_lost("idle")) for k in list(_KERNELS)
+# FORK-END agent-command-memory-limit-kernel-idle
             if _KERNELS[k].attached == 0 and now - _KERNELS[k].last_used > idle_timeout]
 
 
@@ -990,7 +1004,9 @@ def _acquire_kernel(key: tuple, reset: bool, *, pinned: bool = False) -> tuple[S
         lost_why = _REGISTRY.take_lost(key)
         state_reset = kernel is not None and reset
         if kernel is not None and (reset or kernel.dead()):
-            lost_why = "died"
+# FORK-BEGIN agent-command-memory-limit-kernel-died
+            lost_why = kernel.why_lost("died")
+# FORK-END agent-command-memory-limit-kernel-died
             dropped = _KERNELS.pop(key)
             if dropped.attached == 0:
                 expired.append(dropped)
@@ -1005,7 +1021,10 @@ def _acquire_kernel(key: tuple, reset: bool, *, pinned: bool = False) -> tuple[S
         unpinned = [k for k in _KERNELS if not _KERNELS[k].pinned]
         by_age = sorted((k for k in unpinned if k != key and _KERNELS[k].attached == 0),
                         key=lambda k: _KERNELS[k].last_used)
-        expired.extend(_REGISTRY.pop_lost(k, "evicted") for k in by_age[: max(0, len(unpinned) - cap)])
+# FORK-BEGIN agent-command-memory-limit-kernel-evicted
+        expired.extend(_REGISTRY.pop_lost(k, _KERNELS[k].why_lost("evicted"))
+                       for k in by_age[: max(0, len(unpinned) - cap)])
+# FORK-END agent-command-memory-limit-kernel-evicted
     for doomed in expired:
         doomed.teardown()
     return kernel, state_reset

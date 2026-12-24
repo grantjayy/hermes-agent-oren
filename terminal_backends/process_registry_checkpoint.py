@@ -8,6 +8,9 @@ from typing import Any, Dict, List, Optional
 
 from agent.redact import redact_sensitive_text
 from gateway.systemd_scope import _stop_systemd_unit
+# FORK-BEGIN agent-command-memory-limit-checkpoint-import
+from gateway import command_scope
+# FORK-END agent-command-memory-limit-checkpoint-import
 
 logger = logging.getLogger("terminal_backends.process_registry")
 
@@ -80,8 +83,12 @@ class ProcessCheckpointMixin:
             return []
         return [entry for entry in on_disk if isinstance(entry, dict) and entry.get("session_id") not in known
                 and (log := adoptable_log(entry.get("output_log"))) and Path(log).exists()
+# FORK-BEGIN agent-command-memory-limit-checkpoint
                 and (_exit_path(log).exists() or self._detached_host_fate(
-                    entry.get("pid"), entry.get("host_start_time")) == "running")]
+                    entry.get("pid"), entry.get("host_start_time")) == "running"
+                    # Stopped at its memory limit: no exit was recorded, but the next reader can say why.
+                    or command_scope.memory_stop_note(entry.get("systemd_unit"), None, wait=0))]
+# FORK-END agent-command-memory-limit-checkpoint
 
     def recover_from_checkpoint(self) -> int:
         """On gateway startup, probe PIDs from the checkpoint file; returns how many

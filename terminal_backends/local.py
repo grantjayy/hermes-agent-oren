@@ -1399,16 +1399,17 @@ def _foreground_scope_argv(args: list[str], run_env: dict) -> "tuple[list[str], 
     """
     if _IS_WINDOWS:
         return args, None, run_env
+# FORK-BEGIN agent-command-memory-limit-foreground-scope
+    if (limited := command_scope.scope_foreground(args, run_env)) is not None:
+        return limited
+# FORK-END agent-command-memory-limit-foreground-scope
     # Same gate and order as ``restart_safe_gateway_child_argv``: only a systemd-managed
     # gateway has a user manager to scope into (an s6/Docker supervised gateway has none and
     # must not warn), and the free env check runs before the gateway-identity probe.
-# FORK-BEGIN agent-command-memory-limit-foreground-gate
-    command_pid = command_scope.owner_pid()
-    if command_pid is None and not (systemd_scope._IS_LINUX and os.environ.get("INVOCATION_ID")):
+    if not (systemd_scope._IS_LINUX and os.environ.get("INVOCATION_ID")):
         return args, None, run_env
-    if command_pid is None and not systemd_scope._is_supervised_gateway_process():
+    if not systemd_scope._is_supervised_gateway_process():
         return args, None, run_env
-# FORK-END agent-command-memory-limit-foreground-gate
     # Past this point the command is *meant* to be isolated, so every fallback is a
     # degraded failure domain and must be reported (once), not silently degraded.
     if not systemd_scope._systemd_run_user_scope_available():
@@ -1429,15 +1430,6 @@ def _foreground_scope_argv(args: list[str], run_env: dict) -> "tuple[list[str], 
     inner = args
     if own_bus and own_bus != bus_env["DBUS_SESSION_BUS_ADDRESS"]:
         inner = ["env", f"DBUS_SESSION_BUS_ADDRESS={own_bus}", *args]
-# FORK-BEGIN agent-command-memory-limit-foreground-scope
-    if command_pid is not None:
-        unit = command_scope.new_unit(command_pid)
-        scoped = command_scope.scope_argv(inner, unit, memory_max=False)
-        if scoped is inner:
-            _warn_foreground_scope_degraded("no systemd-run wrapper could be built")
-            return args, None, run_env
-        return scoped, f"{unit}.scope", bus_env
-# FORK-END agent-command-memory-limit-foreground-scope
     # Random, not a counter: a scope leaked past a restart must not collide with a later
     # gateway that reuses the same PID ("Unit ... already exists").
     suffix = f"{os.getpid()}-{uuid.uuid4().hex[:8]}"

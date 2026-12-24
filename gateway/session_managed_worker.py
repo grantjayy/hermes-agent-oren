@@ -853,6 +853,9 @@ def _worker_launch(authority, row, policy):
                                                degraded_consequence=_UNSCOPED_DETACH_CONSEQUENCE)
     if dispatch.mode != 'scoped':
         return argv, env, dispatch.mode == 'in_process'
+# FORK-BEGIN agent-command-memory-limit-detached-worker-env
+    env = worker_env(env, detached=True)
+# FORK-END agent-command-memory-limit-detached-worker-env
     probed = systemd_user_bus_env()
     bus = {name: probed[name] for name in ('XDG_RUNTIME_DIR', 'DBUS_SESSION_BUS_ADDRESS') if name in probed}
     return dispatch.argv, {**(os.environ if env is None else env), **bus}, True

@@ -610,6 +610,11 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
         fate = self._detached_host_fate(session.pid, session.host_start_time)
         if fate == "running":
             return session
+# FORK-BEGIN agent-command-memory-limit-adopted-job
+        if fate == "gone" and command_scope.memory_stop_note(session.systemd_unit, None):
+            self._finish_exited(session, 137, reason="killed", source="memory_limit")
+            return session
+# FORK-END agent-command-memory-limit-adopted-job
         if fate == "gone":
             return self._prune_uncollected_detached(session)
         self._close_reused_detached(session)
