@@ -421,6 +421,14 @@
       "tests": [
         "tests/forked/meta/test_short_mobile_session_list.py"
       ]
+    },
+    {
+      "id": "agent-command-memory-limit",
+      "outcome": "On a Linux host whose systemd user configuration has a drop-in for hermes-cmd- scopes, each terminal command, background job and Code Mode kernel that a systemd-supervised gateway or one of its managed workers starts runs in its own hermes-cmd- scope, so that the drop-in's memory limit applies to it alone. A command stopped at that limit says so and names the limit. Scheduled sessions keep their own units, a managed worker scopes its commands only when the gateway that launched it does, and a host without the drop-in is unchanged. Retire when upstream gives managed workers' commands a configurable memory limit of their own.",
+      "mode": "core",
+      "tests": [
+        "tests/forked/meta/test_agent_command_memory_limit.py"
+      ]
     }
   ]
 }
