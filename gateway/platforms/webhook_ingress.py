@@ -423,3 +423,23 @@ async def recover_webhook_finalizations(authority):
         except (KeyError, AuthorityRefusal):
             results[sid] = 'unavailable'
     return results
+# FORK-BEGIN webhook-reply-reopen
+
+
+async def reopen_answered(authority, ref, row):
+    """A person's reply to a completed webhook session continues it, as a reply to a finished local
+    session does (``reopen_local_session``); its route would otherwise answer on a fresh, empty one.
+    Called for the claimed *row*: the claim's generation fences out the delivery's own late close."""
+    from gateway.session_operator import is_viewer_input
+    from gateway.session_runtime_workers import tracked_write
+    if not is_viewer_input(row):
+        return
+    store = authority_store(authority)
+
+    def reopen():
+        target = authority.physical_target(ref)
+        session = store.sessions.get(target)
+        if session is not None and session.end_reason == 'webhook_complete':
+            store.sessions.reopen(target)
+    await tracked_write(authority, reopen)
+# FORK-END webhook-reply-reopen

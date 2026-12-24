@@ -910,6 +910,17 @@
         "gateway/session_managed_worker.py#agent-command-memory-limit-detached-worker-env",
         "gateway/run_bootstrap.py#agent-command-memory-limit-boot"
       ]
+    },
+    {
+      "id": "webhook-reply-reopen",
+      "status": "implemented",
+      "paths": [
+        "tests/forked/meta/test_webhook_reply_reopen.py"
+      ],
+      "brackets": [
+        "gateway/platforms/webhook_ingress.py#webhook-reply-reopen",
+        "gateway/session_ingress.py#webhook-reply-reopen-claim"
+      ]
     }
   ],
   "files": {
@@ -1000,7 +1011,8 @@
     "tests/forked/meta/test_kanban_worker_reaping.py": "kanban-worker-reaping",
     "tests/forked/meta/test_short_mobile_session_list.py": "short-mobile-session-list",
     "gateway/command_scope.py": "agent-command-memory-limit",
-    "tests/forked/meta/test_agent_command_memory_limit.py": "agent-command-memory-limit"
+    "tests/forked/meta/test_agent_command_memory_limit.py": "agent-command-memory-limit",
+    "tests/forked/meta/test_webhook_reply_reopen.py": "webhook-reply-reopen"
   },
   "deletions": {},
   "external": {
@@ -1857,6 +1869,8 @@
     "tools/code_kernel.py#agent-command-memory-limit-kernel-died": "agent-command-memory-limit",
     "tools/code_kernel.py#agent-command-memory-limit-kernel-evicted": "agent-command-memory-limit",
     "gateway/session_managed_worker.py#agent-command-memory-limit-detached-worker-env": "agent-command-memory-limit",
-    "gateway/run_bootstrap.py#agent-command-memory-limit-boot": "agent-command-memory-limit"
+    "gateway/run_bootstrap.py#agent-command-memory-limit-boot": "agent-command-memory-limit",
+    "gateway/platforms/webhook_ingress.py#webhook-reply-reopen": "webhook-reply-reopen",
+    "gateway/session_ingress.py#webhook-reply-reopen-claim": "webhook-reply-reopen"
   }
 }

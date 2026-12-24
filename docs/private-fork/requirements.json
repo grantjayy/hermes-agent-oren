@@ -429,6 +429,14 @@
       "tests": [
         "tests/forked/meta/test_agent_command_memory_limit.py"
       ]
+    },
+    {
+      "id": "webhook-reply-reopen",
+      "outcome": "When a person submits a message from a session viewer to a webhook session that Hermes closed as webhook_complete, that same session reopens and the turn runs in it with its earlier transcript, also when the gateway restarted since the session closed. A first reply accepted right before a crash can stay queued until the next message. Webhook sessions still close when their run ends, each new delivery still gets its own session, a repeated delivery reopens nothing, and a session that ended for any other reason stays as it is. A session reopened by a reply stays open. Retire when upstream reopens a completed webhook session for a viewer's reply.",
+      "mode": "core",
+      "tests": [
+        "tests/forked/meta/test_webhook_reply_reopen.py"
+      ]
     }
   ]
 }
