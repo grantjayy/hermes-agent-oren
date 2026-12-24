@@ -876,6 +876,40 @@
         "hermes_cli/session_listing.py#short-mobile-session-list-scope",
         "apps/docs/content/en/user-guide/mobile.md#short-mobile-session-list-docs"
       ]
+    },
+    {
+      "id": "agent-command-memory-limit",
+      "status": "implemented",
+      "paths": [
+        "gateway/command_scope.py",
+        "tests/forked/meta/test_agent_command_memory_limit.py"
+      ],
+      "brackets": [
+        "terminal_backends/local.py#agent-command-memory-limit-local-import",
+        "terminal_backends/local.py#agent-command-memory-limit-foreground-scope",
+        "terminal_backends/local.py#agent-command-memory-limit-sweep",
+        "terminal_backends/local.py#agent-command-memory-limit-stop-own",
+        "terminal_backends/local.py#agent-command-memory-limit-foreground-note",
+        "terminal_backends/process_registry.py#agent-command-memory-limit-registry-size",
+        "terminal_backends/process_registry.py#agent-command-memory-limit-registry-import",
+        "terminal_backends/process_registry.py#agent-command-memory-limit-adopted-job",
+        "terminal_backends/process_registry.py#agent-command-memory-limit-background-scope",
+        "terminal_backends/process_registry.py#agent-command-memory-limit-background-note",
+        "terminal_backends/process_registry_checkpoint.py#agent-command-memory-limit-checkpoint-import",
+        "terminal_backends/process_registry_checkpoint.py#agent-command-memory-limit-checkpoint",
+        "tools/code_kernel.py#agent-command-memory-limit-kernel-import",
+        "tools/code_kernel.py#agent-command-memory-limit-kernel-unit",
+        "tools/code_kernel.py#agent-command-memory-limit-kernel-why",
+        "tools/code_kernel.py#agent-command-memory-limit-kernel-lost-note",
+        "tools/code_kernel.py#agent-command-memory-limit-kernel-scope",
+        "tools/code_kernel.py#agent-command-memory-limit-kernel-idle",
+        "tools/code_kernel.py#agent-command-memory-limit-kernel-died",
+        "tools/code_kernel.py#agent-command-memory-limit-kernel-evicted",
+        "tools/code_kernel.py#agent-command-memory-limit-kernel-note",
+        "gateway/session_managed_worker.py#agent-command-memory-limit-worker-env",
+        "gateway/session_managed_worker.py#agent-command-memory-limit-detached-worker-env",
+        "gateway/run_bootstrap.py#agent-command-memory-limit-boot"
+      ]
     }
   ],
   "files": {
@@ -964,7 +998,9 @@
     "tests/forked/meta/test_kanban_intentional_resume.py": "kanban-intentional-resume",
     "tests/forked/meta/test_kanban_role_guidance.py": "kanban-role-guidance",
     "tests/forked/meta/test_kanban_worker_reaping.py": "kanban-worker-reaping",
-    "tests/forked/meta/test_short_mobile_session_list.py": "short-mobile-session-list"
+    "tests/forked/meta/test_short_mobile_session_list.py": "short-mobile-session-list",
+    "gateway/command_scope.py": "agent-command-memory-limit",
+    "tests/forked/meta/test_agent_command_memory_limit.py": "agent-command-memory-limit"
   },
   "deletions": {},
   "external": {
@@ -1444,7 +1480,14 @@
     "hermes_cli/kanban_db_dispatch.py#kanban-worker-reaping-spawn": "    except FileNotFoundError:\n        log_f.close()\n        raise RuntimeError(\n            \"`hermes` executable not found on PATH. \"\n            \"Install Hermes Agent or activate its venv before running the kanban dispatcher.\"\n        )\n    # Intentionally NOT closing log_f: the child keeps writing after return;\n    # the OS-level FD stays open in the child until it exits.\n    if _kb._IS_WINDOWS:\n        _live_worker_procs[proc.pid] = proc\n",
     "hermes_cli/kanban_db_respawn_guard.py#kanban-intentional-resume-links": "    pr_times = [t for t, c in _rows_since(conn, \"task_comments\", task_id, now - _RESPAWN_GUARD_PR_WINDOW,\n                                          cols=\", body\", unreadable=now)  # duplicate-PR risk: fail closed\n                if _RESPAWN_GUARD_PR_URL_RE.search(_kb._lossy_text(c[\"body\"]) or \"\")]\n    if pr_times:\n        # Strictly after: a same-second tie stays guarded (fail closed).\n        if any(_is_handoff_event(e[\"kind\"], e[\"payload\"]) for _, e in _rows_since(\n                conn, \"task_events\", task_id, max(pr_times),\n                \"AND kind IN ('assigned', 'changes_requested', 'review_reopened')\", cols=\", kind, payload\", strict=True)):\n            return None\n",
     "tools/code_kernel.py#active-kernel-scratch-endpoint": "        rpc_endpoint = kernel.sock_path = os.path.join(sock_tmpdir, f\"hermes_rpc_{uuid.uuid4().hex}.sock\")\n",
-    "tools/code_kernel.py#active-kernel-scratch-sweep-doc": "    \"\"\"Remove ``hermes_kernel_*`` staging dirs untouched for over a week. A live host\n    rmtrees each dir within one idle timeout of the kernel's last use, so a week-old\n    dir belongs to a host that died before its cleanup could run; younger dirs are left\n    alone because a concurrently running host's live kernel may own one. rmtree never\n    follows symlinks, so a planted link is rejected rather than chased.\"\"\"\n"
+    "tools/code_kernel.py#active-kernel-scratch-sweep-doc": "    \"\"\"Remove ``hermes_kernel_*`` staging dirs untouched for over a week. A live host\n    rmtrees each dir within one idle timeout of the kernel's last use, so a week-old\n    dir belongs to a host that died before its cleanup could run; younger dirs are left\n    alone because a concurrently running host's live kernel may own one. rmtree never\n    follows symlinks, so a planted link is rejected rather than chased.\"\"\"\n",
+    "terminal_backends/local.py#agent-command-memory-limit-foreground-note": "            return super()._wait_for_process(proc, *args, **kwargs)\n",
+    "tools/code_kernel.py#agent-command-memory-limit-kernel-scope": "        kernel.proc = spawn_owned(\n            [child_python, os.path.join(kernel.tmpdir, \"hermes_kernel_runner.py\")], purpose=\"code-kernel\",\n",
+    "gateway/session_managed_worker.py#agent-command-memory-limit-worker-env": "    argv, env = [sys.executable, '-m', 'agent.managed_worker'], _worker_env(authority)\n",
+    "terminal_backends/process_registry_checkpoint.py#agent-command-memory-limit-checkpoint": "                and (_exit_path(log).exists() or self._detached_host_fate(\n                    entry.get(\"pid\"), entry.get(\"host_start_time\")) == \"running\")]\n",
+    "tools/code_kernel.py#agent-command-memory-limit-kernel-idle": "    return [_REGISTRY.pop_lost(k, \"idle\") for k in list(_KERNELS)\n",
+    "tools/code_kernel.py#agent-command-memory-limit-kernel-died": "            lost_why = \"died\"\n",
+    "tools/code_kernel.py#agent-command-memory-limit-kernel-evicted": "        expired.extend(_REGISTRY.pop_lost(k, \"evicted\") for k in by_age[: max(0, len(unpinned) - cap)])\n"
   },
   "bracket_owners": {
     "gateway/run_notifications.py#completion-wake-batches-flush-identity": "completion-wake-batches",
@@ -1790,6 +1833,30 @@
     "hermes_cli/web_routers/sessions.py#short-mobile-session-list": "short-mobile-session-list",
     "hermes_cli/web_routers/sessions.py#short-mobile-session-list-pass": "short-mobile-session-list",
     "hermes_cli/session_listing.py#short-mobile-session-list-scope": "short-mobile-session-list",
-    "apps/docs/content/en/user-guide/mobile.md#short-mobile-session-list-docs": "short-mobile-session-list"
+    "apps/docs/content/en/user-guide/mobile.md#short-mobile-session-list-docs": "short-mobile-session-list",
+    "terminal_backends/local.py#agent-command-memory-limit-foreground-scope": "agent-command-memory-limit",
+    "terminal_backends/local.py#agent-command-memory-limit-local-import": "agent-command-memory-limit",
+    "terminal_backends/local.py#agent-command-memory-limit-stop-own": "agent-command-memory-limit",
+    "terminal_backends/local.py#agent-command-memory-limit-sweep": "agent-command-memory-limit",
+    "terminal_backends/local.py#agent-command-memory-limit-foreground-note": "agent-command-memory-limit",
+    "terminal_backends/process_registry.py#agent-command-memory-limit-registry-import": "agent-command-memory-limit",
+    "terminal_backends/process_registry.py#agent-command-memory-limit-background-scope": "agent-command-memory-limit",
+    "terminal_backends/process_registry.py#agent-command-memory-limit-background-note": "agent-command-memory-limit",
+    "tools/code_kernel.py#agent-command-memory-limit-kernel-scope": "agent-command-memory-limit",
+    "tools/code_kernel.py#agent-command-memory-limit-kernel-unit": "agent-command-memory-limit",
+    "tools/code_kernel.py#agent-command-memory-limit-kernel-note": "agent-command-memory-limit",
+    "tools/code_kernel.py#agent-command-memory-limit-kernel-import": "agent-command-memory-limit",
+    "gateway/session_managed_worker.py#agent-command-memory-limit-worker-env": "agent-command-memory-limit",
+    "terminal_backends/process_registry.py#agent-command-memory-limit-registry-size": "agent-command-memory-limit",
+    "terminal_backends/process_registry.py#agent-command-memory-limit-adopted-job": "agent-command-memory-limit",
+    "terminal_backends/process_registry_checkpoint.py#agent-command-memory-limit-checkpoint-import": "agent-command-memory-limit",
+    "terminal_backends/process_registry_checkpoint.py#agent-command-memory-limit-checkpoint": "agent-command-memory-limit",
+    "tools/code_kernel.py#agent-command-memory-limit-kernel-why": "agent-command-memory-limit",
+    "tools/code_kernel.py#agent-command-memory-limit-kernel-lost-note": "agent-command-memory-limit",
+    "tools/code_kernel.py#agent-command-memory-limit-kernel-idle": "agent-command-memory-limit",
+    "tools/code_kernel.py#agent-command-memory-limit-kernel-died": "agent-command-memory-limit",
+    "tools/code_kernel.py#agent-command-memory-limit-kernel-evicted": "agent-command-memory-limit",
+    "gateway/session_managed_worker.py#agent-command-memory-limit-detached-worker-env": "agent-command-memory-limit",
+    "gateway/run_bootstrap.py#agent-command-memory-limit-boot": "agent-command-memory-limit"
   }
 }

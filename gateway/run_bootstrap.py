@@ -925,6 +925,10 @@ async def _start_gateway_listener_and_runner(
     _unclean_exit = _best_effort(_lifecycle_record_startup, "Lifecycle ledger startup record failed: %s")
     _best_effort(_start_keepalive, "Nous auth keepalive did not start: %s")
     _ensure_windows_gateway_venv_imports()
+# FORK-BEGIN agent-command-memory-limit-boot
+    from gateway import command_scope
+    command_scope.activate()
+# FORK-END agent-command-memory-limit-boot
     preload_stop_path_modules()
     return await _start_gateway_run_runner(runner, _signal_initiated_shutdown), ws_preload, _unclean_exit
 

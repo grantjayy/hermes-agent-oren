@@ -1,3 +1,6 @@
+# FORK-BEGIN agent-command-memory-limit-registry-size
+# health: allow FILE_LINES -- private fork fences for command scopes (requirement agent-command-memory-limit), logic in gateway/command_scope.py; the fork cannot split this upstream file
+# FORK-END agent-command-memory-limit-registry-size
 """Process Registry -- in-memory registry for background processes spawned via
 terminal(background=true): rolling 200KB output buffer, poll/log/wait/kill, JSON
 checkpoint for crash recovery, session-scoped tracking for gateway reset protection.
@@ -35,6 +38,9 @@ from gateway.systemd_scope import (
 from agent.completion_notices.rendering import (
     format_process_notification, heartbeat_output_tail, is_child_process_notification, should_surface_notification)
 from terminal_backends.process_registry_checkpoint import ProcessCheckpointMixin
+# FORK-BEGIN agent-command-memory-limit-registry-import
+from gateway import command_scope
+# FORK-END agent-command-memory-limit-registry-import
 from terminal_backends.process_registry_env_scope import ProcessEnvScopeMixin
 from terminal_backends.process_registry_output_log import ProcessOutputLogMixin, open_output_log, record_exit_command, worker_output_log
 from terminal_backends.process_registry_ownership import ProcessOwnershipMixin
@@ -604,6 +610,11 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
         fate = self._detached_host_fate(session.pid, session.host_start_time)
         if fate == "running":
             return session
+# FORK-BEGIN agent-command-memory-limit-adopted-job
+        if fate == "gone" and command_scope.memory_stop_note(session.systemd_unit, None):
+            self._finish_exited(session, 137, reason="killed", source="memory_limit")
+            return session
+# FORK-END agent-command-memory-limit-adopted-job
         if fate == "gone":
             return self._prune_uncollected_detached(session)
         self._close_reused_detached(session)
@@ -712,6 +723,11 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
         gateway and its messaging control plane)."""
         argv = [_find_shell(), "-lic", f"set +m; {safe_command}"]
         # This applies to both pipe mode and the PTY path above. See #70716.
+# FORK-BEGIN agent-command-memory-limit-background-scope
+        if (scoped := command_scope.scope_background(argv, unit_suffix)) is not None:
+            argv, session.systemd_unit = scoped
+            return argv
+# FORK-END agent-command-memory-limit-background-scope
         in_supervised_gateway = _IS_LINUX and _is_supervised_gateway_process()
         if in_supervised_gateway and _systemd_run_user_scope_available():
             session.systemd_unit = f"hermes-worker-{unit_suffix}.scope"
@@ -1118,6 +1134,10 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
     def _finish_exited(self, session: ProcessSession, exit_code, reason: str = "exited", source: str = "") -> bool:
         """Mark an observed exit and finish; returns whether this call recorded the result. Under the
         session lock (like kill_process's commit) so the check-and-write is atomic against other finishers."""
+# FORK-BEGIN agent-command-memory-limit-background-note
+        if not session.exited and (note := command_scope.memory_stop_note(session.systemd_unit, exit_code)):
+            session.append_output(f"\n{note}\n")
+# FORK-END agent-command-memory-limit-background-note
         with session._lock:
             recorded = session.mark_exited(exit_code, reason, source)
         self._move_to_finished(session)

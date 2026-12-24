@@ -31,6 +31,9 @@ from terminal_backends.environment_output import _pipe_stdin
 from hermes_cli._subprocess_compat import windows_hide_flags
 from hermes_cli.process_identity import own_process_groups, release_process_groups
 from gateway import systemd_scope
+# FORK-BEGIN agent-command-memory-limit-local-import
+from gateway import command_scope
+# FORK-END agent-command-memory-limit-local-import
 from gateway.status import _pid_exists
 from gateway.bridged_env import BRIDGED_ENV_MARKER_PREFIX, bridged_env_digest, drop_bridge_markers
 from terminal_backends.local_env_policy import (
@@ -1396,6 +1399,10 @@ def _foreground_scope_argv(args: list[str], run_env: dict) -> "tuple[list[str], 
     """
     if _IS_WINDOWS:
         return args, None, run_env
+# FORK-BEGIN agent-command-memory-limit-foreground-scope
+    if (limited := command_scope.scope_foreground(args, run_env)) is not None:
+        return limited
+# FORK-END agent-command-memory-limit-foreground-scope
     # Same gate and order as ``restart_safe_gateway_child_argv``: only a systemd-managed
     # gateway has a user manager to scope into (an s6/Docker supervised gateway has none and
     # must not warn), and the free env check runs before the gateway-identity probe.
@@ -1465,6 +1472,9 @@ def sweep_dead_foreground_scopes() -> int:
             continue
         if systemd_scope._stop_systemd_unit(unit, no_block=True):
             swept += 1
+# FORK-BEGIN agent-command-memory-limit-sweep
+    swept += command_scope.sweep_dead()
+# FORK-END agent-command-memory-limit-sweep
     return swept
 
 
@@ -1477,6 +1487,9 @@ def stop_foreground_scopes() -> None:
     The stop is enqueued, not awaited: a SIGTERM-ignoring escapee must not hold gateway
     shutdown for the stop job's timeout.
     """
+# FORK-BEGIN agent-command-memory-limit-stop-own
+    command_scope.stop_own()
+# FORK-END agent-command-memory-limit-stop-own
     if not _foreground_scope_issued:
         return
     systemd_scope._stop_systemd_unit(f"{_FOREGROUND_SCOPE_PREFIX}-{os.getpid()}-*.scope", no_block=True)
@@ -1716,7 +1729,12 @@ class LocalEnvironment(BaseEnvironment):
         (``ProcessRegistry.adopt_local`` clears ``_hermes_owned_pgid``). The secret hand-off reader
         is joined first, so the next command sees what this one exported."""
         try:
-            return super()._wait_for_process(proc, *args, **kwargs)
+# FORK-BEGIN agent-command-memory-limit-foreground-note
+            result = super()._wait_for_process(proc, *args, **kwargs)
+            if note := command_scope.memory_stop_note(getattr(proc, "_hermes_scope_unit", None), proc.poll() or 0):
+                result["output"] = f"{result.get('output') or ''}\n{note}".lstrip("\n")
+            return result
+# FORK-END agent-command-memory-limit-foreground-note
         finally:
             # A failed shell startup may never have evaluated its unlink prefix.
             command_file = getattr(proc, "_hermes_command_file", None)
