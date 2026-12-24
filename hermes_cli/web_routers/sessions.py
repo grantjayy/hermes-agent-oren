@@ -27,6 +27,9 @@ from fastapi.responses import StreamingResponse
 
 from tui_gateway import git_probe
 
+# FORK-BEGIN short-mobile-session-list-import
+from hermes_cli.config import load_config_readonly
+# FORK-END short-mobile-session-list-import
 from hermes_cli.session_listing import subagent_listing_scope
 from hermes_cli.web_deps import late
 from hermes_cli.web_server_gateway import _strip_session_list_rows
@@ -393,6 +396,16 @@ def get_sessions(
                 exclude_sources=exclude_list or None, cwd_prefix=(cwd_prefix or None),
                 min_message_count=min_message_count, include_archived=include_archived,
                 archived_only=archived_only, include_subagents=include_subagents)
+# FORK-BEGIN short-mobile-session-list
+            # The mobile app downloads this whole list page by page, over and over, and names no
+            # source, so it would carry every archived chat and background run each time.
+            short_list_agent = (load_config_readonly().get("sessions") or {}).get("short_list_user_agent")
+            if (short_list_agent and include_archived and not (source or sources or exclude_sources)
+                    and request.headers.get("user-agent", "").startswith(short_list_agent)):
+                scope.update(
+                    include_archived=False, include_subagents=False,
+                    exclude_sources=["cron", "webhook", "kanban", "oneshot", "tool", "subagent"])
+# FORK-END short-mobile-session-list
             sessions = _session_rows(
                 store,
                 limit=limit,
