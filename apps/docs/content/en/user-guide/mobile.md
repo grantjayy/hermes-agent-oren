@@ -161,6 +161,17 @@ If your phone can't connect later, check these first:
 - **URL rejected or won't connect:** Make sure you entered `https://<your-hostname>` with **no `:9120` port** — Tailscale Serve and Cloudflare Tunnel both terminate HTTPS on standard port 443.
 - **Notification pairing fails or connector plugin is missing:** Run `hermes plugins list` on your host to confirm `hermes-mobile-app-connector` is installed and enabled. If it was skipped (`security.allow_lazy_installs: false`, previously disabled/removed, or an earlier download failure), run `hermes plugins install hermes-mobile-app-connector && hermes plugins enable hermes-mobile-app-connector && hermes gateway restart --detach`, then retry **Set up notifications** in the mobile app.
 
+<!-- FORK-BEGIN short-mobile-session-list-docs -->
+- **The session list is slow with a long history:** The Android app downloads every session of every profile, over and over. To send it unarchived and pinned chats only, without scheduled, webhook or agent runs, set this in each profile's `config.yaml`:
+
+  ```yaml
+  sessions:
+    short_list_user_agent: ktor-client   # start of the app's User-Agent; empty = off
+  ```
+
+  Archived chats and background runs stay visible in Hermes Desktop. Clear the setting to restore the full list; neither change needs a restart.
+
+<!-- FORK-END short-mobile-session-list-docs -->
 For other sign-in providers (such as self-hosted OIDC or deployment session tokens) and reverse-proxy details, see [Webapp Authentication](./features/webapp-auth.md). Basic username/password auth is discouraged and should only be used as an offline/isolated LAN fallback.
 
 ## FAQ

@@ -413,6 +413,14 @@
       "tests": [
         "tests/forked/meta/test_active_kernel_scratch.py"
       ]
+    },
+    {
+      "id": "short-mobile-session-list",
+      "outcome": "When a profile sets sessions.short_list_user_agent, GET /api/sessions answers a client whose User-Agent starts with that text, and which asks for archived chats without naming any source, with unarchived and pinned chats only, leaving out cron, webhook, kanban, one-shot, tool, a2a and subagent runs. Rows and total use the same filter, the setting is read per request from the listed profile's own config, first and last pages are logged so that full downloads stay visible, and every other request, including one that names sources or asks for archived chats only, is unchanged. The setting is empty by default. Retire when the mobile app stops downloading the full session list.",
+      "mode": "core",
+      "tests": [
+        "tests/forked/meta/test_short_mobile_session_list.py"
+      ]
     }
   ]
 }
