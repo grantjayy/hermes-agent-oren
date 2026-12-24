@@ -248,7 +248,7 @@
     },
     {
       "id": "deferred-skill-review",
-      "outcome": "Automatic skill review recognizes session-scoped deferred skill_manage in normal and Codex turns, without enabling disabled tools or changing exposed schemas, cadence or dispatch permissions. Temporary carry of upstream PR NousResearch/hermes-agent#131720; retire private code, ownership and protected test when pinned upstream supplies the same fix.",
+      "outcome": "Automatic skill review recognizes session-scoped deferred skill_manage in normal and Codex turns, without enabling disabled tools or changing exposed schemas, cadence or dispatch permissions. The review's completion log line names the skill and memory writes it made, also when they went through tool_call or review notices are off. Temporary carry of upstream PR NousResearch/hermes-agent#131720; retire private code, ownership and protected test when pinned upstream supplies the same fix.",
       "mode": "core",
       "tests": [
         "tests/forked/meta/test_deferred_skill_review.py"
