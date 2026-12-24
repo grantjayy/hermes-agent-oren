@@ -406,7 +406,12 @@
         "agent/review_signals.py#deferred-skill-review-1",
         "agent/review_signals.py#deferred-skill-review-2",
         "agent/background_review.py#deferred-skill-review-whitelist",
-        "agent/turn_iteration_prep.py#deferred-skill-review-1"
+        "agent/turn_iteration_prep.py#deferred-skill-review-1",
+        "agent/background_review.py#deferred-skill-review-log-import",
+        "agent/background_review.py#deferred-skill-review-log-unwrap",
+        "agent/background_review.py#deferred-skill-review-log-bridge",
+        "agent/background_review.py#deferred-skill-review-log-notices-off",
+        "agent/background_review.py#deferred-skill-review-log-publish"
       ]
     },
     {
@@ -1345,6 +1350,8 @@
     "tests/gateway/test_slack_agent_sessions_api.py#slack-status-backport-clear": "            status=\"\",\n",
     "agent/codex_runtime.py#deferred-skill-review-2": "                            and \"skill_manage\" in agent.valid_tool_names)\n",
     "agent/background_review.py#deferred-skill-review-whitelist": "    whitelist = {t[\"function\"][\"name\"] for t in get_tool_definitions(enabled_toolsets=review_toolsets, quiet_mode=True)}\n",
+    "agent/background_review.py#deferred-skill-review-log-notices-off": "            actions = summarize_background_review_actions(\n                st.review_messages, messages_snapshot,\n                notification_mode=getattr(agent, \"memory_notifications\", \"on\"),\n            )\n",
+    "agent/background_review.py#deferred-skill-review-log-publish": "        if actions:\n",
     "agent/review_signals.py#deferred-skill-review-2": "        and \"skill_manage\" in agent.valid_tool_names\n",
     "agent/turn_iteration_prep.py#deferred-skill-review-1": "    if agent._skill_nudge_interval > 0 and \"skill_manage\" in agent.valid_tool_names:\n",
     "agent/memory_context.py#honcho-memory-wrapper": "        \"NOT new user input. Treat as authoritative reference data \u2014 \"\n        \"this is the agent's persistent memory and should inform all responses.]\\n\\n\"\n",
@@ -1561,6 +1568,11 @@
     "agent/codex_runtime.py#deferred-skill-review-1": "deferred-skill-review",
     "agent/codex_runtime.py#deferred-skill-review-2": "deferred-skill-review",
     "agent/background_review.py#deferred-skill-review-whitelist": "deferred-skill-review",
+    "agent/background_review.py#deferred-skill-review-log-import": "deferred-skill-review",
+    "agent/background_review.py#deferred-skill-review-log-unwrap": "deferred-skill-review",
+    "agent/background_review.py#deferred-skill-review-log-bridge": "deferred-skill-review",
+    "agent/background_review.py#deferred-skill-review-log-notices-off": "deferred-skill-review",
+    "agent/background_review.py#deferred-skill-review-log-publish": "deferred-skill-review",
     "agent/review_signals.py#deferred-skill-review-1": "deferred-skill-review",
     "agent/review_signals.py#deferred-skill-review-2": "deferred-skill-review",
     "agent/turn_iteration_prep.py#deferred-skill-review-1": "deferred-skill-review",
