@@ -28,7 +28,7 @@ from fastapi.responses import StreamingResponse
 from tui_gateway import git_probe
 
 # FORK-BEGIN short-mobile-session-list-import
-from hermes_cli.config import load_config_readonly
+from hermes_cli.session_listing import BACKGROUND_RUN_SOURCES, is_short_list_client
 # FORK-END short-mobile-session-list-import
 from hermes_cli.session_listing import subagent_listing_scope
 from hermes_cli.web_deps import late
@@ -399,14 +399,12 @@ def get_sessions(
 # FORK-BEGIN short-mobile-session-list
             # The mobile app downloads this whole list page by page, over and over, and names no
             # source, so it would carry every archived chat and background run each time.
-            short_list_agent = (load_config_readonly().get("sessions") or {}).get("short_list_user_agent")
-            short_list = bool(
-                short_list_agent and include_archived and not (source or sources or exclude_sources)
-                and request.headers.get("user-agent", "").startswith(short_list_agent))
+            short_list = (
+                include_archived and not (source or sources or exclude_sources)
+                and is_short_list_client(home, request.headers.get("user-agent", "")))
             if short_list:
                 scope.update(
-                    include_archived=False, include_subagents=False,
-                    exclude_sources=["cron", "webhook", "kanban", "oneshot", "tool", "subagent"])
+                    include_archived=False, include_subagents=False, exclude_sources=list(BACKGROUND_RUN_SOURCES))
 # FORK-END short-mobile-session-list
             sessions = _session_rows(
                 store,
@@ -420,9 +418,11 @@ def get_sessions(
                 **scope)
             total = _session_count(store, **scope)
 # FORK-BEGIN short-mobile-session-list-pass
-            if short_list and 0 < offset < total <= offset + limit:
-                # The app still pages through the whole list. Retire this requirement when these stop.
-                _log.info("mobile session list: full pass, profile=%s total=%d", profile_name or "default", total)
+            if short_list and (offset == 0 or offset < total <= offset + limit):
+                # First and last page only: a last page above offset 0 means the app still reads the
+                # whole list. Retire this requirement when only first pages remain.
+                _log.info("mobile session list: profile=%s offset=%d limit=%d total=%d",
+                          profile_name or _cron_default_profile(), offset, limit, total)
 # FORK-END short-mobile-session-list-pass
             now = time.time()
             row_profile = profile_name or _cron_default_profile()

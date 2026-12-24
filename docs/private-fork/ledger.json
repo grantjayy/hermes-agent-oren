@@ -867,7 +867,9 @@
         "hermes_cli/config_defaults.py#short-mobile-session-list-default",
         "hermes_cli/web_routers/sessions.py#short-mobile-session-list-import",
         "hermes_cli/web_routers/sessions.py#short-mobile-session-list",
-        "hermes_cli/web_routers/sessions.py#short-mobile-session-list-pass"
+        "hermes_cli/web_routers/sessions.py#short-mobile-session-list-pass",
+        "hermes_cli/session_listing.py#short-mobile-session-list-scope",
+        "apps/docs/content/en/user-guide/mobile.md#short-mobile-session-list-docs"
       ]
     }
   ],
@@ -1774,6 +1776,8 @@
     "hermes_cli/config_defaults.py#short-mobile-session-list-default": "short-mobile-session-list",
     "hermes_cli/web_routers/sessions.py#short-mobile-session-list-import": "short-mobile-session-list",
     "hermes_cli/web_routers/sessions.py#short-mobile-session-list": "short-mobile-session-list",
-    "hermes_cli/web_routers/sessions.py#short-mobile-session-list-pass": "short-mobile-session-list"
+    "hermes_cli/web_routers/sessions.py#short-mobile-session-list-pass": "short-mobile-session-list",
+    "hermes_cli/session_listing.py#short-mobile-session-list-scope": "short-mobile-session-list",
+    "apps/docs/content/en/user-guide/mobile.md#short-mobile-session-list-docs": "short-mobile-session-list"
   }
 }

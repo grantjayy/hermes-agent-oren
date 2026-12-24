@@ -6,7 +6,7 @@ from contextlib import closing
 import pytest
 from fastapi.testclient import TestClient
 
-BACKGROUND = ("cron", "webhook", "kanban", "oneshot", "tool")
+BACKGROUND = ("cron", "webhook", "msgraph_webhook", "kanban", "oneshot", "tool", "a2a")
 CHATS = {"desktop-chat", "discord-chat", "pinned-chat"}
 # A pin keeps an archived chat listed, as in the desktop sidebar; `total` counts unarchived chats.
 KEPT = CHATS | {"old-pinned-chat"}
@@ -69,15 +69,44 @@ def test_pages_cover_every_chat(home, client):
     assert {total for _ids, total in pages} == {3}
 
 
-def test_only_the_last_page_of_a_full_pass_is_logged(home, client, caplog):
+def test_first_and_last_pages_are_logged(home, client, caplog):
     _configure(home, "ktor-client")
     with caplog.at_level("INFO"):
         _listed(client)
-        for offset in range(3):
+        for offset in range(4):
             _listed(client, limit=1, offset=offset)
-        _listed(client, {"User-Agent": "Mozilla/5.0"}, limit=5, offset=5)
-    passes = [r.getMessage() for r in caplog.records if "mobile session list" in r.getMessage()]
-    assert passes == ["mobile session list: full pass, profile=default total=3"]
+        _listed(client, {"User-Agent": "Mozilla/5.0"})
+    pages = [r.getMessage() for r in caplog.records if "mobile session list" in r.getMessage()]
+    assert pages == [
+        "mobile session list: profile=default offset=0 limit=100 total=3",
+        "mobile session list: profile=default offset=0 limit=1 total=3",
+        "mobile session list: profile=default offset=2 limit=1 total=3",
+    ]
+
+
+def test_each_profile_follows_its_own_setting(home, client):
+    from persistence_assembly import open_persistence, profile_scope
+    from tests.fixtures.storage_seed import seed_messages, seed_session
+
+    alt = home / "profiles" / "alt"
+    alt.mkdir(parents=True)
+    _configure(alt, "")
+    with open_persistence(profile_scope(home=alt)) as store:
+        for session_id, source in (("alt-chat", "desktop"), ("alt-cron", "cron")):
+            seed_session(store, session_id, source)
+            seed_messages(store, session_id, {"role": "user", "content": "hello"})
+    _configure(home, "ktor-client")
+    assert _listed(client, profile="alt") == ({"alt-chat", "alt-cron"}, 2)
+    _configure(alt, "ktor-client")
+    _configure(home, "")
+    assert _listed(client, profile="alt") == ({"alt-chat"}, 1)
+
+
+@pytest.mark.parametrize("config", ["sessions: true\n", "sessions:\n  short_list_user_agent: true\n", "sessions: [\n"])
+def test_an_invalid_setting_means_the_full_list(home, client, config):
+    (home / "config.yaml").write_text(config)
+    assert "cron-run" in _listed(client)[0]
+    assert _listed(client, source="cron") == ({"cron-run"}, 1)
 
 
 def test_turning_the_setting_off_restores_the_full_list_at_once(home, client):
@@ -86,7 +115,7 @@ def test_turning_the_setting_off_restores_the_full_list_at_once(home, client):
     _configure(home, "")
     everything, total = _listed(client)
     assert everything == KEPT | {"old-chat"} | {f"{s}-run" for s in BACKGROUND}
-    assert total == 10
+    assert total == 12
 
 
 def test_other_requests_are_unchanged(home, client):
