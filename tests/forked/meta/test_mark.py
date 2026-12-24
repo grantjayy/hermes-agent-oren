@@ -7,6 +7,7 @@ import asyncio
 import importlib
 import json
 import os
+import threading
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -40,9 +41,12 @@ def test_mark_toggles_the_hermes_title_mid_turn_and_never_renames_the_thread(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     module, home = _load(tmp_path, monkeypatch)
-    assert module.apply_args("Fix", ["top"]) == "🔺 Fix"
-    assert module.apply_args("🔺 Fix", ["top", "wait", "low"]) == "🐌 ⏱️ Fix"
-    assert module.apply_args("🔺 🔁 Fix", ["clear"]) == "Fix"
+    # Marks touch each other. Titles written with a space after each mark still read the same.
+    assert module.compose_title(module.toggle(set(), ["top"]), "", "Fix") == "🔺 Fix"
+    assert module.compose_title(module.toggle({"top"}, ["top", "wait", "low"]), "", "Fix") == "🐌⏱️ Fix"
+    assert module.compose_title(module.toggle({"top", "repeat"}, ["clear"]), "", "Fix") == "Fix"
+    # Session status, which does rename threads, is off unless a profile turns it on.
+    assert not [t for t in threading.enumerate() if t.name == "session-status"]
 
     # The Discord picker entry is the adapter's generic proxy into gateway dispatch, not a plugin
     # handler: the plugin owns no Discord interaction, so it cannot rename the thread.
@@ -94,5 +98,5 @@ def test_mark_toggles_the_hermes_title_mid_turn_and_never_renames_the_thread(
     handled, reply = asyncio.run(runner._hm_busy_plugin_command(event, source, "mark"))
     assert handled is True
     assert reply == "Marks: 🔺 top, 🔁 repeat"
-    assert store.sessions.get_title("thread-chat") == "🔺 🔁 Deploy"
+    assert store.sessions.get_title("thread-chat") == "🔺🔁 Deploy"
     store.close()
