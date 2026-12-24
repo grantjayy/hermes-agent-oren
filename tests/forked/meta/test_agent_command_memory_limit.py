@@ -201,6 +201,29 @@ def test_every_owner_of_a_stopped_job_learns_why(worker, monkeypatch, tmp_path):
     assert "Stopped at 0.195 GB." in seen["output_preview"]
 
 
+def test_a_job_stopped_while_no_gateway_ran_is_still_reported(worker, monkeypatch, tmp_path):
+    checkpoint = tmp_path / "processes.json"
+    monkeypatch.setattr(process_registry, "_checkpoint_path", lambda: checkpoint)
+    monkeypatch.setattr(runtime_session_store, "_worker_process", False)
+    monkeypatch.setattr(command_scope, "owner", lambda: str(os.getpid()))
+
+    def successor_of(command):
+        go = tmp_path / uuid.uuid4().hex
+        job = process_registry.ProcessRegistry().spawn_local(
+            f"while [ ! -e {go} ]; do sleep 0.05; done; {command}", cwd=str(tmp_path))
+        left_behind = checkpoint.read_text(encoding="utf-8")
+        go.touch()
+        assert job._completion_event.wait(30)
+        checkpoint.write_text(left_behind, encoding="utf-8")  # as a gateway that died before the job leaves it
+        successor = process_registry.ProcessRegistry()
+        return successor.recover_from_checkpoint(), successor.poll(job.id)
+
+    recovered, seen = successor_of(f"{worker} 400")
+    assert recovered == 1 and seen["exit_code"] == 137, seen
+    assert "Stopped at 0.195 GB." in seen["output_preview"]
+    assert successor_of("kill -9 $$")[0] == 0  # any other lost exit is not invented
+
+
 def test_a_stopped_workers_job_stays_in_the_checkpoint_for_the_next_worker(worker, monkeypatch, tmp_path):
     monkeypatch.setattr(process_registry, "_checkpoint_path", lambda: tmp_path / "processes.json")
     job = process_registry.ProcessRegistry().spawn_local(f"{worker} 400", cwd=str(tmp_path))

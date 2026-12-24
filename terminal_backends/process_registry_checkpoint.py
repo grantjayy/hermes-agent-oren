@@ -19,6 +19,12 @@ class ProcessCheckpointMixin:
     def _detached_host_fate(self, pid: Optional[int], expected_start: Optional[int]) -> str:
         """Subclass supplies the live PID decision. See ProcessRegistry."""
         raise NotImplementedError
+# FORK-BEGIN agent-command-memory-limit-refresh-decl
+
+    def _refresh_detached_session(self, session: Any) -> Any:
+        """Subclass settles an adopted job whose process is gone. See ProcessRegistry."""
+        raise NotImplementedError
+# FORK-END agent-command-memory-limit-refresh-decl
 
     # ----- Checkpoint (crash recovery) -----
 
@@ -137,6 +143,11 @@ class ProcessCheckpointMixin:
             log = adoptable_log(entry.get("output_log"))
             if log:
                 fate = "running"
+# FORK-BEGIN agent-command-memory-limit-stopped-while-down
+            stopped = fate != "running" and command_scope.memory_stop_note(entry.get("systemd_unit"), None, wait=0)
+            if stopped:
+                fate = "running"  # tracked like a live job, then finished below with the reason
+# FORK-END agent-command-memory-limit-stopped-while-down
             if fate == "reused":
                 logger.info(
                     "Not recovering session %s: pid %d is alive but its "
@@ -167,6 +178,10 @@ class ProcessCheckpointMixin:
             else:
                 with self._lock:
                     self._running[session.id] = session
+# FORK-BEGIN agent-command-memory-limit-finish-stopped
+                if stopped:
+                    self._refresh_detached_session(session)
+# FORK-END agent-command-memory-limit-finish-stopped
             recovered += 1
             logger.info("Recovered detached process: %s (pid=%d)", session.command[:60], pid)
             # Re-enqueue watcher so gateway can resume notifications
