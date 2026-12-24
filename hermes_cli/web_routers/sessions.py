@@ -400,8 +400,10 @@ def get_sessions(
             # The mobile app downloads this whole list page by page, over and over, and names no
             # source, so it would carry every archived chat and background run each time.
             short_list_agent = (load_config_readonly().get("sessions") or {}).get("short_list_user_agent")
-            if (short_list_agent and include_archived and not (source or sources or exclude_sources)
-                    and request.headers.get("user-agent", "").startswith(short_list_agent)):
+            short_list = bool(
+                short_list_agent and include_archived and not (source or sources or exclude_sources)
+                and request.headers.get("user-agent", "").startswith(short_list_agent))
+            if short_list:
                 scope.update(
                     include_archived=False, include_subagents=False,
                     exclude_sources=["cron", "webhook", "kanban", "oneshot", "tool", "subagent"])
@@ -417,6 +419,11 @@ def get_sessions(
                 include_pinned=True,
                 **scope)
             total = _session_count(store, **scope)
+# FORK-BEGIN short-mobile-session-list-pass
+            if short_list and 0 < offset < total <= offset + limit:
+                # The app still pages through the whole list. Retire this requirement when these stop.
+                _log.info("mobile session list: full pass, profile=%s total=%d", profile_name or "default", total)
+# FORK-END short-mobile-session-list-pass
             now = time.time()
             row_profile = profile_name or _cron_default_profile()
             for s in sessions:

@@ -69,6 +69,17 @@ def test_pages_cover_every_chat(home, client):
     assert {total for _ids, total in pages} == {3}
 
 
+def test_only_the_last_page_of_a_full_pass_is_logged(home, client, caplog):
+    _configure(home, "ktor-client")
+    with caplog.at_level("INFO"):
+        _listed(client)
+        for offset in range(3):
+            _listed(client, limit=1, offset=offset)
+        _listed(client, {"User-Agent": "Mozilla/5.0"}, limit=5, offset=5)
+    passes = [r.getMessage() for r in caplog.records if "mobile session list" in r.getMessage()]
+    assert passes == ["mobile session list: full pass, profile=default total=3"]
+
+
 def test_turning_the_setting_off_restores_the_full_list_at_once(home, client):
     _configure(home, "ktor-client")
     assert _listed(client) == (KEPT, 3)

@@ -866,7 +866,8 @@
       "brackets": [
         "hermes_cli/config_defaults.py#short-mobile-session-list-default",
         "hermes_cli/web_routers/sessions.py#short-mobile-session-list-import",
-        "hermes_cli/web_routers/sessions.py#short-mobile-session-list"
+        "hermes_cli/web_routers/sessions.py#short-mobile-session-list",
+        "hermes_cli/web_routers/sessions.py#short-mobile-session-list-pass"
       ]
     }
   ],
@@ -1772,6 +1773,7 @@
     "tools/code_kernel.py#active-kernel-scratch-sweep-doc": "active-kernel-scratch",
     "hermes_cli/config_defaults.py#short-mobile-session-list-default": "short-mobile-session-list",
     "hermes_cli/web_routers/sessions.py#short-mobile-session-list-import": "short-mobile-session-list",
-    "hermes_cli/web_routers/sessions.py#short-mobile-session-list": "short-mobile-session-list"
+    "hermes_cli/web_routers/sessions.py#short-mobile-session-list": "short-mobile-session-list",
+    "hermes_cli/web_routers/sessions.py#short-mobile-session-list-pass": "short-mobile-session-list"
   }
 }
