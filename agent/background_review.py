@@ -21,6 +21,10 @@ from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple
 from agent.i18n import t
 from agent.prompt_cache_scope import conversation_id, resolve_prompt_cache_scope_safe
 from agent.thread_scoped_output import thread_scoped_silence
+# FORK-BEGIN deferred-skill-review-log-import
+from session_rules.tool_call_entries import normalize_tool_call_entries
+from tools.tool_search_catalog import TOOL_CALL_NAME
+# FORK-END deferred-skill-review-log-import
 
 logger = logging.getLogger(__name__)
 
@@ -728,6 +732,19 @@ _CALL_DETAIL_DEFAULTS = (
 )
 
 
+# FORK-BEGIN deferred-skill-review-log-unwrap
+def _bridged_call(fn: dict) -> tuple[str, dict]:
+    """The one local call inside a ``tool_call`` envelope, as (name, function dict with JSON arguments)."""
+    try:
+        entries, err = normalize_tool_call_entries(json.loads(fn.get("arguments", "{}")))
+    except (json.JSONDecodeError, TypeError):
+        return "", {}
+    if err or len(entries) != 1:
+        return "", {}
+    return entries[0]["name"], {"arguments": json.dumps(entries[0]["arguments"])}
+
+
+# FORK-END deferred-skill-review-log-unwrap
 def _collect_review_call_details(review_messages: list[dict]) -> tuple[set, dict]:
     """Map review-agent tool_call ids -> parsed call arguments for notify tools. Result JSON only
     says "Entry added"; the call arguments carry action, target and content previews. Restricting
@@ -746,6 +763,10 @@ def _collect_review_call_details(review_messages: list[dict]) -> tuple[set, dict
             tcid = tc.get("id")
             if tcid:
                 all_tool_call_ids.add(tcid)
+# FORK-BEGIN deferred-skill-review-log-bridge
+            if fn_name == TOOL_CALL_NAME:
+                fn_name, fn = _bridged_call(fn)
+# FORK-END deferred-skill-review-log-bridge
             if fn_name not in notify_tools or not tcid:
                 continue
             try:
@@ -1633,10 +1654,14 @@ def _run_review_in_thread(
             # every successful action the fork DID complete before the crash. Coerce an exception into an
             # empty actions list so the partial valid actions from earlier in the messages are returned
             # instead.
+# FORK-BEGIN deferred-skill-review-log-notices-off
+            notices = str(getattr(agent, "memory_notifications", "on") or "on").lower()
+            # The log line reports the writes also when the chat notice is off.
             actions = summarize_background_review_actions(
                 st.review_messages, messages_snapshot,
-                notification_mode=getattr(agent, "memory_notifications", "on"),
+                notification_mode="on" if notices == "off" else notices,
             )
+# FORK-END deferred-skill-review-log-notices-off
         except Exception as e:
             logger.warning(
                 "summarize_background_review_actions returned partial results "
@@ -1646,7 +1671,9 @@ def _run_review_in_thread(
             )
             actions = []
         _log_review_completion(st.review_usage, _classify_review_result(actions))
-        if actions:
+# FORK-BEGIN deferred-skill-review-log-publish
+        if actions and notices != "off":
+# FORK-END deferred-skill-review-log-publish
             _publish_review_summary(agent, actions)
     except Exception as e:
         logger.warning("Background memory/skill review failed: %s", e)

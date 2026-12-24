@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import copy
 import json
+import logging
 import threading
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
@@ -90,7 +91,7 @@ def test_skill_review_trigger_follows_session_reachability(runtime, config_yaml,
     assert set(agent.valid_tool_names) == exposed_before
 
 
-def test_deferred_skill_review_writes_through_bridge():
+def test_deferred_skill_review_writes_through_bridge(caplog):
     skill_md = ("---\nname: deferred-bridge-proof\ndescription: Proof that review writes reach the bridge.\n"
                 "---\n\n# Deferred bridge proof\n\nWritten by the background review via tool_call.\n")
     bridge_call = SimpleNamespace(id="call_bridge", type="function", function=SimpleNamespace(
@@ -109,6 +110,9 @@ def test_deferred_skill_review_writes_through_bridge():
     assert "skill_manage" not in agent.valid_tool_names
     agent._skill_nudge_interval = 1
     assert agent._iters_since_skill == 0
+    agent.memory_notifications = "off"
+    agent.background_review_callback = MagicMock()
+    caplog.set_level(logging.INFO, logger="agent.background_review")
 
     # The review fork builds its own client: keep the provider boundary controlled for it too.
     with patch("agent.process_bootstrap.OpenAI", return_value=client):
@@ -124,3 +128,7 @@ def test_deferred_skill_review_writes_through_bridge():
     assert "operations" in described["content"]
     written = get_hermes_home() / "skills" / "deferred-bridge-proof" / "SKILL.md"
     assert written.read_text(encoding="utf-8") == skill_md
+    # The log line names the write; the chat notice stays off.
+    completed = [r.getMessage() for r in caplog.records if "Background review complete" in r.getMessage()]
+    assert len(completed) == 1 and completed[0].endswith("result=skill")
+    agent.background_review_callback.assert_not_called()
