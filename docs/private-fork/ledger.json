@@ -1273,6 +1273,7 @@
         "__init__.py",
         "docs/reference.md",
         "judge.py",
+        "notify.py",
         "plugin.yaml",
         "records.py",
         "requirements.txt",
