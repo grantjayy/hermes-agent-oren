@@ -920,19 +920,6 @@
       ]
     },
     {
-      "id": "session-fingerprint-reuse",
-      "status": "implemented",
-      "paths": [
-        "persistence/sqlite/housekeeping/fingerprint_reuse.py",
-        "tests/forked/meta/test_session_fingerprint_reuse.py"
-      ],
-      "brackets": [
-        "persistence/sqlite/housekeeping/maintenance.py#session-fingerprint-reuse-import",
-        "persistence/sqlite/housekeeping/maintenance.py#session-fingerprint-reuse-store",
-        "persistence/sqlite/housekeeping/maintenance.py#session-fingerprint-reuse-window"
-      ]
-    },
-    {
       "id": "kanban-idle-board-count",
       "status": "implemented",
       "paths": [
@@ -1034,9 +1021,7 @@
     "tests/forked/meta/test_webhook_reply_reopen.py": "webhook-reply-reopen",
     "persistence/sqlite/conversation/_store/newest_search.py": "newest-session-search",
     "tests/forked/meta/test_newest_session_search.py": "newest-session-search",
-    "tests/forked/meta/test_kanban_idle_board_count.py": "kanban-idle-board-count",
-    "persistence/sqlite/housekeeping/fingerprint_reuse.py": "session-fingerprint-reuse",
-    "tests/forked/meta/test_session_fingerprint_reuse.py": "session-fingerprint-reuse"
+    "tests/forked/meta/test_kanban_idle_board_count.py": "kanban-idle-board-count"
   },
   "deletions": {},
   "external": {
@@ -1529,9 +1514,7 @@
     "terminal_backends/process_registry_checkpoint.py#agent-command-memory-limit-checkpoint": "                and (_exit_path(log).exists() or self._detached_host_fate(\n                    entry.get(\"pid\"), entry.get(\"host_start_time\")) == \"running\")]\n",
     "tools/code_kernel.py#agent-command-memory-limit-kernel-idle": "    return [_REGISTRY.pop_lost(k, \"idle\") for k in list(_KERNELS)\n",
     "tools/code_kernel.py#agent-command-memory-limit-kernel-died": "            lost_why = \"died\"\n",
-    "tools/code_kernel.py#agent-command-memory-limit-kernel-evicted": "        expired.extend(_REGISTRY.pop_lost(k, \"evicted\") for k in by_age[: max(0, len(unpinned) - cap)])\n",
-    "persistence/sqlite/housekeeping/maintenance.py#session-fingerprint-reuse-store": "            session_fingerprints(tuples.execute(f\"SELECT {columns} FROM sessions\"), fields, branch_idx=branch_idx),\n",
-    "persistence/sqlite/housekeeping/maintenance.py#session-fingerprint-reuse-window": "    rows = session_fingerprints(tuples.execute(\n"
+    "tools/code_kernel.py#agent-command-memory-limit-kernel-evicted": "        expired.extend(_REGISTRY.pop_lost(k, \"evicted\") for k in by_age[: max(0, len(unpinned) - cap)])\n"
   },
   "bracket_owners": {
     "gateway/run_notifications.py#completion-wake-batches-flush-identity": "completion-wake-batches",
@@ -1900,9 +1883,6 @@
     "gateway/session_ingress.py#webhook-reply-reopen-claim": "webhook-reply-reopen",
     "persistence/sqlite/conversation/_store/search.py#newest-session-search-import": "newest-session-search",
     "persistence/sqlite/conversation/_store/search.py#newest-session-search": "newest-session-search",
-    "hermes_cli/kanban_db_dispatch.py#kanban-idle-board-count": "kanban-idle-board-count",
-    "persistence/sqlite/housekeeping/maintenance.py#session-fingerprint-reuse-import": "session-fingerprint-reuse",
-    "persistence/sqlite/housekeeping/maintenance.py#session-fingerprint-reuse-store": "session-fingerprint-reuse",
-    "persistence/sqlite/housekeeping/maintenance.py#session-fingerprint-reuse-window": "session-fingerprint-reuse"
+    "hermes_cli/kanban_db_dispatch.py#kanban-idle-board-count": "kanban-idle-board-count"
   }
 }

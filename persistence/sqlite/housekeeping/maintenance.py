@@ -39,9 +39,6 @@ from ..conversation._store.sessions import _cwd_prefix_clause, _set_lineage_colu
 from ..conversation._store.sql_common import _CONTINUATION_EDGE_SQL, _not_pinned_sql
 from ..conversation._store.write_guards import _guarded_ids, _write_guards_reject
 from ..gateway._routes import _sql_session_last_active
-# FORK-BEGIN session-fingerprint-reuse-import
-from .fingerprint_reuse import reused_fingerprints
-# FORK-END session-fingerprint-reuse-import
 from ._portability import SessionPortability
 from ._retirement import prune_retired_tombstones
 from ._settled_results import compact_settled_results, settled_results_due
@@ -846,17 +843,13 @@ def _change_window(
     # Index-only existence probe at OFFSET max_rows: does the table outgrow the window?
     if conn.execute("SELECT 1 FROM sessions LIMIT 1 OFFSET ?", (max_rows,)).fetchone() is None:
         return SessionChangeWindow(
-# FORK-BEGIN session-fingerprint-reuse-store
-            reused_fingerprints(conn, tuples.execute(f"SELECT {columns} FROM sessions"), fields, branch_idx=branch_idx),
-# FORK-END session-fingerprint-reuse-store
+            session_fingerprints(tuples.execute(f"SELECT {columns} FROM sessions"), fields, branch_idx=branch_idx),
             {}, False, revision,
         )
     if not {"last_activity_at", "started_at"} <= available:
         return None  # Legacy store without the activity index columns: no stable window to diff.
     # Walks idx_sessions_effective_activity, so only the window's rows are read and hashed.
-# FORK-BEGIN session-fingerprint-reuse-window
-    rows = reused_fingerprints(conn, tuples.execute(
-# FORK-END session-fingerprint-reuse-window
+    rows = session_fingerprints(tuples.execute(
         f"SELECT {columns} FROM sessions ORDER BY COALESCE(last_activity_at, started_at) DESC, started_at DESC LIMIT ?",
         (max_rows,),
     ), fields, branch_idx=branch_idx)
