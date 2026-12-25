@@ -116,6 +116,8 @@ def worker(monkeypatch, tmp_path, request):
         pytest.skip("no reachable user systemd scope manager on this host")
     monkeypatch.setattr(runtime_session_store, "_worker_process", True)
     monkeypatch.setenv(command_scope.OWNER_ENV, str(os.getpid()))
+    # A host's own drop-in for hermes-cmd- scopes would outrank the 200 MB below.
+    monkeypatch.setattr(command_scope, "COMMAND_SCOPE_PREFIX", "hermes-cmdtest")
     owned = request.node.live_system_guard_owned_units = set()
     new_unit = command_scope.new_unit
 
@@ -150,7 +152,7 @@ def test_a_foreground_command_over_the_limit_is_stopped_and_says_so(worker, monk
     assert over["returncode"] != 0 and "survived" not in over["output"]
 
     under = env.execute(f"{worker} 20; cat /proc/self/cgroup", timeout=30)
-    assert "allocated" in under["output"] and f"hermes-cmd-{os.getpid()}-" in under["output"], under
+    assert "allocated" in under["output"] and f"hermes-cmdtest-{os.getpid()}-" in under["output"], under
     killed = env.execute("kill -9 $$", timeout=30)
     assert "Stopped at" not in killed["output"]  # any other kill is not a memory stop
 
