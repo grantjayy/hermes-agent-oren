@@ -354,6 +354,25 @@ are captured at provider registration: restart Hermes after changing them.
 See [oversized prefetch results](../../developer-guide/memory-provider-plugin.md#oversized-prefetch-results)
 for the configuration details.
 
+<!-- FORK-BEGIN retrieval-concurrent-doc -->
+### External recall beside plugin hooks
+
+External recall normally starts after every `pre_llm_call` plugin hook has returned.
+`memory.prefetch_alongside_hooks` lists plugin ids whose hooks may run at the same
+time as recall, which saves the shorter of the two waits:
+
+```yaml
+memory:
+  prefetch_alongside_hooks: [my-slow-context-plugin]
+```
+
+Recall starts once all other hooks have returned and none blocked the message, so the
+listed plugins must be the last ones to register that hook. Otherwise recall runs after
+all hooks, as usual. List only plugins that never block a message and never register
+secrets, because recall sends the message to the memory provider before they answer.
+The setting is read from the active profile's own `config.yaml` on every turn.
+
+<!-- FORK-END retrieval-concurrent-doc -->
 ## Controlling memory writes (`write_approval`)
 
 By default the agent saves memory freely — including from the background

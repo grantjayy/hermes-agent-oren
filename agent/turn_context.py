@@ -50,7 +50,7 @@ from agent.usage_anchor import anchored_context_tokens, restore_usage_anchor
 from agent.turn_author import parse_turn_author
 # FORK-BEGIN retrieval-imports
 from agent.retrieval_query import (
-    RetrievalQuery, begin_shared_recall, eligible_consumers, expand_for_turn, is_human_turn
+    ConcurrentRecall, RetrievalQuery, eligible_consumers, expand_for_turn, is_human_turn
 )
 # FORK-END retrieval-imports
 
@@ -1091,7 +1091,7 @@ def _collect_pre_llm_call_context(
     messages: list[Any], conversation_history: Optional[list[Any]], blocks: Optional[list[str]] = None,
 # FORK-BEGIN retrieval-pre-llm-def
     retrieval_query: Optional[RetrievalQuery] = None, available_tools: frozenset[str] = frozenset(),
-    is_user_turn: bool = False,
+    is_user_turn: bool = False, recall: Optional[ConcurrentRecall] = None,
 # FORK-END retrieval-pre-llm-def
 ) -> str:
     """Run ``pre_llm_call`` plugins; their context is injected into the user message
@@ -1103,6 +1103,10 @@ def _collect_pre_llm_call_context(
         return ""
     try:
         from hermes_cli.lifecycle import invoke_hook as _invoke_hook
+# FORK-BEGIN retrieval-concurrent-hook
+        if recall is not None:
+            _invoke_hook = recall.invoke_hook
+# FORK-END retrieval-concurrent-hook
         from agent.turn_observer_lifecycle import mark_turn_started
         platform = getattr(agent, "platform", None) or ""
         mark_turn_started(
@@ -1258,9 +1262,17 @@ def _previous_user_message_text(conversation_history: Optional[list[Any]]) -> st
 
 
 # FORK-BEGIN retrieval-memory-def
+def _announce_recall(agent: Any, recalled: str) -> None:
+    """Show the recall indicator on the turn's own thread, for a recall that ran beside the hooks."""
+    if recalled:
+        with suppress(Exception):
+            if indicator := agent._memory_manager.describe_recall():
+                agent._emit_status(indicator)
+
+
 def _memory_turn_start_and_prefetch(
     agent: Any, original_user_message: Any, turn_author: Optional[dict[str, Any]] = None,
-    previous_message: str = "", *, retrieval_query: Optional[RetrievalQuery] = None,
+    previous_message: str = "", *, retrieval_query: Optional[RetrievalQuery] = None, announce: bool = True,
 ) -> str:
 # FORK-END retrieval-memory-def
     """Notify memory providers of the new turn, then prefetch external memory once
@@ -1288,7 +1300,9 @@ def _memory_turn_start_and_prefetch(
             ext_prefetch_cache = agent._memory_manager.prefetch_all(_query, session_id=agent.session_id) or ""
     # Deterministic recall indicator via _emit_status so the model can't silently
     # drop injected memory.
-    if ext_prefetch_cache:
+# FORK-BEGIN retrieval-concurrent-announce
+    if ext_prefetch_cache and announce:
+# FORK-END retrieval-concurrent-announce
         with suppress(Exception):
             _recall_indicator = agent._memory_manager.describe_recall()
             if _recall_indicator:
@@ -1696,7 +1710,9 @@ def build_turn_context(
         messages=messages, current_turn_user_idx=current_turn_user_idx,
         sidecar_possible=sidecar_possible, consumers=eligible_consumers(agent),
     )
-    begin_shared_recall(agent, retrieval_query)
+    recall = None if retrieval_query is None else ConcurrentRecall(lambda: _memory_turn_start_and_prefetch(
+        agent, original_user_message, turn_author, previous_user_message, retrieval_query=retrieval_query,
+        announce=False))
 # FORK-END retrieval-turn-expand
     _blocks: list[str] = []
     plugin_user_context = _collect_pre_llm_call_context(
@@ -1705,9 +1721,14 @@ def build_turn_context(
         conversation_history=conversation_history, blocks=_blocks,
 # FORK-BEGIN retrieval-pre-llm-call
         retrieval_query=retrieval_query, available_tools=frozenset(agent.valid_tool_names),
-        is_user_turn=is_user_turn,
+        is_user_turn=is_user_turn, recall=recall,
 # FORK-END retrieval-pre-llm-call
     )
+# FORK-BEGIN retrieval-concurrent-join
+    # Before compaction, which moves the provider to another session.
+    early_memory = recall.result() if recall is not None else None
+    history_before, session_before = conversation_history, agent.session_id
+# FORK-END retrieval-concurrent-join
     plugin_block_message = _blocks[0] if _blocks else ""  # first veto wins
     turn_start_session_id = _str_attr(agent, "session_id")  # compaction may rotate it
     try:
@@ -1743,9 +1764,17 @@ def build_turn_context(
 # FORK-END retrieval-interrupt-bind
     # A vetoed prompt never leaves the host: no external-memory prefetch, no titling call.
 # FORK-BEGIN retrieval-memory-prefetch-call
-    ext_prefetch_cache = "" if plugin_block_message else _memory_turn_start_and_prefetch(
-        agent, original_user_message, turn_author, previous_user_message, retrieval_query=retrieval_query
-    )
+    if early_memory is not None and plugin_block_message:
+        logger.warning("a plugin in memory.prefetch_alongside_hooks blocked a message that recall had already sent")
+    compacted = (compaction.compressed or conversation_history is not history_before
+                 or agent.session_id != session_before)
+    if early_memory is None or plugin_block_message or compacted:
+        ext_prefetch_cache = "" if plugin_block_message else _memory_turn_start_and_prefetch(
+            agent, original_user_message, turn_author, previous_user_message, retrieval_query=retrieval_query
+        )
+    else:
+        ext_prefetch_cache = early_memory
+        _announce_recall(agent, ext_prefetch_cache)
 # FORK-END retrieval-memory-prefetch-call
 
     # Title the session now: titling depends only on the user's ask (before any injected

@@ -3,11 +3,12 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
 import logging
 from typing import Any
 
-from agent.memory_provider import is_trivial_prompt
+from agent.memory_provider import is_trivial_prompt, spawn_context_thread
 
 logger = logging.getLogger(__name__)
 
@@ -53,28 +54,68 @@ def eligible_consumers(agent: Any) -> frozenset[str]:
     return frozenset(consumers)
 
 
-def begin_shared_recall(agent: Any, query: RetrievalQuery | None) -> None:
-    """Let external memory start this turn's recall while the ``pre_llm_call`` hooks run.
+def _hooks_beside_recall() -> frozenset[str]:
+    """Plugin ids from the active profile's own config; a host-wide default must not grant this."""
+    from hermes_cli.config import read_raw_config_readonly
 
-    Optional for a provider (``begin_recall``). ``MemoryManager.prefetch_all`` still collects the result
-    in its usual place, so this applies the gates of that call and starts nothing it would refuse.
+    memory = read_raw_config_readonly().get("memory")
+    names = memory.get("prefetch_alongside_hooks") if isinstance(memory, dict) else None
+    return frozenset(name for name in names if isinstance(name, str)) if isinstance(names, list) else frozenset()
+
+
+class ConcurrentRecall:
+    """One turn's ordinary memory recall, run beside the ``pre_llm_call`` hooks that end the hook list.
+
+    Recall sends the message to a memory service, so it starts only after every earlier hook has returned
+    without a veto. An earlier hook can also register secrets that the recall scrub needs. The plugins that may
+    run beside it are named in ``memory.prefetch_alongside_hooks``, because only the operator knows that a
+    plugin never vetoes.
     """
-    from agent.memory_manager import _redact_for_provider
 
-    manager = getattr(agent, "_memory_manager", None)
-    if query is None or manager is None:
-        return
-    starts = [begin for provider in manager.providers if callable(begin := getattr(provider, "begin_recall", None))]
-    if not starts or manager._fork_turn_hooks_suppressed() or not manager._owner_allows("prefetch"):
-        return
-    # prefetch_all sends a cleaned message, and a provider then refuses the shared query.
-    if _redact_for_provider(manager._strip_skill_scaffolding(query.original)) != query.original:
-        return
-    for begin in starts:
+    def __init__(self, recall: Callable[[], str]) -> None:
+        self._recall = recall
+        self._thread: Any = None
+        self._text: str | None = None
+
+    def invoke_hook(self, hook_name: str, **payload: Any) -> list[Any]:
+        """``lifecycle.invoke_hook`` that starts recall before the named hooks at the end of the list."""
+        from agent.safe_worker_policy import safe_worker_enabled
+        from hermes_cli import lifecycle, plugins
+        from hermes_cli.plugin_sdk.delivery import Delivery
+        from hermes_cli.plugins_dispatch import OBSERVER_SCHEMA_VERSION
+
+        beside = _hooks_beside_recall()
+        manager = plugins._delivery_manager() if beside and not safe_worker_enabled() else None
+        callbacks = tuple(manager._hooks.get(hook_name, ())) if manager is not None else ()
+        split = len(callbacks)
+        while split and manager._tracked_hook_owner(hook_name, callbacks[split - 1]) in beside:
+            split -= 1
+        if split == len(callbacks):
+            return lifecycle.invoke_hook(hook_name, **payload)
+        lifecycle._observe(hook_name, **payload)
+        payload.setdefault("telemetry_schema_version", OBSERVER_SCHEMA_VERSION)
+        results = manager._run_hook_callbacks(Delivery(hook_name, callbacks[:split], payload))
+        if not any(isinstance(result, dict) and result.get("action") == "block" for result in results):
+            self._start()
+        return results + manager._run_hook_callbacks(Delivery(hook_name, callbacks[split:], payload))
+
+    def _start(self) -> None:
+        def run() -> None:
+            self._text = self._recall()
+
+        thread = spawn_context_thread(run, name="turn-memory-recall")
         try:
-            begin(query)
-        except Exception as error:
-            logger.warning("early memory recall failed to start: %s", type(error).__name__)
+            thread.start()
+        except RuntimeError as error:
+            logger.warning("memory recall runs after the hooks: %s", error)
+            return
+        self._thread = thread
+
+    def result(self) -> str | None:
+        """Wait for a started recall; ``None`` when none ran and the caller must do it."""
+        if self._thread is not None:
+            self._thread.join()
+        return self._text
 
 
 def authored_exchanges(

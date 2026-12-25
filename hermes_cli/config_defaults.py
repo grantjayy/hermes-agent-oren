@@ -1272,6 +1272,11 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "memory_enabled": True,
         "user_profile_enabled": True,
         "prefetch_spill_enabled": False,  # External recall opt-in to hooks.output_spill.
+# FORK-BEGIN retrieval-concurrent-default
+        # Plugin ids whose pre_llm_call hooks may run while recall runs. Name only plugins that never block a
+        # message or register secrets: recall sends the message out before they answer. Empty = recall runs after all.
+        "prefetch_alongside_hooks": [],
+# FORK-END retrieval-concurrent-default
         # Approval gate for memory writes on BOTH foreground turns and the background review fork.
         # true = foreground writes prompt inline; background writes are staged (/memory
         # pending|approve <id>|reject <id>). To disable memory: memory_enabled.

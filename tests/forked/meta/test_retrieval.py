@@ -512,70 +512,143 @@ def test_turn_context_dispatches_shared_query_to_pre_llm_and_memory(
     assert pre_payload["is_user_turn"] is True
 
 
-class _EarlyRecallProvider(_RecordingProvider):
-    def begin_recall(self, query: object) -> None:
-        self.events.append(("begin", query))
+class _RecallProvider(_RecordingProvider):
+    """Records what leaves the host and signals when recall is running."""
+
+    def __init__(self, events: list[tuple[str, object]]) -> None:
+        super().__init__(events)
+        self.running = threading.Event()
+
+    def prefetch(self, query: str, *, session_id: str = "") -> str:
+        self.events.append(("prefetch", (query, session_id)))
+        self.running.set()
+        return "MEMORY " + query
 
 
-@pytest.mark.parametrize(
-    ("message", "agent_context", "starts"),
-    [
-        ("retrieve this", "primary", True),
-        ("retrieve this", "subagent", False),
-        ("open https://files.invalid/report?access_token=fixture-only here", "primary", False),
-    ],
-)
-def test_memory_recall_starts_before_the_hooks_only_when_prefetch_would_run_it(
-    monkeypatch: pytest.MonkeyPatch, message: str, agent_context: str, starts: bool,
-) -> None:
+def _concurrent_turn(
+    monkeypatch: pytest.MonkeyPatch, hooks: dict[str, object], beside: list[str], *, message: str = "retrieve this",
+    prepare=None,
+):
+    """One real turn build with one ``pre_llm_call`` hook per named plugin, in the given order."""
+    import hermes_cli.config as config_mod
+    import hermes_cli.plugins as plugins
     from agent.memory_manager import MemoryManager
+    from hermes_cli.plugins import PluginContext, PluginManager
+    from hermes_cli.plugins_manifest import PluginManifest
     from tests.agent.test_turn_context import _build
 
     events: list[tuple[str, object]] = []
+    provider = _RecallProvider(events)
     memory = MemoryManager()
-    memory.add_provider(_EarlyRecallProvider(events))
-    memory._agent_context = agent_context
+    memory.add_provider(provider)
     agent = _chain_agent(memory, events)
-    _install_chain_manager(
-        monkeypatch,
-        lambda **payload: {
-            "session_id": "sess-1", "turn_id": str(payload["turn_id"]),
-            "query": "resolved", "diagnostic": "expanded",
-        },
-        lambda **payload: events.append(("pre-llm", payload["retrieval_query"])),
-    )
-    _build(agent, user_message=message, ra=lambda: types.SimpleNamespace(
+    plugins._reset_plugin_managers_for_tests()
+    manager = PluginManager()
+    PluginContext(PluginManifest(name="expander", source="user"), manager).register_hook(
+        "expand_retrieval_query", lambda **payload: {
+            "session_id": "sess-1", "turn_id": str(payload["turn_id"]), "query": "resolved", "diagnostic": "expanded"})
+    for name, hook in hooks.items():
+        PluginContext(PluginManifest(name=name, source="user"), manager).register_hook(
+            "pre_llm_call", lambda _hook=hook, **_payload: _hook(events, provider))
+    monkeypatch.setattr(plugins, "_plugin_managers_by_home", {})
+    monkeypatch.setattr(plugins, "_plugin_manager", manager)
+    monkeypatch.setattr(config_mod, "read_raw_config_readonly",
+                        lambda: {"memory": {"prefetch_alongside_hooks": beside}})
+    if prepare is not None:
+        prepare(agent, provider)
+    context = _build(agent, user_message=message, ra=lambda: types.SimpleNamespace(
         _set_interrupt=lambda _value, _thread_id, **_kwargs: None))
-
-    names = [name for name, _value in events]
-    assert names[:2] == (["begin", "pre-llm"] if starts else names[:2])
-    assert ("begin" in names) is starts
-    if starts:
-        assert events[0][1] is events[1][1]
-        assert names == ["begin", "pre-llm", "memory-start", "prefetch"]
+    return context, [name for name, _value in events]
 
 
-def test_failed_early_recall_start_leaves_the_turn_intact(monkeypatch: pytest.MonkeyPatch) -> None:
-    from agent.memory_manager import MemoryManager
+def _guard(events, _provider):
+    events.append(("guard", None))
 
-    class Broken(_RecordingProvider):
-        def begin_recall(self, query: object) -> None:
-            raise RuntimeError("no slot")
 
-    events: list[tuple[str, object]] = []
-    memory = MemoryManager()
-    memory.add_provider(Broken(events))
-    agent = _chain_agent(memory, events)
-    _install_chain_manager(
-        monkeypatch,
-        lambda **payload: {
-            "session_id": "sess-1", "turn_id": str(payload["turn_id"]),
-            "query": "resolved", "diagnostic": "expanded",
-        },
-        lambda **_payload: None,
-    )
-    _run_chain(agent)
-    assert [name for name, _value in events] == ["memory-start", "prefetch"]
+def _slow(events, provider):
+    """Returns only once recall runs, so a serial order fails the assertion instead of the clock."""
+    events.append(("slow", provider.running.wait(5)))
+    return {"context": "SKILLS"}
+
+
+def test_recall_runs_beside_the_named_last_hook(monkeypatch: pytest.MonkeyPatch) -> None:
+    context, names = _concurrent_turn(monkeypatch, {"guard": _guard, "slow": _slow}, ["slow"])
+    assert names == ["guard", "memory-start", "prefetch", "slow"]
+    assert context.ext_prefetch_cache == "MEMORY retrieve this"
+    assert context.plugin_user_context == "SKILLS"
+
+
+@pytest.mark.parametrize("beside", [[], ["guard"], ["other"], "slow", None])
+def test_recall_waits_for_every_hook_unless_the_last_ones_are_named(
+    monkeypatch: pytest.MonkeyPatch, beside,
+) -> None:
+    context, names = _concurrent_turn(
+        monkeypatch, {"guard": _guard, "slow": lambda events, _p: events.append(("slow", None))}, beside)
+    assert names == ["guard", "slow", "memory-start", "prefetch"]
+    assert context.ext_prefetch_cache == "MEMORY retrieve this"
+
+
+def test_a_vetoed_message_never_reaches_memory(monkeypatch: pytest.MonkeyPatch) -> None:
+    def veto(events, _provider):
+        events.append(("veto", None))
+        return {"action": "block", "message": "withheld"}
+
+    context, names = _concurrent_turn(
+        monkeypatch, {"veto": veto, "slow": lambda events, _p: events.append(("slow", None))}, ["slow"])
+    assert names == ["veto", "slow"]
+    assert context.plugin_block_message == "withheld" and context.ext_prefetch_cache == ""
+
+
+def test_a_named_plugin_that_blocks_ends_the_turn_and_is_reported(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture,
+) -> None:
+    def veto(events, provider):
+        assert provider.running.wait(5)
+        return {"action": "block", "message": "withheld"}
+
+    with caplog.at_level(logging.WARNING):
+        context, _names = _concurrent_turn(monkeypatch, {"veto": veto}, ["veto"])
+    assert context.plugin_block_message == "withheld" and context.ext_prefetch_cache == ""
+    assert "prefetch_alongside_hooks blocked a message" in caplog.text
+
+
+def test_recall_runs_again_after_turn_start_compaction(monkeypatch: pytest.MonkeyPatch) -> None:
+    import agent.turn_context_compaction as compaction_mod
+
+    real = compaction_mod.run_turn_start_compaction
+
+    def compacting(agent, **kwargs):
+        outcome = real(agent, **kwargs)
+        agent.session_id = "sess-2"
+        outcome.compressed = True
+        return outcome
+
+    monkeypatch.setattr(compaction_mod, "run_turn_start_compaction", compacting)
+    _context, names = _concurrent_turn(monkeypatch, {"slow": _slow}, ["slow"])
+    assert names == ["memory-start", "prefetch", "slow", "memory-start", "prefetch"]
+
+
+def test_recall_falls_back_when_its_thread_cannot_start(monkeypatch: pytest.MonkeyPatch) -> None:
+    class Refusing:
+        def start(self) -> None:
+            raise RuntimeError("can't start new thread")
+
+    monkeypatch.setattr(_retrieval_module(), "spawn_context_thread", lambda *_args, **_kwargs: Refusing())
+    context, names = _concurrent_turn(
+        monkeypatch, {"slow": lambda events, _p: events.append(("slow", None))}, ["slow"])
+    assert names == ["slow", "memory-start", "prefetch"]
+    assert context.ext_prefetch_cache == "MEMORY retrieve this"
+
+
+def test_recall_indicator_is_shown_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    shown: list[tuple[str, int]] = []
+
+    def prepare(agent, _provider):
+        agent._memory_manager.describe_recall = lambda: "recalled"
+        agent._emit_status = lambda message: shown.append((message, threading.get_ident()))
+
+    _concurrent_turn(monkeypatch, {"slow": _slow}, ["slow"], prepare=prepare)
+    assert shown == [("recalled", threading.get_ident())]
 
 
 def test_turn_context_without_expansion_keeps_native_narrow_memory_call(

@@ -262,7 +262,12 @@
         "agent/turn_context.py#retrieval-interrupt-bind",
         "agent/turn_context.py#retrieval-memory-prefetch-call",
         "apps/docs/content/en/developer-guide/plugins/index.md#retrieval-hook-doc",
-        "hermes_cli/config_defaults.py#retrieval-route-defaults"
+        "hermes_cli/config_defaults.py#retrieval-route-defaults",
+        "agent/turn_context.py#retrieval-concurrent-hook",
+        "agent/turn_context.py#retrieval-concurrent-join",
+        "agent/turn_context.py#retrieval-concurrent-announce",
+        "hermes_cli/config_defaults.py#retrieval-concurrent-default",
+        "apps/docs/content/en/user-guide/features/memory.md#retrieval-concurrent-doc"
       ]
     },
     {
@@ -1489,7 +1494,8 @@
     "terminal_backends/process_registry_checkpoint.py#agent-command-memory-limit-checkpoint": "                and (_exit_path(log).exists() or self._detached_host_fate(\n                    entry.get(\"pid\"), entry.get(\"host_start_time\")) == \"running\")]\n",
     "tools/code_kernel.py#agent-command-memory-limit-kernel-idle": "    return [_REGISTRY.pop_lost(k, \"idle\") for k in list(_KERNELS)\n",
     "tools/code_kernel.py#agent-command-memory-limit-kernel-died": "            lost_why = \"died\"\n",
-    "tools/code_kernel.py#agent-command-memory-limit-kernel-evicted": "        expired.extend(_REGISTRY.pop_lost(k, \"evicted\") for k in by_age[: max(0, len(unpinned) - cap)])\n"
+    "tools/code_kernel.py#agent-command-memory-limit-kernel-evicted": "        expired.extend(_REGISTRY.pop_lost(k, \"evicted\") for k in by_age[: max(0, len(unpinned) - cap)])\n",
+    "agent/turn_context.py#retrieval-concurrent-announce": "    if ext_prefetch_cache:\n"
   },
   "bracket_owners": {
     "gateway/run_notifications.py#completion-wake-batches-flush-identity": "completion-wake-batches",
@@ -1855,6 +1861,11 @@
     "gateway/session_managed_worker.py#agent-command-memory-limit-detached-worker-env": "agent-command-memory-limit",
     "gateway/run_bootstrap.py#agent-command-memory-limit-boot": "agent-command-memory-limit",
     "gateway/platforms/webhook_ingress.py#webhook-reply-reopen": "webhook-reply-reopen",
-    "gateway/session_ingress.py#webhook-reply-reopen-claim": "webhook-reply-reopen"
+    "gateway/session_ingress.py#webhook-reply-reopen-claim": "webhook-reply-reopen",
+    "agent/turn_context.py#retrieval-concurrent-hook": "retrieval",
+    "agent/turn_context.py#retrieval-concurrent-join": "retrieval",
+    "agent/turn_context.py#retrieval-concurrent-announce": "retrieval",
+    "hermes_cli/config_defaults.py#retrieval-concurrent-default": "retrieval",
+    "apps/docs/content/en/user-guide/features/memory.md#retrieval-concurrent-doc": "retrieval"
   }
 }
