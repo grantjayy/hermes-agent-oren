@@ -429,6 +429,30 @@
       "tests": [
         "tests/forked/meta/test_webhook_reply_reopen.py"
       ]
+    },
+    {
+      "id": "newest-session-search",
+      "outcome": "A full-text session search sorted newest first returns the same page as reading, previewing and sorting every match: the same messages, order, timestamps and snippets, including equal timestamps, imported messages whose time does not follow their id, and every filter. When the newest message ids are enough to prove the page, it reads only those. When they are not, or when a search has few matches, it runs the plain statement. Relevance and oldest-first searches are unchanged. Retire when upstream's newest-first search no longer reads every match.",
+      "mode": "core",
+      "tests": [
+        "tests/forked/meta/test_newest_session_search.py"
+      ]
+    },
+    {
+      "id": "session-watch-journal-read",
+      "outcome": "After a change to a profile's chats, the desktop change watcher reads only the chats that the change journal names, instead of every tracked chat, and sends a notice that names every chat that was written or deleted. When the journal cannot vouch for the rest, a bulk change arrives, or the store may have crossed the tracked window's size, it reads the whole window as before, with the same full refresh. In a store larger than the window, a notice no longer names chats that only moved into the window. When notices are sent does not change. Retire when upstream's watcher reads only the journaled chats.",
+      "mode": "core",
+      "tests": [
+        "tests/forked/meta/test_session_watch_journal_read.py"
+      ]
+    },
+    {
+      "id": "kanban-idle-board-count",
+      "outcome": "A Kanban dispatcher tick opens the other boards' databases to count their running cards only when its own board has an unclaimed card to start, ready or in an enabled review lane. The host-wide cap on running cards applies to every start as before, and a board without such a card still reclaims, promotes and reports memory pressure. Retire when upstream counts the running cards of all boards at most once per dispatcher pass (upstream issue 150278).",
+      "mode": "core",
+      "tests": [
+        "tests/forked/meta/test_kanban_idle_board_count.py"
+      ]
     }
   ]
 }
