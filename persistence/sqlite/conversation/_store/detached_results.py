@@ -86,18 +86,11 @@ def reveal_result(conn: sqlite3.Connection, session_id: str, text: object) -> No
     from gateway.response_filters import is_intentional_silence_response
     if is_intentional_silence_response(text):
         return
-    # Old archives predate the admission watermark. Keep them parked too, on the FIFO owner
-    # (a local reset advances the transcript but keeps the original owner).
-    from .local import local_lineage_owner
     from .sessions import _LINEAGE_CTE_SQL
-    rows = conn.execute(_LINEAGE_CTE_SQL + """
+    conn.execute(_LINEAGE_CTE_SQL + """
         UPDATE sessions SET archived=0, auto_archived=0, last_read_at=0
-        WHERE id IN (SELECT id FROM lineage) RETURNING id, parent_session_id
-        """, (session_id, session_id)).fetchall()
-    parents = dict(rows)
-    root = next(sid for sid, parent in rows if parent not in parents)
-    conn.execute("INSERT OR IGNORE INTO state_meta(key,value) VALUES(?, '0')",
-                 ('archive-notes:' + local_lineage_owner(conn, root),))
+        WHERE id IN (SELECT id FROM lineage)
+        """, (session_id, session_id))
 
 
 # FORK-END archive-result-visibility

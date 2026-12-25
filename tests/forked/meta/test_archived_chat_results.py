@@ -1,6 +1,7 @@
 # FORK-FILE gateway-human-turn-unarchive
 """New deliveries, not wakes or old history, return an archived conversation unread."""
 import asyncio
+from contextvars import copy_context
 from unittest.mock import AsyncMock
 
 import pytest
@@ -198,8 +199,8 @@ async def test_a_failure_reply_returns_the_chat(tmp_path, monkeypatch, surface, 
 
 
 @pytest.mark.parametrize('surface', ['local', 'discord'])
-@pytest.mark.parametrize('order', ['after', 'before', 'cancelled', 'queued_before'])
-async def test_only_a_post_archive_message_taken_up_resumes_work(tmp_path, monkeypatch, surface, order):
+@pytest.mark.parametrize('order', ['after', 'before', 'cancelled', 'queued_before', 'result_ahead'])
+async def test_only_a_post_archive_message_accepted_resumes_work(tmp_path, monkeypatch, surface, order):
     from gateway.run_turn_runner import TurnRunner
 
     if surface == 'discord':
@@ -222,6 +223,8 @@ async def test_only_a_post_archive_message_taken_up_resumes_work(tmp_path, monke
             if order == 'before':
                 await human('second')
             archive(store, target)
+            if order == 'result_ahead':
+                await complete('already_waiting')
             if order != 'before':
                 await human('second')
             if order == 'cancelled':
@@ -240,12 +243,17 @@ async def test_only_a_post_archive_message_taken_up_resumes_work(tmp_path, monke
             archive(store, target)
         await authority._drain(ref)
         expected = 1 if order in ('cancelled', 'queued_before') else 2
+        if order == 'result_ahead':  # the app may coalesce a result with a queued prompt
+            assert len(turns) in (2, 3) and any('second' in turn for turn in turns), turns
+            assert not any((r.get('display_metadata') or {}).get('completion_note')
+                           for r in transcript_rows(store, target)), turns
+            expected = len(turns)
         assert len(turns) == expected
         assert not store.sessions.get(target).archived
         await complete('later_job')
         await authority._drain(ref)
-        if order == 'after':
-            assert len(turns) == 3
+        if order in ('after', 'cancelled', 'result_ahead'):
+            assert len(turns) == expected + 1
             assert not any((r.get('display_metadata') or {}).get('completion_note')
                            for r in transcript_rows(store, target))
         else:
@@ -253,6 +261,214 @@ async def test_only_a_post_archive_message_taken_up_resumes_work(tmp_path, monke
             assert any('later_job' in r['content'] for r in transcript_rows(store, target))
     finally:
         close_stores_under(tmp_path)
+
+
+@pytest.mark.usefixtures('authority_cwd_in_tmp')
+@pytest.mark.parametrize('path', ['steer', 'interrupt', 'priority-steer', 'priority-interrupt', '/steer',
+                                  'session.steer', 'session.redirect', 'latched', 'prompt.steer_queued'])
+@pytest.mark.parametrize('order', ['after', 'before', 'wake', 'never'])
+async def test_joined_text_counts_when_accepted(tmp_path, monkeypatch, path, order):
+    from gateway.platforms.event import MessageEvent
+    from gateway.session_controls import AuthorityConnection
+    from gateway.session_ingress_context import native_callback
+    from tests.waiting import DEFAULT_TIMEOUT, async_wait_until
+
+    # Real adapter callbacks originate outside the drain; a priority follow-up can inherit its context.
+    inbound = copy_context()
+    native = path in ('steer', 'interrupt', '/steer', 'priority-steer', 'priority-interrupt')
+    if native:
+        authority, ref, target, human, complete = await discord(tmp_path, monkeypatch)
+        runner = authority.runner
+        runner._busy_input_mode = 'interrupt' if path.endswith('interrupt') else 'steer'
+    else:
+        runner, authority, ref, actor = await _local(tmp_path, monkeypatch)
+        target = ref.session_id
+        conn = AuthorityConnection(authority, object(), {
+            'provider': 'local', 'user_id': actor.subject, 'profile_id': authority.profile_id,
+            'instance_id': authority.instance_id, 'capabilities': actor.capabilities | {'session:control'}})
+
+        async def rpc(method, **params):
+            reply = await conn.dispatch({'id': method, 'method': method, 'params': {'session_id': target, **params}})
+            assert 'result' in reply, reply
+            return reply['result']
+
+        async def human(text):
+            return await rpc('prompt.submit', input_id=text, text=text)
+
+        async def complete(name):
+            await _wake(runner, ref, live, target, 'process', name)
+
+    store, live = authority.persistence, authority.sessions[ref.session_id]
+    loop, turns, joined = asyncio.get_running_loop(), [], []
+    redirect = path.endswith('interrupt') or path == 'session.redirect'
+
+    async def typed(agent):
+        if path != 'latched':
+            await async_wait_until(lambda: runner._peek_session_state(live.route).turn.agent is agent,
+                                   what='the running turn to adopt its agent')
+        if order == 'after':
+            archive(store, target)
+        if native:
+            source = runner.adapters[Platform.DISCORD].build_source(chat_id='42', chat_type='dm', user_id='42')
+            event = MessageEvent(text='/steer second' if path == '/steer' else 'second', source=source, message_id='second')
+            with native_callback(runner, event, tmp_path):
+                await runner._handle_message(event)
+        elif path == 'prompt.steer_queued':
+            receipt = await human('second')
+            if order == 'before':
+                archive(store, target)  # transferring earlier text is not a second acceptance
+            await rpc(path, admission_id=receipt['admission_id'])
+        else:
+            method = 'session.steer' if path == 'latched' else path
+            result = await rpc(method, text='second', execution_generation=authority._handle(ref).execution_generation)
+            if path == 'latched':
+                assert target in authority.pending_steers
+            assert result['status'] == ('redirected' if redirect else 'queued')
+        if order == 'before' and path != 'prompt.steer_queued':
+            archive(store, target)
+
+    if path == 'latched':
+        from gateway.run_turn_runner import TurnRunner
+        run = TurnRunner._run_sync_scoped
+
+        def before_build(turn):
+            if not turns:
+                inbound.run(asyncio.run_coroutine_threadsafe, typed(None), loop).result(DEFAULT_TIMEOUT)
+            return run(turn)
+
+        monkeypatch.setattr(TurnRunner, '_run_sync_scoped', before_build)
+
+    def model(agent, *args, **kwargs):
+        turns.append(1)
+        if len(turns) == 1:
+            if redirect:
+                agent._model_request_active.set()
+            try:
+                if path != 'latched':
+                    context = copy_context() if path.startswith('priority-') else inbound
+                    context.run(asyncio.run_coroutine_threadsafe, typed(agent), loop).result(DEFAULT_TIMEOUT)
+                joined.append(agent._drain_pending_redirect() if redirect else agent._drain_pending_steer())
+            finally:
+                agent.clear_interrupt()
+                agent._model_request_active.clear()
+        return {'final_response': 'answer', 'messages': [], 'api_calls': 1, 'completed': True}
+
+    try:
+        monkeypatch.setattr(runner, '_resolve_session_agent_runtime', lambda **_: (
+            'fixture', {'provider': 'custom', 'base_url': 'http://127.0.0.1:1/v1', 'api_key': 'fixture'}))
+        monkeypatch.setattr('agent.conversation_loop.run_conversation', model)
+        if not native:
+            await rpc('session.resume')
+        if order == 'wake':
+            archive(store, target)
+            assert await admit_route_wake(runner, runner._adapter_for_source(live.source), live.source,
+                                          'check', 'plugin', request_id='wake')
+        else:
+            await human('first')
+        await authority._drain(ref)
+        assert len(joined) == 1 and joined[0].endswith('second'), joined
+        assert len(turns) == 1 and not store.sessions.get(target).archived
+        await complete('later_job')
+        await authority._drain(ref)
+        notes = [r for r in transcript_rows(store, target) if (r.get('display_metadata') or {}).get('completion_note')]
+        if order == 'before':
+            assert len(turns) == 1 and len(notes) == 1 and 'later_job' in notes[0]['content']
+        else:
+            assert len(turns) == 2 and not notes
+    finally:
+        if not native:
+            await conn.close()
+        close_stores_under(tmp_path)
+
+
+@pytest.mark.parametrize('surface', ['local', 'discord'])
+async def test_interrupted_reply_still_resumes_results(tmp_path, monkeypatch, surface):
+    if surface == 'discord':
+        authority, ref, target, human, complete = await discord(tmp_path, monkeypatch)
+        runner = authority.runner
+    else:
+        runner, authority, ref, actor = await _local(tmp_path, monkeypatch)
+        target = ref.session_id
+
+        async def human(text):
+            await authority.submit(actor, Submission('reply', ref, {'text': text}, 'queue'), resumes_hold=True)
+
+        async def complete(name):
+            await _wake(runner, ref, authority.sessions[target], target, 'process', name)
+
+    model = AsyncMock(return_value={'final_response': 'answer', 'messages': [], 'api_calls': 1, 'tools': []})
+    try:
+        store = authority.persistence
+        monkeypatch.setattr(runner, '_run_agent', model)
+        archive(store, target)
+        await complete('first_job')
+        await authority._drain(ref)
+        returned(store, target)
+        await human('carry on')
+        claim = store.admissions.claim(epoch=authority.epoch, session_id=ref.session_id)
+        if surface == 'local':
+            runner, authority = await _restart(tmp_path, monkeypatch, authority)
+            store = authority.persistence
+            monkeypatch.setattr(runner, '_run_agent', model)
+            assert store.admissions.get(admission_id=claim.admission_id).status == 'unknown'
+            await authority.resolve_unknown_as_owner(ref, claim.admission_id, claim.generation)
+        else:
+            store.admissions.mark_unknown(epoch=authority.epoch, admission_id=claim.admission_id,
+                                          generation=claim.generation)
+            await authority._drain(ref)
+        assert store.admissions.get(admission_id=claim.admission_id).outcome == 'interrupted'
+        model.assert_not_awaited()
+        await complete('later_job')
+        await authority._drain(ref)
+        model.assert_awaited_once()
+    finally:
+        close_stores_under(tmp_path)
+
+
+async def test_chat_archived_before_upgrade_stays_parked_after_its_first_note(tmp_path, monkeypatch):
+    from tests.fixtures.storage_holder import raw_holder
+
+    runner, authority, ref, actor = await _local(tmp_path, monkeypatch)
+    store, sid = authority.persistence, ref.session_id
+    model = AsyncMock(return_value={'final_response': 'answer', 'messages': [], 'api_calls': 1, 'tools': []})
+    try:
+        monkeypatch.setattr(runner, '_run_agent', model)
+        raw_holder(store)._execute_write(lambda conn: conn.execute('UPDATE sessions SET archived=1 WHERE id=?', (sid,)))
+        runner, authority = await _restart(tmp_path, monkeypatch, authority)
+        store = authority.persistence
+        monkeypatch.setattr(runner, '_run_agent', model)
+        for name in ('one', 'two'):
+            await _wake(runner, ref, authority.sessions[sid], sid, 'process', name)
+            await authority._drain(ref)
+            returned(store, sid)
+        model.assert_not_awaited()
+        assert sum(bool((r.get('display_metadata') or {}).get('completion_note'))
+                   for r in transcript_rows(store, sid)) == 2
+        await authority.submit(actor, Submission('own', ref, {'text': 'continue'}, 'queue'), resumes_hold=True)
+        await authority._drain(ref)
+        await _wake(runner, ref, authority.sessions[sid], sid, 'process', 'three')
+        await authority._drain(ref)
+        assert model.await_count == 2
+    finally:
+        close_stores_under(tmp_path)
+
+
+async def test_archived_result_waits_as_a_note_even_with_background_steering(tmp_path, monkeypatch):
+    from tests.forked.meta.test_completion_batch_steering import _finish, _process, _queued, _rows, _steering
+
+    s = await _steering(tmp_path, monkeypatch)
+    try:
+        archive(s.a.persistence, s.sid)
+        await _process(s, 1)
+        await _queued(s, 1)
+        await _finish(s)
+        await s.g.settled(s.a, s.sid, len(_rows(s)))
+        assert s.turns == ['launch'] and 'JOB_01' not in str(s.requests[1])
+        note, = [r for r in transcript_rows(s.a.persistence, s.sid) if (r.get('display_metadata') or {}).get('completion_note')]
+        assert 'JOB_01' in note['content']
+    finally:
+        s.gate.release.set()
+        await s.g.stop()
 
 
 @pytest.mark.parametrize('delivery', ['reply', 'notes'])

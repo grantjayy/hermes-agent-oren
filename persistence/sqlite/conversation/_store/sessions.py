@@ -932,17 +932,12 @@ def _set_lineage_column_in_transaction(holder: StoreHolder, conn, column: str, s
     if column == "archived" and not extra_set_sql:
         extra_set_sql = ", auto_archived = 0"
 # FORK-BEGIN archive-result-boundary
-    if column == "archived" and extra_set_sql == ", auto_archived = 0":
+    if column == "archived" and value and extra_set_sql == ", auto_archived = 0":
         from .compression import _session_turn_lease_key_on_conn
         from .local import local_lineage_owner
         root = _session_turn_lease_key_on_conn(holder, conn, session_id)
-        key = 'archive-notes:' + local_lineage_owner(conn, root)
-        if value:
-            # A reply already queued at archive time is not permission to resume background work.
-            conn.execute("INSERT OR REPLACE INTO state_meta(key,value) "
-                         "SELECT ?, COALESCE(MAX(seq), 0) FROM session_admissions", (key,))
-        else:
-            conn.execute("DELETE FROM state_meta WHERE key=?", (key,))
+        owner = local_lineage_owner(conn, root)
+        holder.set_meta('last-archive:' + owner, str(time.time_ns()), cursor=conn.cursor())
 # FORK-END archive-result-boundary
     return [row[0] for row in conn.execute(
         _LINEAGE_CTE_SQL + f"""

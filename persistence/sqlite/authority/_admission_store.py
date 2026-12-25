@@ -149,7 +149,19 @@ def admit_session_input(holder, *, epoch: int, principal_id: str, session_id: st
             target_session_id,lineage_json,payload_json,payload_digest,intent,status,owner_epoch)
             VALUES(?,?,?,?,?,?,?,?,'queued',?)''',
             (admission_id, request_id, principal_id, session_id, json.dumps([session_id]), stored_payload, digest, intent, epoch))
-        return _row(_admission(conn, admission_id)), True
+# FORK-BEGIN archive-result-person
+        import time
+        from gateway.session_operator import is_viewer_input
+        from gateway.session_unattended_unknown import is_chat_message, is_unattended
+        row = _row(_admission(conn, admission_id))
+        native = payload.get('native_text_v1', {})
+        if (not is_unattended(row) and not payload.get('unattended') and not payload.get('cli_turn_v1', {}).get('turn_author')
+                and not native.get('source', {}).get('is_bot') and not native.get('event', {}).get('inherit_channel_pin')
+                and (is_chat_message(row) or is_viewer_input(row))):
+            # Only a fresh admission is new input. Transfers, retries and settlement keep its order.
+            holder.set_meta('last-own-message:' + session_id, str(time.time_ns()), cursor=conn.cursor())
+        return row, True
+# FORK-END archive-result-person
     return holder._execute_write(write)
 
 
@@ -350,22 +362,6 @@ def settle_session_input(holder, *, epoch: int, admission_id: str, generation: i
             conn.execute("UPDATE session_admissions SET status='terminal',outcome=? WHERE admission_id=?",
                          (outcome, member['admission_id']))
         _drop_wait(conn, *(member['admission_id'] for member in members))
-# FORK-BEGIN archive-result-person
-        # Only messages taken up by this turn count, not a pending submission, a returned
-        # claim, or a replay. A later archive wins even if this turn is still answering.
-        key = 'archive-notes:' + row['target_session_id']
-        if (cutoff := _meta_row(conn, key)) is not None:
-            from gateway.session_operator import is_viewer_input
-            from gateway.session_unattended_unknown import is_chat_message, is_unattended
-            for member in members:
-                if member['seq'] <= int(cutoff[0]):
-                    continue
-                item = _row(member)
-                if (not is_unattended(item) and not item['payload'].get('unattended')
-                        and (is_chat_message(item) or is_viewer_input(item))):
-                    _delete_meta(conn, key)
-                    break
-# FORK-END archive-result-person
         settle_steer_transfers(conn, epoch=epoch, generation=generation, transfers=_transfers, outcome=outcome)
         conn.execute('UPDATE sessions SET runtime_revision=runtime_revision+1 WHERE id=?', (row['target_session_id'],))
         return _row(_admission(conn, admission_id))
@@ -637,6 +633,16 @@ def recover_session_inputs(holder, *, epoch: int) -> int:
         from ..workers._runtime_workers import retire_stale_children, transfer_detached_workers
         transfer_detached_workers(conn, epoch)
         retire_stale_children(conn, epoch)
+# FORK-BEGIN archive-result-prior
+        # Import earlier deliberate archives before a recovered reply can make them visible.
+        # Zero precedes every acceptance recorded by this build, including interrupted ones.
+        from ..conversation._store.compression import _session_turn_lease_key_on_conn
+        from ..conversation._store.local import local_lineage_owner
+        for (sid,) in conn.execute('SELECT id FROM sessions WHERE archived=1 AND auto_archived=0'):
+            root = _session_turn_lease_key_on_conn(holder, conn, sid)
+            conn.execute("INSERT OR IGNORE INTO state_meta(key,value) VALUES(?, '0')",
+                         ('last-archive:' + local_lineage_owner(conn, root),))
+# FORK-END archive-result-prior
         conn.execute("UPDATE worker_executions SET status='unknown' WHERE status IN ('registered','running') AND owner_epoch!=?", (epoch,))
         # A steer handed to a lost claim may or may not have reached its agent: never replayed.
         conn.execute("UPDATE session_admissions SET outcome='interrupted' WHERE status='terminal' AND outcome=? "
