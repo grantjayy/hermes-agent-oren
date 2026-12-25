@@ -775,6 +775,19 @@ class SQLiteSessionMaintenance(SessionPortability):
                 if own_snapshot and conn.in_transaction:
                     conn.rollback()
 
+# FORK-BEGIN session-watch-journal-read-marks
+    def session_watch_marks(self, *, busy_timeout_s: float = 0.05) -> tuple[int, frozenset[str]]:
+        """What the change journal cannot tell the watcher: how many sessions there are, and which are branches, the
+        one part of a fingerprint that no revision trigger watches."""
+        with translated(), self._store.holder()._read_ctx_with_timeout(busy_timeout_s) as conn:
+            total = conn.execute("SELECT COUNT(*) FROM sessions").fetchone()[0]
+            if not any(row[1] == "model_config" for row in conn.execute("PRAGMA table_info(sessions)")):
+                return total, frozenset()
+            return total, frozenset(row[0] for row in conn.execute(
+                "SELECT id FROM sessions WHERE CASE WHEN json_valid(model_config) "
+                "THEN json_extract(model_config, '$._branched_from') IS NOT NULL ELSE 0 END"))
+
+# FORK-END session-watch-journal-read-marks
     def retained_tree_is_live(self, worktree_path: str, *, pending_only: bool = False) -> bool:
         inside = _inside_tree(worktree_path)
         with translated(), self._store.holder()._read_ctx_with_timeout(_WORKTREE_READ_BUSY_S) as conn:
