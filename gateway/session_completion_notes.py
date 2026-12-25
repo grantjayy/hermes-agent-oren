@@ -60,6 +60,15 @@ def _noted_descriptor(row):
     return native if native is not None and _producer(native['identity']) in _NATIVE_NOTED else None
 
 
+# FORK-BEGIN archive-result-policy
+def archive_notes(authority, session_id: str) -> bool:
+    """Showing the conversation again is not permission to resume background work (#173667)."""
+    from gateway.session_persistence import authority_persistence
+    return (_archived_by_user(_session_row(authority, session_id))
+            or authority_persistence(authority).state_meta.get('archive-notes:' + session_id) is not None)
+
+
+# FORK-END archive-result-policy
 def reopens_at_claim(authority, ref, row):
     """Whether *row*'s claim reopens the finalized conversation it lands in, under the claim's storage retry.
     A note leaves it closed, and most completions decide note or turn only when they run
@@ -70,9 +79,9 @@ def reopens_at_claim(authority, ref, row):
         return True
     if _producer(descriptor['identity']) not in _RESUMING_PRODUCERS:
         return False
-    from gateway.session_viewer_close import watched
-    live = authority.sessions.get(ref.session_id)
-    return (live is not None and watched(live)) or not _archived_by_user(_session_row(authority, ref.session_id))
+# FORK-BEGIN archive-result-claim
+    return not archive_notes(authority, ref.session_id)
+# FORK-END archive-result-claim
 
 
 def _closed_by_user(authority, session_id):
@@ -146,13 +155,22 @@ async def note_if_unviewed(authority, ref, row):
     descriptor = _noted_descriptor(row)
     from gateway.session_viewer_close import watched
     live = authority.sessions.get(ref.session_id)
+# FORK-BEGIN archive-result-native
+    native = row['payload'].get('native_text_v1', {}).get('automation')
+    if native and _producer(native['identity']) in _NOTED_PRODUCERS | _RESUMING_PRODUCERS | {'cron'}:
+        if archive_notes(authority, ref.session_id):
+            descriptor = native
+# FORK-END archive-result-native
     if live is not None and (watched(live) or (descriptor is None and 'local_automation_v1' not in row['payload'])):
         live.unattended_wakes = 0  # someone is watching, or the user sent this: recoveries count afresh
     if descriptor is None:
         return None
     from gateway.session_runtime_workers import tracked_write
-    if (live is None or (watched(live) and _producer(descriptor['identity']) not in _ALWAYS_NOTED)
-            or _wakes_unviewed_parent(authority, ref.session_id, live, descriptor)):
+# FORK-BEGIN archive-result-guard
+    if live is None or (not archive_notes(authority, ref.session_id) and (
+            (watched(live) and _producer(descriptor['identity']) not in _ALWAYS_NOTED)
+            or _wakes_unviewed_parent(authority, ref.session_id, live, descriptor))):
+# FORK-END archive-result-guard
         # The claim left a closed row closed for a note; the turn reopens it as any first turn does, except
         # a Kanban wake's row its claim already reopened, and a finished cron run about to refuse this input.
         from gateway.session_cron import refuses_input

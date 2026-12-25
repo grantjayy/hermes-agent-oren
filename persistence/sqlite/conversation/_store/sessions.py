@@ -942,6 +942,28 @@ def _set_lineage_column_in_transaction(holder: StoreHolder, conn, column: str, s
     ).fetchall()]
 
 
+# FORK-BEGIN archive-result-visibility
+def reveal_result(conn: sqlite3.Connection, session_id: str, text: object) -> None:
+    """Only the first durable write of a reply or note may undo a deliberate archive."""
+    if not isinstance(text, str) or not text.strip() or text.strip() == "(empty)":
+        return
+    if not conn.execute("SELECT 1 FROM sessions WHERE id=? AND archived=1 AND auto_archived=0",
+                        (session_id,)).fetchone():
+        return
+    from gateway.response_filters import is_intentional_silence_response
+    if is_intentional_silence_response(text):
+        return
+    # Admission ownership stays on the root. Visibility and read state span the entire lineage.
+    rows = conn.execute(_LINEAGE_CTE_SQL + """
+        UPDATE sessions SET archived=0, auto_archived=0, last_read_at=0
+        WHERE id IN (SELECT id FROM lineage) RETURNING id, parent_session_id
+        """, (session_id, session_id)).fetchall()
+    parents = dict(rows)
+    root = next(sid for sid, parent in rows if parent not in parents)
+    conn.execute("INSERT OR IGNORE INTO state_meta(key,value) VALUES(?, '1')", ('archive-notes:' + root,))
+
+
+# FORK-END archive-result-visibility
 def set_session_archived(holder: StoreHolder, session_id: str, archived: bool, *, notify: bool = True) -> tuple[bool, tuple[str, ...]]:
     """Soft-hide (or unhide) a session and its compression lineage; messages are kept.
     This is the DELIBERATE archive (user, CLI, API): it clears the ``auto_archived``

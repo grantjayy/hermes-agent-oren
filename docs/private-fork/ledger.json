@@ -525,13 +525,34 @@
       "id": "gateway-human-turn-unarchive",
       "status": "implemented",
       "paths": [
-        "tests/forked/meta/test_gateway_human_turn_unarchive.py"
+        "tests/forked/meta/test_gateway_human_turn_unarchive.py",
+        "tests/forked/meta/test_archived_chat_results.py"
       ],
       "brackets": [
         "gateway/run_turn_prepare.py#gateway-human-turn-unarchive",
         "tests/gateway/test_session_hygiene.py#gateway-human-turn-unarchive",
         "tests/gateway/test_session_hygiene.py#gateway-human-turn-unarchive-hygiene-reads",
-        "tests/gateway/test_session_hygiene.py#gateway-human-turn-unarchive-hygiene-model"
+        "tests/gateway/test_session_hygiene.py#gateway-human-turn-unarchive-hygiene-model",
+        "cron/scheduler_delivery.py#archive-result-discord",
+        "cron/scheduler_delivery.py#archive-result-fire",
+        "gateway/mirror.py#archive-result-origin",
+        "gateway/session_completion_notes.py#archive-result-claim",
+        "gateway/session_completion_notes.py#archive-result-guard",
+        "gateway/session_completion_notes.py#archive-result-native",
+        "gateway/session_completion_notes.py#archive-result-policy",
+        "gateway/session_cron.py#archive-result-local-delivery",
+        "gateway/session_cron.py#archive-result-local-id",
+        "gateway/session_cron.py#archive-result-local-submit",
+        "gateway/session_cron.py#archive-result-local-wake",
+        "gateway/session_queue_batch.py#archive-result-batch",
+        "persistence/sqlite/authority/_admission_store.py#archive-result-person",
+        "persistence/sqlite/authority/_admission_store.py#archive-result-reply",
+        "persistence/sqlite/conversation/_store/detached_results.py#archive-result-note",
+        "persistence/sqlite/conversation/_store/sessions.py#archive-result-visibility",
+        "tests/gateway/test_unviewed_completion_resumes_parent.py#archive-result-close-test",
+        "tests/gateway/test_unviewed_completion_resumes_parent.py#archive-result-closed-test",
+        "tests/gateway/test_unviewed_completion_resumes_parent.py#archive-result-note-test",
+        "tests/gateway/test_unviewed_completion_resumes_parent.py#archive-result-resume-test"
       ]
     },
     {
@@ -996,7 +1017,8 @@
     "tests/forked/meta/test_kanban_worker_reaping.py": "kanban-worker-reaping",
     "gateway/command_scope.py": "agent-command-memory-limit",
     "tests/forked/meta/test_agent_command_memory_limit.py": "agent-command-memory-limit",
-    "tests/forked/meta/test_webhook_reply_reopen.py": "webhook-reply-reopen"
+    "tests/forked/meta/test_webhook_reply_reopen.py": "webhook-reply-reopen",
+    "tests/forked/meta/test_archived_chat_results.py": "gateway-human-turn-unarchive"
   },
   "deletions": {},
   "external": {
@@ -1489,7 +1511,20 @@
     "terminal_backends/process_registry_checkpoint.py#agent-command-memory-limit-checkpoint": "                and (_exit_path(log).exists() or self._detached_host_fate(\n                    entry.get(\"pid\"), entry.get(\"host_start_time\")) == \"running\")]\n",
     "tools/code_kernel.py#agent-command-memory-limit-kernel-idle": "    return [_REGISTRY.pop_lost(k, \"idle\") for k in list(_KERNELS)\n",
     "tools/code_kernel.py#agent-command-memory-limit-kernel-died": "            lost_why = \"died\"\n",
-    "tools/code_kernel.py#agent-command-memory-limit-kernel-evicted": "        expired.extend(_REGISTRY.pop_lost(k, \"evicted\") for k in by_age[: max(0, len(unpinned) - cap)])\n"
+    "tools/code_kernel.py#agent-command-memory-limit-kernel-evicted": "        expired.extend(_REGISTRY.pop_lost(k, \"evicted\") for k in by_age[: max(0, len(unpinned) - cap)])\n",
+    "cron/scheduler_delivery.py#archive-result-discord": "    \"\"\"Best-effort mirror of a cron delivery into the origin chat's session. No-op unless\n    ``enabled`` (caller resolves it, scoped to the origin target). Rides the same\n    ``mirror_to_session`` path as ``send_message``, passing ``user_id`` so user-isolated group\n    chats resolve to the scheduling member. All failures swallowed \u2014 a successful delivery must\n    never be reported failed because the mirror broke.\"\"\"\n    if not enabled:\n        return\n    text = (mirror_text or \"\").strip()\n    if not text:\n        return\n    try:\n        from gateway.mirror import mirror_to_session\n        # The brief is not the agent speaking; an assistant-role mirror lands as assistant\u2192assistant after\n        # the agent's last turn and breaks strict alternation (issue #2221, the exact failure #2313\n        # removed). A user-role turn collapses safely via repair_message_sequence's consecutive-user merge\n        # on every provider, and the prefix preserves the \"this came from cron\" context that the dropped\n        # SQLite mirror metadata would otherwise lose on replay.\n        ok = mirror_to_session(\n            platform_name, str(chat_id), _cron_mirror_message(job, text),\n            source_label=\"cron\", thread_id=thread_id, user_id=user_id, role=\"user\")\n",
+    "cron/scheduler_delivery.py#archive-result-fire": "                                                cleaned_delivery_content, diagnostic=for_failure)\n",
+    "gateway/session_completion_notes.py#archive-result-claim": "    from gateway.session_viewer_close import watched\n    live = authority.sessions.get(ref.session_id)\n    return (live is not None and watched(live)) or not _archived_by_user(_session_row(authority, ref.session_id))\n",
+    "gateway/session_completion_notes.py#archive-result-guard": "    if (live is None or (watched(live) and _producer(descriptor['identity']) not in _ALWAYS_NOTED)\n            or _wakes_unviewed_parent(authority, ref.session_id, live, descriptor)):\n",
+    "gateway/session_cron.py#archive-result-local-delivery": "def deliver_to_local_chat(home, chat_id, text, *, diagnostic=False):\n",
+    "gateway/session_cron.py#archive-result-local-id": "async def _admit_local_delivery(authority, chat_id, text, metadata):\n",
+    "gateway/session_cron.py#archive-result-local-submit": "            _admit_local_delivery(authority, chat_id, text, metadata), loop).result(timeout=60)\n",
+    "gateway/session_cron.py#archive-result-local-wake": "        return await admit_route_wake(authority.runner, adapter, source, text, 'cron', metadata)\n",
+    "gateway/session_queue_batch.py#archive-result-batch": "            if live.source.platform != Platform.LOCAL or (not watched(live) and _closed_by_user(authority, ref.session_id)):\n",
+    "tests/gateway/test_unviewed_completion_resumes_parent.py#archive-result-close-test": "        assert len(seen) == 2 and len(_notes(authority, target, 'r_closing')) == 1\n",
+    "tests/gateway/test_unviewed_completion_resumes_parent.py#archive-result-closed-test": "        assert bool(row['archived']) is archived\n",
+    "tests/gateway/test_unviewed_completion_resumes_parent.py#archive-result-note-test": "            assert session_row(authority.persistence, target)['archived'], 'the note leaves the chat archived'\n",
+    "tests/gateway/test_unviewed_completion_resumes_parent.py#archive-result-resume-test": "        assert len(seen) == 2 and 'r_reopened' in seen[1][0]\n"
   },
   "bracket_owners": {
     "gateway/run_notifications.py#completion-wake-batches-flush-identity": "completion-wake-batches",
@@ -1855,6 +1890,26 @@
     "gateway/session_managed_worker.py#agent-command-memory-limit-detached-worker-env": "agent-command-memory-limit",
     "gateway/run_bootstrap.py#agent-command-memory-limit-boot": "agent-command-memory-limit",
     "gateway/platforms/webhook_ingress.py#webhook-reply-reopen": "webhook-reply-reopen",
-    "gateway/session_ingress.py#webhook-reply-reopen-claim": "webhook-reply-reopen"
+    "gateway/session_ingress.py#webhook-reply-reopen-claim": "webhook-reply-reopen",
+    "cron/scheduler_delivery.py#archive-result-discord": "gateway-human-turn-unarchive",
+    "cron/scheduler_delivery.py#archive-result-fire": "gateway-human-turn-unarchive",
+    "gateway/mirror.py#archive-result-origin": "gateway-human-turn-unarchive",
+    "gateway/session_completion_notes.py#archive-result-claim": "gateway-human-turn-unarchive",
+    "gateway/session_completion_notes.py#archive-result-guard": "gateway-human-turn-unarchive",
+    "gateway/session_completion_notes.py#archive-result-native": "gateway-human-turn-unarchive",
+    "gateway/session_completion_notes.py#archive-result-policy": "gateway-human-turn-unarchive",
+    "gateway/session_cron.py#archive-result-local-delivery": "gateway-human-turn-unarchive",
+    "gateway/session_cron.py#archive-result-local-id": "gateway-human-turn-unarchive",
+    "gateway/session_cron.py#archive-result-local-submit": "gateway-human-turn-unarchive",
+    "gateway/session_cron.py#archive-result-local-wake": "gateway-human-turn-unarchive",
+    "gateway/session_queue_batch.py#archive-result-batch": "gateway-human-turn-unarchive",
+    "persistence/sqlite/authority/_admission_store.py#archive-result-person": "gateway-human-turn-unarchive",
+    "persistence/sqlite/authority/_admission_store.py#archive-result-reply": "gateway-human-turn-unarchive",
+    "persistence/sqlite/conversation/_store/detached_results.py#archive-result-note": "gateway-human-turn-unarchive",
+    "persistence/sqlite/conversation/_store/sessions.py#archive-result-visibility": "gateway-human-turn-unarchive",
+    "tests/gateway/test_unviewed_completion_resumes_parent.py#archive-result-close-test": "gateway-human-turn-unarchive",
+    "tests/gateway/test_unviewed_completion_resumes_parent.py#archive-result-closed-test": "gateway-human-turn-unarchive",
+    "tests/gateway/test_unviewed_completion_resumes_parent.py#archive-result-note-test": "gateway-human-turn-unarchive",
+    "tests/gateway/test_unviewed_completion_resumes_parent.py#archive-result-resume-test": "gateway-human-turn-unarchive"
   }
 }

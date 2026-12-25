@@ -1056,9 +1056,10 @@ async def _claimed_rows(authority, row):
 
 
 def _closed_unwatched(authority, ref):
-    from gateway.session_completion_notes import _closed_by_user
+    from gateway.session_completion_notes import _closed_by_user, archive_notes
     live = authority.sessions.get(ref.session_id)
-    return live is not None and not live.subscribers and _closed_by_user(authority, ref.session_id)
+    return (live is not None and not live.subscribers and _closed_by_user(authority, ref.session_id)
+            and not archive_notes(authority, ref.session_id))
 
 
 async def _note(authority, ref, row, notes):

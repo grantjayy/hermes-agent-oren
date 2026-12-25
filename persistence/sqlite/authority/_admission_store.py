@@ -142,6 +142,11 @@ def admit_session_input(holder, *, epoch: int, principal_id: str, session_id: st
                 add_held(conn, session_id, (request_id,))
 # FORK-END completion-wake-batches-carry-inherit-hold
         kept = resumes_hold and resume_hold(conn, session_id)
+# FORK-BEGIN archive-result-person
+        # Only a fresh human submission releases the note policy, not an attach or an exact replay.
+        if resumes_hold or (principal_id.startswith('messaging:') and 'native_text_v1' in payload):
+            _delete_meta(conn, 'archive-notes:' + session_id)
+# FORK-END archive-result-person
         if hold_result is not None:  # ``kept`` is the fence's decision: an empty stored hold says nothing of it
             hold_result.held, hold_result.kept = request_id in held_requests(conn, session_id), kept
         admission_id = uuid.uuid4().hex
@@ -362,6 +367,13 @@ def _store_result(conn, row, result) -> None:
     encoded = _json(encode_result(compact_result(result, user_message=json.loads(row['payload_json']).get('text'))))
     conn.execute('INSERT INTO state_meta(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value',
                  (RESULT_PREFIX + row['admission_id'], _sqlite_text(encoded)))
+# FORK-BEGIN archive-result-reply
+    from ..conversation._store.sessions import reveal_result
+    reply = result.get('result')
+    if (isinstance(reply, Mapping) and 'cron_result' not in reply and not reply.get('silenced')
+            and not reply.get('failed') and not reply.get('interrupted') and not reply.get('_notification_reply_muted')):
+        reveal_result(conn, row['target_session_id'], reply.get('final_response'))
+# FORK-END archive-result-reply
 
 
 def _current_claim(conn, epoch: int, admission_id: str, generation: int):

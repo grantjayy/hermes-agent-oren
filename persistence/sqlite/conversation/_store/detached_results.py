@@ -111,6 +111,12 @@ def _append_detached_result(holder: StoreHolder, session_id: str, content: str, 
         _check_transcript_write_guards(holder, conn, session_id, None, reject_active_turn_lease=True)
         msg_id = conn.execute(_INSERT_MESSAGE_SQL, row).lastrowid
         _bump_session_counters(conn, session_id, 1, 0, unit=True)
+# FORK-BEGIN archive-result-note
+        if (display_kind not in ('hidden', 'plugin_card') and not metadata.get('delivery_notice')
+                and metadata.get('notification_category') != 'diagnostic'):
+            from .sessions import reveal_result
+            reveal_result(conn, session_id, content)
+# FORK-END archive-result-note
         return msg_id
 
     return holder._execute_write(_do, patience_s=holder._TRANSCRIPT_WRITE_PATIENCE_S)

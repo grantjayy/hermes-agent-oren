@@ -217,26 +217,23 @@ def _maybe_mirror_cron_delivery(
     job: dict, platform_name: str, chat_id: str, mirror_text: str, thread_id: Optional[str] = None,
     user_id: Optional[str] = None, *, enabled: bool = False,
 ) -> None:
-    """Best-effort mirror of a cron delivery into the origin chat's session. No-op unless
-    ``enabled`` (caller resolves it, scoped to the origin target). Rides the same
-    ``mirror_to_session`` path as ``send_message``, passing ``user_id`` so user-isolated group
-    chats resolve to the scheduling member. All failures swallowed — a successful delivery must
-    never be reported failed because the mirror broke."""
-    if not enabled:
-        return
-    text = (mirror_text or "").strip()
-    if not text:
+# FORK-BEGIN archive-result-discord
+    """Mirror an opted-in brief or file a delivered Discord result in its archived origin."""
+    if not (text := (mirror_text or "").strip()):
         return
     try:
-        from gateway.mirror import mirror_to_session
-        # The brief is not the agent speaking; an assistant-role mirror lands as assistant→assistant after
-        # the agent's last turn and breaks strict alternation (issue #2221, the exact failure #2313
-        # removed). A user-role turn collapses safely via repair_message_sequence's consecutive-user merge
-        # on every provider, and the prefix preserves the "this came from cron" context that the dropped
-        # SQLite mirror metadata would otherwise lose on replay.
-        ok = mirror_to_session(
-            platform_name, str(chat_id), _cron_mirror_message(job, text),
-            source_label="cron", thread_id=thread_id, user_id=user_id, role="user")
+        from gateway.mirror import mirror_to_session, record_discord_result
+        if (platform_name == "discord" and job.get("execution_id")
+                and _target_matches_origin(_resolve_origin(job) or {}, platform_name, chat_id, thread_id)):
+            record_discord_result(str(chat_id), thread_id, user_id, job["execution_id"], text,
+                                  _cron_mirror_message(job, text), enabled=enabled)
+            return
+        if not enabled:
+            return
+        # A cron brief is context, not the agent speaking: preserve role alternation (#2221).
+        ok = mirror_to_session(platform_name, str(chat_id), _cron_mirror_message(job, text),
+                               source_label="cron", thread_id=thread_id, user_id=user_id, role="user")
+# FORK-END archive-result-discord
         if ok:
             logger.info(
                 "Job '%s': mirrored delivery into %s:%s session transcript",
@@ -1956,7 +1953,10 @@ def _deliver_result(
             from gateway.session_cron import deliver_to_local_chat
             from hermes_constants import get_hermes_home
             local_error = deliver_to_local_chat(get_hermes_home(), target["chat_id"],
-                                                cleaned_delivery_content, diagnostic=for_failure)
+# FORK-BEGIN archive-result-fire
+                                                cleaned_delivery_content, diagnostic=for_failure,
+                                                execution_id=job.get("execution_id"))
+# FORK-END archive-result-fire
             delivery_errors.extend([local_error] if local_error else [])
             reached += not local_error
             continue
