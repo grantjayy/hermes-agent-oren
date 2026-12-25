@@ -440,7 +440,7 @@
     },
     {
       "id": "session-watch-journal-read",
-      "outcome": "After a change to a profile's chats, the desktop change watcher reads only the chats that the change journal names, instead of every tracked chat, and sends a notice that names every chat that was written or deleted. When the journal cannot vouch for the rest, a bulk change arrives, or the store may have crossed the tracked window's size, it reads the whole window as before, with the same full refresh. In a store larger than the window, a notice no longer names chats that only moved into the window. When notices are sent does not change. Retire when upstream's watcher reads only the journaled chats.",
+      "outcome": "After a change to a profile's chats, the desktop change watcher reads only the chats that the change journal names and those whose branch marker changed, which no journal entry records, instead of every tracked chat. Its notice names every one of them that was written or deleted. When that cannot vouch for the rest, a bulk change arrives, or the store crosses the tracked window's size, it reads the whole window as before, with the same full refresh. In a store larger than the window, a notice from the journal names no chat that only moved into the window. When notices are sent does not change. Retire when upstream's watcher reads only the journaled chats.",
       "mode": "core",
       "tests": [
         "tests/forked/meta/test_session_watch_journal_read.py"
