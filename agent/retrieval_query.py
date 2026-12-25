@@ -53,6 +53,30 @@ def eligible_consumers(agent: Any) -> frozenset[str]:
     return frozenset(consumers)
 
 
+def begin_shared_recall(agent: Any, query: RetrievalQuery | None) -> None:
+    """Let external memory start this turn's recall while the ``pre_llm_call`` hooks run.
+
+    Optional for a provider (``begin_recall``). ``MemoryManager.prefetch_all`` still collects the result
+    in its usual place, so this applies the gates of that call and starts nothing it would refuse.
+    """
+    from agent.memory_manager import _redact_for_provider
+
+    manager = getattr(agent, "_memory_manager", None)
+    if query is None or manager is None:
+        return
+    starts = [begin for provider in manager.providers if callable(begin := getattr(provider, "begin_recall", None))]
+    if not starts or manager._fork_turn_hooks_suppressed() or not manager._owner_allows("prefetch"):
+        return
+    # prefetch_all sends a cleaned message, and a provider then refuses the shared query.
+    if _redact_for_provider(manager._strip_skill_scaffolding(query.original)) != query.original:
+        return
+    for begin in starts:
+        try:
+            begin(query)
+        except Exception as error:
+            logger.warning("early memory recall failed to start: %s", type(error).__name__)
+
+
 def authored_exchanges(
     messages: list[Any], current_turn_user_idx: int, *, limit: int = AUTHORED_EXCHANGE_LIMIT,
 ) -> tuple[list[dict[str, str]], str]:

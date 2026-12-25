@@ -512,6 +512,72 @@ def test_turn_context_dispatches_shared_query_to_pre_llm_and_memory(
     assert pre_payload["is_user_turn"] is True
 
 
+class _EarlyRecallProvider(_RecordingProvider):
+    def begin_recall(self, query: object) -> None:
+        self.events.append(("begin", query))
+
+
+@pytest.mark.parametrize(
+    ("message", "agent_context", "starts"),
+    [
+        ("retrieve this", "primary", True),
+        ("retrieve this", "subagent", False),
+        ("open https://files.invalid/report?access_token=fixture-only here", "primary", False),
+    ],
+)
+def test_memory_recall_starts_before_the_hooks_only_when_prefetch_would_run_it(
+    monkeypatch: pytest.MonkeyPatch, message: str, agent_context: str, starts: bool,
+) -> None:
+    from agent.memory_manager import MemoryManager
+    from tests.agent.test_turn_context import _build
+
+    events: list[tuple[str, object]] = []
+    memory = MemoryManager()
+    memory.add_provider(_EarlyRecallProvider(events))
+    memory._agent_context = agent_context
+    agent = _chain_agent(memory, events)
+    _install_chain_manager(
+        monkeypatch,
+        lambda **payload: {
+            "session_id": "sess-1", "turn_id": str(payload["turn_id"]),
+            "query": "resolved", "diagnostic": "expanded",
+        },
+        lambda **payload: events.append(("pre-llm", payload["retrieval_query"])),
+    )
+    _build(agent, user_message=message, ra=lambda: types.SimpleNamespace(
+        _set_interrupt=lambda _value, _thread_id, **_kwargs: None))
+
+    names = [name for name, _value in events]
+    assert names[:2] == (["begin", "pre-llm"] if starts else names[:2])
+    assert ("begin" in names) is starts
+    if starts:
+        assert events[0][1] is events[1][1]
+        assert names == ["begin", "pre-llm", "memory-start", "prefetch"]
+
+
+def test_failed_early_recall_start_leaves_the_turn_intact(monkeypatch: pytest.MonkeyPatch) -> None:
+    from agent.memory_manager import MemoryManager
+
+    class Broken(_RecordingProvider):
+        def begin_recall(self, query: object) -> None:
+            raise RuntimeError("no slot")
+
+    events: list[tuple[str, object]] = []
+    memory = MemoryManager()
+    memory.add_provider(Broken(events))
+    agent = _chain_agent(memory, events)
+    _install_chain_manager(
+        monkeypatch,
+        lambda **payload: {
+            "session_id": "sess-1", "turn_id": str(payload["turn_id"]),
+            "query": "resolved", "diagnostic": "expanded",
+        },
+        lambda **_payload: None,
+    )
+    _run_chain(agent)
+    assert [name for name, _value in events] == ["memory-start", "prefetch"]
+
+
 def test_turn_context_without_expansion_keeps_native_narrow_memory_call(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

@@ -49,7 +49,9 @@ from tools.connectors.data_use import record_data_use
 from agent.usage_anchor import anchored_context_tokens, restore_usage_anchor
 from agent.turn_author import parse_turn_author
 # FORK-BEGIN retrieval-imports
-from agent.retrieval_query import RetrievalQuery, expand_for_turn, is_human_turn, eligible_consumers
+from agent.retrieval_query import (
+    RetrievalQuery, begin_shared_recall, eligible_consumers, expand_for_turn, is_human_turn
+)
 # FORK-END retrieval-imports
 
 logger = logging.getLogger(__name__)
@@ -1694,6 +1696,7 @@ def build_turn_context(
         messages=messages, current_turn_user_idx=current_turn_user_idx,
         sidecar_possible=sidecar_possible, consumers=eligible_consumers(agent),
     )
+    begin_shared_recall(agent, retrieval_query)
 # FORK-END retrieval-turn-expand
     _blocks: list[str] = []
     plugin_user_context = _collect_pre_llm_call_context(
