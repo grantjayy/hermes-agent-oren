@@ -1534,6 +1534,9 @@ def test_filename_discovery_lists_matching_directories_and_pages_exactly(local_o
         (tmp_path / name).mkdir(parents=True)
     for name in ("d-hit", "skip/e-hit"):
         (tmp_path / name).write_text("x\n", encoding="utf-8")
+    # With several threads, ripgrep can list the two files in another order on each call.
+    (tmp_path / "ripgreprc").write_text("--threads=1\n", encoding="utf-8")
+    monkeypatch.setenv("RIPGREP_CONFIG_PATH", str(tmp_path / "ripgreprc"))
     whole = owner.search("*-hit", path=str(tmp_path), target="files", limit=50)
     monkeypatch.setattr(owner.shell, "run", lambda *_a, **_k: pytest.fail("shell spawned"))
     pages = [owner.search("*-hit", path=str(tmp_path), target="files", limit=2, offset=n) for n in (0, 2, 4)]
