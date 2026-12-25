@@ -927,6 +927,28 @@
         "gateway/platforms/webhook_ingress.py#webhook-reply-reopen",
         "gateway/session_ingress.py#webhook-reply-reopen-claim"
       ]
+    },
+    {
+      "id": "newest-session-search",
+      "status": "implemented",
+      "paths": [
+        "persistence/sqlite/conversation/_store/newest_search.py",
+        "tests/forked/meta/test_newest_session_search.py"
+      ],
+      "brackets": [
+        "persistence/sqlite/conversation/_store/search.py#newest-session-search-import",
+        "persistence/sqlite/conversation/_store/search.py#newest-session-search"
+      ]
+    },
+    {
+      "id": "kanban-idle-board-count",
+      "status": "implemented",
+      "paths": [
+        "tests/forked/meta/test_kanban_idle_board_count.py"
+      ],
+      "brackets": [
+        "hermes_cli/kanban_db_dispatch.py#kanban-idle-board-count"
+      ]
     }
   ],
   "files": {
@@ -1018,7 +1040,10 @@
     "gateway/command_scope.py": "agent-command-memory-limit",
     "tests/forked/meta/test_agent_command_memory_limit.py": "agent-command-memory-limit",
     "tests/forked/meta/test_webhook_reply_reopen.py": "webhook-reply-reopen",
-    "tests/forked/meta/test_archived_chat_results.py": "gateway-human-turn-unarchive"
+    "tests/forked/meta/test_archived_chat_results.py": "gateway-human-turn-unarchive",
+    "persistence/sqlite/conversation/_store/newest_search.py": "newest-session-search",
+    "tests/forked/meta/test_newest_session_search.py": "newest-session-search",
+    "tests/forked/meta/test_kanban_idle_board_count.py": "kanban-idle-board-count"
   },
   "deletions": {},
   "external": {
@@ -1910,6 +1935,9 @@
     "tests/gateway/test_unviewed_completion_resumes_parent.py#archive-result-close-test": "gateway-human-turn-unarchive",
     "tests/gateway/test_unviewed_completion_resumes_parent.py#archive-result-closed-test": "gateway-human-turn-unarchive",
     "tests/gateway/test_unviewed_completion_resumes_parent.py#archive-result-note-test": "gateway-human-turn-unarchive",
-    "tests/gateway/test_unviewed_completion_resumes_parent.py#archive-result-resume-test": "gateway-human-turn-unarchive"
+    "tests/gateway/test_unviewed_completion_resumes_parent.py#archive-result-resume-test": "gateway-human-turn-unarchive",
+    "persistence/sqlite/conversation/_store/search.py#newest-session-search-import": "newest-session-search",
+    "persistence/sqlite/conversation/_store/search.py#newest-session-search": "newest-session-search",
+    "hermes_cli/kanban_db_dispatch.py#kanban-idle-board-count": "kanban-idle-board-count"
   }
 }
