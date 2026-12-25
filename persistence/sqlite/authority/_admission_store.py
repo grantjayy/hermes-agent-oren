@@ -371,7 +371,7 @@ def _store_result(conn, row, result) -> None:
     from ..conversation._store.sessions import reveal_result
     reply = result.get('result')
     if (isinstance(reply, Mapping) and 'cron_result' not in reply and not reply.get('silenced')
-            and not reply.get('failed') and not reply.get('interrupted') and not reply.get('_notification_reply_muted')):
+            and not reply.get('interrupted') and not reply.get('_notification_reply_muted')):
         reveal_result(conn, row['target_session_id'], reply.get('final_response'))
 # FORK-END archive-result-reply
 

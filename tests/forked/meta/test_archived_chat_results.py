@@ -155,6 +155,22 @@ async def test_only_a_final_reply_returns_the_chat(tmp_path, monkeypatch, surfac
         close_stores_under(tmp_path)
 
 
+async def test_a_failed_turn_with_an_error_to_read_returns_the_chat(tmp_path, monkeypatch):
+    runner, authority, ref, _ = await _local(tmp_path, monkeypatch)
+    store, live = authority.persistence, authority.sessions[ref.session_id]
+    try:
+        monkeypatch.setattr(runner, '_run_agent', AsyncMock(return_value={
+            'final_response': 'The provider refused the request.', 'messages': [], 'api_calls': 1, 'tools': [],
+            'failed': True, 'completed': False, 'error': 'refused', 'session_id': ref.session_id}))
+        archive(store, ref.session_id)
+        assert await admit_route_wake(runner, runner._adapter_for_source(live.source), live.source, 'check',
+                                      'plugin', request_id='wake')
+        await authority._drain(ref)
+        returned(store, ref.session_id)
+    finally:
+        close_stores_under(tmp_path)
+
+
 async def test_archive_during_a_human_turn(tmp_path, monkeypatch):
     runner, authority, ref, actor = await _local(tmp_path, monkeypatch)
     store = authority.persistence
@@ -172,8 +188,9 @@ async def test_archive_during_a_human_turn(tmp_path, monkeypatch):
         close_stores_under(tmp_path)
 
 
+@pytest.mark.parametrize('failed', [False, True])
 @pytest.mark.parametrize('surface', ['local', 'discord'])
-async def test_cron_delivery_and_retry(tmp_path, monkeypatch, surface):
+async def test_cron_delivery_and_retry(tmp_path, monkeypatch, surface, failed):
     if surface == 'discord':
         authority, ref, target, _, _ = await discord(tmp_path, monkeypatch)
         origin = {'platform': 'discord', 'chat_id': '42', 'user_id': '42'}
@@ -192,7 +209,7 @@ async def test_cron_delivery_and_retry(tmp_path, monkeypatch, surface):
         store = authority.persistence
         async def fire(execution):
             job = {'id': 'job', 'execution_id': execution, 'deliver': 'origin', 'origin': origin}
-            assert await asyncio.to_thread(_deliver_result, job, 'daily report') is None
+            assert await asyncio.to_thread(_deliver_result, job, 'daily report', for_failure=failed) is None
             await authority._drain(ref)
 
         archive(store, target)

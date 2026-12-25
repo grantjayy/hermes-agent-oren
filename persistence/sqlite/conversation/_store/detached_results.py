@@ -112,8 +112,11 @@ def _append_detached_result(holder: StoreHolder, session_id: str, content: str, 
         msg_id = conn.execute(_INSERT_MESSAGE_SQL, row).lastrowid
         _bump_session_counters(conn, session_id, 1, 0, unit=True)
 # FORK-BEGIN archive-result-note
+        import json
+        # An early diagnostic is progress. A failed cron run is that run's only result.
         if (display_kind not in ('hidden', 'plugin_card') and not metadata.get('delivery_notice')
-                and metadata.get('notification_category') != 'diagnostic'):
+                and (metadata.get('notification_category') != 'diagnostic'
+                     or any(json.loads(identity)[0] == 'cron' for identity in metadata.get('completion_note', ())))):
             from .sessions import reveal_result
             reveal_result(conn, session_id, content)
 # FORK-END archive-result-note
