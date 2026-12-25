@@ -928,6 +928,28 @@
       "brackets": [
         "hermes_cli/kanban_db_dispatch.py#kanban-idle-board-count"
       ]
+    },
+    {
+      "id": "messages-only-page",
+      "status": "implemented",
+      "paths": [
+        "hermes_cli/web_routers/_conversation.py",
+        "tests/forked/meta/test_messages_only_page.py"
+      ],
+      "brackets": [
+        "apps/docs/content/en/user-guide/features/web-dashboard.md#messages-only-page-docs",
+        "hermes_cli/web_routers/sessions.py#messages-only-page-import",
+        "hermes_cli/web_routers/sessions.py#messages-only-page-rows",
+        "hermes_cli/web_routers/sessions.py#messages-only-page-parameter",
+        "hermes_cli/web_routers/sessions.py#messages-only-page-read",
+        "hermes_cli/web_routers/sessions.py#messages-only-page-projected",
+        "hermes_cli/web_routers/sessions.py#messages-only-page-start",
+        "hermes_cli/web_routers/sessions.py#messages-only-page-tool-calls",
+        "persistence/sqlite/conversation/_store/messages.py#messages-only-page-seek",
+        "tests/hermes_cli/test_session_cursor_paging.py#messages-only-page-seek-test",
+        "tests/hermes_cli/test_session_cursor_paging.py#messages-only-page-seek-statement",
+        "tests/hermes_cli/test_session_cursor_paging.py#messages-only-page-seek-plan"
+      ]
     }
   ],
   "files": {
@@ -1021,7 +1043,9 @@
     "tests/forked/meta/test_webhook_reply_reopen.py": "webhook-reply-reopen",
     "persistence/sqlite/conversation/_store/newest_search.py": "newest-session-search",
     "tests/forked/meta/test_newest_session_search.py": "newest-session-search",
-    "tests/forked/meta/test_kanban_idle_board_count.py": "kanban-idle-board-count"
+    "tests/forked/meta/test_kanban_idle_board_count.py": "kanban-idle-board-count",
+    "hermes_cli/web_routers/_conversation.py": "messages-only-page",
+    "tests/forked/meta/test_messages_only_page.py": "messages-only-page"
   },
   "deletions": {},
   "external": {
@@ -1514,7 +1538,13 @@
     "terminal_backends/process_registry_checkpoint.py#agent-command-memory-limit-checkpoint": "                and (_exit_path(log).exists() or self._detached_host_fate(\n                    entry.get(\"pid\"), entry.get(\"host_start_time\")) == \"running\")]\n",
     "tools/code_kernel.py#agent-command-memory-limit-kernel-idle": "    return [_REGISTRY.pop_lost(k, \"idle\") for k in list(_KERNELS)\n",
     "tools/code_kernel.py#agent-command-memory-limit-kernel-died": "            lost_why = \"died\"\n",
-    "tools/code_kernel.py#agent-command-memory-limit-kernel-evicted": "        expired.extend(_REGISTRY.pop_lost(k, \"evicted\") for k in by_age[: max(0, len(unpinned) - cap)])\n"
+    "tools/code_kernel.py#agent-command-memory-limit-kernel-evicted": "        expired.extend(_REGISTRY.pop_lost(k, \"evicted\") for k in by_age[: max(0, len(unpinned) - cap)])\n",
+    "persistence/sqlite/conversation/_store/messages.py#messages-only-page-seek": "    source = \"SELECT display_order, id AS position FROM messages INDEXED BY {} WHERE session_id = ?1 AND (active = 1 OR compacted = 1)\"\n    candidates = source.format(\"idx_messages_session_id\") + filters\n    if after is not None and latest:\n        # Seek ordinary slots and include anchors whose forward link crosses the cursor.\n        candidates = (source.format(\"idx_messages_display_page\") + \" AND display_order < ?2\" + filters + \" UNION ALL \"\n                      + source.format(\"idx_messages_session_id\") + \" AND display_order >= ?2\" + filters)\n",
+    "tests/hermes_cli/test_session_cursor_paging.py#messages-only-page-seek-test": "def test_cursor_paging_uses_indexed_seek_on_display_order(cursor_client, monkeypatch):\n    \"\"\"The real SQL statement executed for a before_cursor display read seeks idx_messages_display_page on display_order < ?.\"\"\"\n",
+    "tests/hermes_cli/test_session_cursor_paging.py#messages-only-page-seek-statement": "    page_queries = [stmt for stmt in traced if \"WITH page AS\" in stmt and \"display_order <\" in stmt]\n    assert page_queries, f\"expected keyset display_order query in traced statements: {traced}\"\n",
+    "tests/hermes_cli/test_session_cursor_paging.py#messages-only-page-seek-plan": "    assert any(\"idx_messages_display_page\" in line and \"display_order<\" in line for line in plan_lines), plan_lines\n",
+    "hermes_cli/web_routers/sessions.py#messages-only-page-parameter": "    before_cursor: Optional[str] = None, request: Request = None):  # type: ignore[assignment]  # None when awaited in-process\n",
+    "hermes_cli/web_routers/sessions.py#messages-only-page-projected": "    projected_messages = await _on_transcript_pool(\n        _project_for_display, messages, home=_history_profile_home(profile),\n        inline_images=inline_images)\n"
   },
   "bracket_owners": {
     "gateway/run_notifications.py#completion-wake-batches-flush-identity": "completion-wake-batches",
@@ -1883,6 +1913,18 @@
     "gateway/session_ingress.py#webhook-reply-reopen-claim": "webhook-reply-reopen",
     "persistence/sqlite/conversation/_store/search.py#newest-session-search-import": "newest-session-search",
     "persistence/sqlite/conversation/_store/search.py#newest-session-search": "newest-session-search",
-    "hermes_cli/kanban_db_dispatch.py#kanban-idle-board-count": "kanban-idle-board-count"
+    "hermes_cli/kanban_db_dispatch.py#kanban-idle-board-count": "kanban-idle-board-count",
+    "apps/docs/content/en/user-guide/features/web-dashboard.md#messages-only-page-docs": "messages-only-page",
+    "hermes_cli/web_routers/sessions.py#messages-only-page-import": "messages-only-page",
+    "hermes_cli/web_routers/sessions.py#messages-only-page-rows": "messages-only-page",
+    "hermes_cli/web_routers/sessions.py#messages-only-page-parameter": "messages-only-page",
+    "hermes_cli/web_routers/sessions.py#messages-only-page-read": "messages-only-page",
+    "hermes_cli/web_routers/sessions.py#messages-only-page-projected": "messages-only-page",
+    "hermes_cli/web_routers/sessions.py#messages-only-page-start": "messages-only-page",
+    "hermes_cli/web_routers/sessions.py#messages-only-page-tool-calls": "messages-only-page",
+    "persistence/sqlite/conversation/_store/messages.py#messages-only-page-seek": "messages-only-page",
+    "tests/hermes_cli/test_session_cursor_paging.py#messages-only-page-seek-test": "messages-only-page",
+    "tests/hermes_cli/test_session_cursor_paging.py#messages-only-page-seek-statement": "messages-only-page",
+    "tests/hermes_cli/test_session_cursor_paging.py#messages-only-page-seek-plan": "messages-only-page"
   }
 }
