@@ -113,48 +113,6 @@ def _read_session_window(
         return None
 
 
-# FORK-BEGIN session-watch-journal-read
-def _read_journaled_window(before: ProfileSessionSig | None, after: ProfileSessionSig | None) -> SessionChangeWindow | None:
-    """The baseline of *before* with only the changed rows read again, or ``None`` when that cannot vouch for the rest.
-
-    The journal names the changed rows. Both sides need a trigger-kept revision of the same file: while a trigger is
-    being replaced, a write can miss the journal. The marks add what no trigger watches.
-    """
-    if before is None or after is None or before.fingerprints is None or before.db_identity != after.db_identity:
-        return None
-    cookie = _revision_cookie(before.sig)
-    if cookie is None or cookie != _revision_cookie(after.sig):
-        return None
-    # Read before the rows: a write in between shows up as a difference again at the next poll.
-    marks = _read_watch_marks(after.db_path)
-    if marks is None or (marks[0] > MAX_TRACKED_ROWS) != before.truncated:
-        return None  # crossing the window size needs the full refresh of the full read
-    known = {sid for sid, fp in before.fingerprints.items() if fp.is_branch}
-    rebranched = {sid for sid in known ^ marks[1] if sid in before.fingerprints}
-    # A window of no rows leaves exactly the named and the journaled sessions, as the ones outside it.
-    delta = _read_session_window(after.db_path, rebranched, before.revision, max_rows=0)
-    if delta is None or delta.touched is None or delta.outside is None:
-        return None
-    rows = {sid: fp for sid, fp in before.fingerprints.items() if sid not in delta.touched}
-    rows.update(delta.outside)
-    # As in a full read, only a store larger than the window names deletions that its baseline never held.
-    return SessionChangeWindow(rows, {}, before.truncated, delta.revision, delta.touched if before.truncated else None)
-
-
-def _read_watch_marks(db_path: Path | None) -> tuple[int, frozenset[str]] | None:
-    if db_path is None or not db_path.is_file():
-        return None
-    from persistence_assembly import open_persistence_reader
-
-    try:
-        with open_persistence_reader(db_path, patience_s=0.05, record_init_error=False) as store:
-            read = getattr(store.maintenance, "session_watch_marks", None)  # only the SQLite store has it
-            return None if read is None else read(busy_timeout_s=0.05)
-    except (PersistenceError, UntrackableConnectionError, OSError, ValueError, ConfigBackendUnavailable):
-        return None  # as in ``_read_session_window``
-
-
-# FORK-END session-watch-journal-read
 def _is_mtime_fallback(sig: Any) -> bool:
     return isinstance(sig, tuple) and len(sig) >= 1 and sig[0] == _MTIME_FALLBACK_TAG
 
@@ -255,11 +213,10 @@ def diff_profile_sessions(
     crosses the window size, or too many rows left the window, this falls back to a full refresh.
     """
     before_fps = before.fingerprints if before is not None else None
-# FORK-BEGIN session-watch-journal-read-call
-    window = _read_journaled_window(before, after)
-    if window is None and after is not None:
-        window = _read_session_window(after.db_path, before_fps or (), before.revision if before is not None else None)
-# FORK-END session-watch-journal-read-call
+    window = (
+        _read_session_window(after.db_path, before_fps or (), before.revision if before is not None else None)
+        if after is not None else None
+    )
     if after is not None:
         after.fingerprints = None if window is None else window.rows
         after.revision = None if window is None else window.revision

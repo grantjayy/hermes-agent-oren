@@ -39,6 +39,9 @@ from ..conversation._store.sessions import _cwd_prefix_clause, _set_lineage_colu
 from ..conversation._store.sql_common import _CONTINUATION_EDGE_SQL, _not_pinned_sql
 from ..conversation._store.write_guards import _guarded_ids, _write_guards_reject
 from ..gateway._routes import _sql_session_last_active
+# FORK-BEGIN session-fingerprint-reuse-import
+from .fingerprint_reuse import reused_fingerprints
+# FORK-END session-fingerprint-reuse-import
 from ._portability import SessionPortability
 from ._retirement import prune_retired_tombstones
 from ._settled_results import compact_settled_results, settled_results_due
@@ -775,19 +778,6 @@ class SQLiteSessionMaintenance(SessionPortability):
                 if own_snapshot and conn.in_transaction:
                     conn.rollback()
 
-# FORK-BEGIN session-watch-journal-read-marks
-    def session_watch_marks(self, *, busy_timeout_s: float = 0.05) -> tuple[int, frozenset[str]]:
-        """What the change journal cannot tell the watcher: how many sessions there are, and which are branches, the
-        one part of a fingerprint that no revision trigger watches."""
-        with translated(), self._store.holder()._read_ctx_with_timeout(busy_timeout_s) as conn:
-            total = conn.execute("SELECT COUNT(*) FROM sessions").fetchone()[0]
-            if not any(row[1] == "model_config" for row in conn.execute("PRAGMA table_info(sessions)")):
-                return total, frozenset()
-            return total, frozenset(row[0] for row in conn.execute(
-                "SELECT id FROM sessions WHERE CASE WHEN json_valid(model_config) "
-                "THEN json_extract(model_config, '$._branched_from') IS NOT NULL ELSE 0 END"))
-
-# FORK-END session-watch-journal-read-marks
     def retained_tree_is_live(self, worktree_path: str, *, pending_only: bool = False) -> bool:
         inside = _inside_tree(worktree_path)
         with translated(), self._store.holder()._read_ctx_with_timeout(_WORKTREE_READ_BUSY_S) as conn:
@@ -856,13 +846,17 @@ def _change_window(
     # Index-only existence probe at OFFSET max_rows: does the table outgrow the window?
     if conn.execute("SELECT 1 FROM sessions LIMIT 1 OFFSET ?", (max_rows,)).fetchone() is None:
         return SessionChangeWindow(
-            session_fingerprints(tuples.execute(f"SELECT {columns} FROM sessions"), fields, branch_idx=branch_idx),
+# FORK-BEGIN session-fingerprint-reuse-store
+            reused_fingerprints(conn, tuples.execute(f"SELECT {columns} FROM sessions"), fields, branch_idx=branch_idx),
+# FORK-END session-fingerprint-reuse-store
             {}, False, revision,
         )
     if not {"last_activity_at", "started_at"} <= available:
         return None  # Legacy store without the activity index columns: no stable window to diff.
     # Walks idx_sessions_effective_activity, so only the window's rows are read and hashed.
-    rows = session_fingerprints(tuples.execute(
+# FORK-BEGIN session-fingerprint-reuse-window
+    rows = reused_fingerprints(conn, tuples.execute(
+# FORK-END session-fingerprint-reuse-window
         f"SELECT {columns} FROM sessions ORDER BY COALESCE(last_activity_at, started_at) DESC, started_at DESC LIMIT ?",
         (max_rows,),
     ), fields, branch_idx=branch_idx)
