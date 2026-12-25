@@ -429,6 +429,14 @@
       "tests": [
         "tests/forked/meta/test_webhook_reply_reopen.py"
       ]
+    },
+    {
+      "id": "credential-check-speed",
+      "outcome": "The file tools' credential check gives the same allow or deny answer and message for every path as upstream's check, but resolves only a store's own part of the path below an already resolved Hermes home instead of every store of every profile from the filesystem root, and a search resolves the denylist once per result list and checks each matching file once. Nothing is remembered between calls: a store, link or profile that changes is seen by the next check, and one created while a search runs is still withheld from its results. Backport the per-search denylist of upstream PR 159697, built after the search instead of before it. Retire when upstream main stops resolving every store from the root for each check and each search result, then take upstream implementation without a hybrid.",
+      "mode": "core",
+      "tests": [
+        "tests/forked/meta/test_credential_check_speed.py"
+      ]
     }
   ]
 }
