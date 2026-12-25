@@ -2158,9 +2158,11 @@ def _dispatch_once_locked(
     )
 # FORK-BEGIN kanban-idle-board-count
     if max_in_progress is not None and not _lane_rows(conn, "ready") and not (
-            review_dispatch_enabled() and _lane_rows(conn, "review")):
+            review_dispatch_enabled() and _lane_rows(conn, "review")
+    ) and _memory_pressure_level() not in ("elevated", "critical"):
         # The host-wide cap opens every other board's database. A board with no card to start has no use for it;
-        # a card that arrives after this look waits for the next tick, so nothing starts uncounted.
+        # a card that arrives after this look waits for the next tick, so nothing starts uncounted. Under memory
+        # pressure the count still runs: a full host reports the cap, not the pressure.
         _tick_spawn_budget(conn, result, max_spawn=max_spawn, max_in_progress=None, board=board)
         return result
 # FORK-END kanban-idle-board-count

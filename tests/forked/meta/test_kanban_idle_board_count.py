@@ -65,8 +65,8 @@ def test_a_waiting_review_counts_as_a_card_to_start(counts, monkeypatch, enabled
     assert len(counts) == enabled
 
 
-def test_an_idle_board_still_reports_memory_pressure(counts, monkeypatch):
+@pytest.mark.parametrize("cap, reported", [(1, None), (2, "critical")])
+def test_an_idle_board_reports_memory_pressure_unless_the_host_is_full(counts, monkeypatch, cap, reported):
     monkeypatch.setattr(kbd, "_memory_pressure_level", lambda: "critical")
     with kbc.connect() as conn:
-        assert _tick(conn, [], 2).memory_pressure == "critical"
-    assert counts == []
+        assert _tick(conn, [], cap).memory_pressure == reported
