@@ -863,21 +863,6 @@
       ]
     },
     {
-      "id": "short-mobile-session-list",
-      "status": "implemented",
-      "paths": [
-        "tests/forked/meta/test_short_mobile_session_list.py"
-      ],
-      "brackets": [
-        "hermes_cli/config_defaults.py#short-mobile-session-list-default",
-        "hermes_cli/web_routers/sessions.py#short-mobile-session-list-import",
-        "hermes_cli/web_routers/sessions.py#short-mobile-session-list",
-        "hermes_cli/web_routers/sessions.py#short-mobile-session-list-pass",
-        "hermes_cli/session_listing.py#short-mobile-session-list-scope",
-        "apps/docs/content/en/user-guide/mobile.md#short-mobile-session-list-docs"
-      ]
-    },
-    {
       "id": "agent-command-memory-limit",
       "status": "implemented",
       "paths": [
@@ -1009,7 +994,6 @@
     "tests/forked/meta/test_kanban_intentional_resume.py": "kanban-intentional-resume",
     "tests/forked/meta/test_kanban_role_guidance.py": "kanban-role-guidance",
     "tests/forked/meta/test_kanban_worker_reaping.py": "kanban-worker-reaping",
-    "tests/forked/meta/test_short_mobile_session_list.py": "short-mobile-session-list",
     "gateway/command_scope.py": "agent-command-memory-limit",
     "tests/forked/meta/test_agent_command_memory_limit.py": "agent-command-memory-limit",
     "tests/forked/meta/test_webhook_reply_reopen.py": "webhook-reply-reopen"
@@ -1845,12 +1829,6 @@
     "tools/code_kernel.py#active-kernel-scratch-release": "active-kernel-scratch",
     "tools/code_kernel.py#active-kernel-scratch-sweep": "active-kernel-scratch",
     "tools/code_kernel.py#active-kernel-scratch-sweep-doc": "active-kernel-scratch",
-    "hermes_cli/config_defaults.py#short-mobile-session-list-default": "short-mobile-session-list",
-    "hermes_cli/web_routers/sessions.py#short-mobile-session-list-import": "short-mobile-session-list",
-    "hermes_cli/web_routers/sessions.py#short-mobile-session-list": "short-mobile-session-list",
-    "hermes_cli/web_routers/sessions.py#short-mobile-session-list-pass": "short-mobile-session-list",
-    "hermes_cli/session_listing.py#short-mobile-session-list-scope": "short-mobile-session-list",
-    "apps/docs/content/en/user-guide/mobile.md#short-mobile-session-list-docs": "short-mobile-session-list",
     "terminal_backends/local.py#agent-command-memory-limit-foreground-scope": "agent-command-memory-limit",
     "terminal_backends/local.py#agent-command-memory-limit-local-import": "agent-command-memory-limit",
     "terminal_backends/local.py#agent-command-memory-limit-stop-own": "agent-command-memory-limit",

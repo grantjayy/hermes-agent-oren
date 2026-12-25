@@ -30,21 +30,6 @@ def show_subagent_sessions(hermes_home: str | Path) -> bool:
     return isinstance(sessions_cfg, dict) and is_truthy_value(sessions_cfg.get("show_subagents"))
 
 
-# FORK-BEGIN short-mobile-session-list-scope
-BACKGROUND_RUN_SOURCES = ("cron", "webhook", "msgraph_webhook", "kanban", "oneshot", "tool", "a2a", SUBAGENT_SOURCE)
-
-
-def is_short_list_client(hermes_home: str | Path, user_agent: str) -> bool:
-    """``sessions.short_list_user_agent`` from *hermes_home*'s own config.yaml starts *user_agent*.
-    Anything but a non-empty string means the full list."""
-    from hermes_cli.config_store import ConfigLayer, ConfigStore
-
-    sessions_cfg = ConfigStore.for_home(Path(hermes_home)).read(ConfigLayer.MERGED, readonly=True).get("sessions")
-    prefix = sessions_cfg.get("short_list_user_agent") if isinstance(sessions_cfg, dict) else None
-    return isinstance(prefix, str) and bool(prefix) and user_agent.startswith(prefix)
-
-
-# FORK-END short-mobile-session-list-scope
 def subagent_listing_scope(
     hermes_home: str | Path, *, source: str | None = None, sources: list[str] | None = None,
     exclude_sources: list[str] | None = None,
