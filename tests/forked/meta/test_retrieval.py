@@ -89,12 +89,16 @@ class _InterruptingChainAgent:
         return agent
 
 
-def _run_chain(agent, *, display_kind: str | None = None, ra=None):
+def _run_chain(
+    agent, *, display_kind: str | None = None, ra=None,
+    history: list[dict[str, str]] | None = None,
+):
     from tests.agent.test_turn_context import _build
 
     return _build(
         agent,
         user_message="retrieve this",
+        conversation_history=history,
         persist_user_display_kind=display_kind,
         ra=ra or (lambda: types.SimpleNamespace(
             _set_interrupt=lambda _value, _thread_id, **_kwargs: None
@@ -451,14 +455,18 @@ def test_native_discovery_derives_retrieval_consumer_matrix(
 
         agent = _chain_agent(manager, [])
         agent.valid_tool_names = set(tools)
-        context = _run_chain(agent)
+        # A later turn: the plugin may search a short opening message without a rewrite.
+        _run_chain(agent, history=[
+            {"role": "user", "content": "earlier request"},
+            {"role": "assistant", "content": "earlier answer"},
+        ])
         assert len(auxiliary.calls) == expected_requests
         if expected_requests:
             body = auxiliary.calls[0]["body"]
             assert isinstance(body, dict)
             messages = body["messages"]
             assert isinstance(messages, list)
-            assert json.loads(messages[-1]["content"])["current_intent"] == "retrieve this"
+            assert "retrieve this" in messages[-1]["content"]
         if memory_provider == "hermes-honcho-memory":
             assert sum(path.endswith("/context") for path in honcho_calls) == 2
             assert any(path.endswith("/sessions/fixture/context") for path in honcho_calls)
@@ -1054,9 +1062,10 @@ def test_one_expansion_feeds_honcho_recall_and_skill_recommendations(
 
     assert fork_inputs is not None
     events: list[dict[str, object]] = []
-    expansion_payloads: list[dict[str, object]] = []
+    expansion_requests: list[str] = []
     voyage_requests: list[dict[str, object]] = []
     honcho_queries: list[tuple[str, str]] = []
+    rewritten = "project-ALPHA resolved followup"
 
     def event(kind: str, **details: object) -> None:
         events.append({"kind": kind, **deepcopy(details)})
@@ -1066,13 +1075,12 @@ def test_one_expansion_feeds_honcho_recall_and_skill_recommendations(
         host, path = request.url.host, request.url.path
         if host == "primary.invalid":
             assert isinstance(body, dict)
-            payload = json.loads(body["messages"][-1]["content"])
-            expansion_payloads.append(payload)
-            original = payload["current_intent"]
-            event("expansion", original=original, payload=payload)
+            request_text = body["messages"][-1]["content"]
+            expansion_requests.append(request_text)
+            event("expansion", request=request_text)
             return httpx.Response(200, request=request, json={
                 "id": "rewrite", "object": "chat.completion", "created": 0, "model": "rewrite-model",
-                "choices": [{"index": 0, "message": {"role": "assistant", "content": json.dumps({"query": "project-ALPHA resolved " + original})}, "finish_reason": "stop"}],
+                "choices": [{"index": 0, "message": {"role": "assistant", "content": json.dumps({"query": rewritten})}, "finish_reason": "stop"}],
             })
         if host == "api.voyageai.com":
             assert isinstance(body, dict)
@@ -1161,7 +1169,7 @@ def test_one_expansion_feeds_honcho_recall_and_skill_recommendations(
         raise AssertionError("hermes-skill-resolver never published a snapshot")
     try:
         first = "construct project-ALPHA build fixture"
-        second = "use that project-ALPHA fixture followup"
+        second = "use that project.ALPHA fixture followup"
         notification = "project-ALPHA internal notification"
         before_voyage = len(voyage_requests)
         before_honcho = len(honcho_queries)
@@ -1200,27 +1208,22 @@ def test_one_expansion_feeds_honcho_recall_and_skill_recommendations(
         session_db.close()
         reset_secret_scope(token)
 
-    assert len(expansion_payloads) == 2
-    assert expansion_payloads[0]["current_intent"] == first
-    assert expansion_payloads[0]["completed_history"] == []
-    planning = expansion_payloads[0]["planning_evidence"]
-    assert planning["status"] == "ready"
-    assert "offline fixtures only, not live inference" in json.dumps(planning)
-    assert any(hit["session_id"] == "prior-planning" for hit in planning["hits"])
-    assert expansion_payloads[1]["current_intent"] == second
-    assert expansion_payloads[1]["completed_history"] == [{"user": first, "assistant": "acknowledged"}]
-    assert all("<memory-context>" not in json.dumps(payload) for payload in expansion_payloads)
-    assert all("relevant_skills" not in json.dumps(payload) for payload in expansion_payloads)
+    # The opening message is searched as written. The follow-up needs the one model request.
+    assert len(expansion_requests) == 1
+    [request_text] = expansion_requests
+    assert request_text.index(first) < request_text.index("acknowledged") < request_text.index(second)
+    assert "offline fixtures only, not live inference" in request_text
+    assert "<memory-context>" not in request_text and "relevant_skills" not in request_text
 
-    expanded = ["project-ALPHA resolved " + first, "project-ALPHA resolved " + second]
+    searched = [first, rewritten]
     assert [body.get("input_type") for body in voyage_requests] == [None] * len(voyage_requests)
-    assert [body["input"] for body in turn1_voyage if body["input"] == [expanded[0]]] == [[expanded[0]]]
-    assert [body["input"] for body in turn2_voyage] == [[expanded[1]]]
+    assert [body["input"] for body in turn1_voyage if body["input"] == [searched[0]]] == [[searched[0]]]
+    assert [body["input"] for body in turn2_voyage] == [[searched[1]]]
     # Approval context belongs to skill retrieval, not the shared expansion or Honcho.
     assert [body["input"] for body in turn3_voyage] == [["acknowledged\nok"]]
     assert turn4_voyage == []
-    assert sorted(turn1_honcho) == [("peer", expanded[0]), ("project", expanded[0])]
-    assert sorted(turn2_honcho) == [("peer", expanded[1]), ("project", expanded[1])]
+    assert sorted(turn1_honcho) == [("peer", searched[0]), ("project", searched[0])]
+    assert sorted(turn2_honcho) == [("peer", searched[1]), ("project", searched[1])]
     assert turn3_honcho == []
     assert sorted(turn4_honcho) == [("peer", notification), ("project", notification)]
     assert len(requests) == 4
@@ -1230,13 +1233,16 @@ def test_one_expansion_feeds_honcho_recall_and_skill_recommendations(
     sent = [[row for row in request["messages"] if row["role"] == "user"] for request in requests]
     assert "[gateway note] deliver once" in sent[0][-1]["content"]
     assert all("[gateway note] deliver once" not in rows[-1]["content"] for rows in sent[1:])
-    for rows, original, query in zip(sent[:2], (first, second), expanded):
+    for rows, original, query in zip(sent[:2], (first, second), searched):
         assert original in rows[-1]["content"]
         assert "project memory for " + query in rows[-1]["content"]
         assert "peer memory for " + query in rows[-1]["content"]
         assert "synthesis for " + query not in rows[-1]["content"]
         assert "<memory-context>" in rows[-1]["content"] and "<relevant_skills>" in rows[-1]["content"]
         assert "BUILD BODY" not in rows[-1]["content"] and "REFERENCE_BODY_SENTINEL" not in rows[-1]["content"]
+    # The same text would also reach both consumers if the opening expansion had failed.
+    assert '"shared:own_words_first_turn"' in sent[0][-1]["content"]
+    assert '"shared:expanded"' in sent[1][-1]["content"]
     assert sent[1][0] == sent[0][0]
     assert "<memory-context>" not in sent[2][-1]["content"]
     assert "<relevant_skills>" in sent[2][-1]["content"]
