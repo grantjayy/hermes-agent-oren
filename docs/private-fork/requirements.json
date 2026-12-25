@@ -440,7 +440,7 @@
     },
     {
       "id": "kanban-idle-board-count",
-      "outcome": "A Kanban dispatcher tick opens the other boards' databases to count their running cards only when its own board has an unclaimed card to start, ready or in an enabled review lane. The host-wide cap on running cards applies to every start as before, and a board without such a card still reclaims, promotes and reports memory pressure. Retire when upstream counts the running cards of all boards at most once per dispatcher pass (upstream issue 150278).",
+      "outcome": "A Kanban dispatcher tick opens the other boards' databases to count their running cards only when its own board has an unclaimed card to start, ready or in an enabled review lane, or when memory pressure is elevated or critical. The host-wide cap on running cards applies to every start as before, and a board without such a card still reclaims, promotes and reports the same memory pressure as before, which is none on a host that is at its cap. Retire when upstream counts the running cards of all boards at most once per dispatcher pass (upstream issue 150278).",
       "mode": "core",
       "tests": [
         "tests/forked/meta/test_kanban_idle_board_count.py"
