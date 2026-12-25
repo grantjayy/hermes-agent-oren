@@ -439,14 +439,6 @@
       ]
     },
     {
-      "id": "session-fingerprint-reuse",
-      "outcome": "After a change to a profile's chats, the desktop change watcher reads the same rows as before in the same snapshot, but hashes only those that differ from its last read of that store; an equal row keeps its fingerprint. Which notices it sends, what they name and when they go out do not change. It keeps the rows of each store's last window in memory, at most as many as the window holds. Retire when upstream's watcher no longer hashes every row of the window after each change.",
-      "mode": "core",
-      "tests": [
-        "tests/forked/meta/test_session_fingerprint_reuse.py"
-      ]
-    },
-    {
       "id": "kanban-idle-board-count",
       "outcome": "A Kanban dispatcher tick opens the other boards' databases to count their running cards only when its own board has an unclaimed card to start, ready or in an enabled review lane. The host-wide cap on running cards applies to every start as before, and a board without such a card still reclaims, promotes and reports memory pressure. Retire when upstream counts the running cards of all boards at most once per dispatcher pass (upstream issue 150278).",
       "mode": "core",
