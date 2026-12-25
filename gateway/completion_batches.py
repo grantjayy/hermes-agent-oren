@@ -61,7 +61,7 @@ BATCH_KEY = 'completion_batch'
 BATCH_PRODUCERS = frozenset({'completion', 'kanban-wake'})
 HELD_PREFIX = 'held:'
 _KINDS = frozenset({'kanban', 'process'})
-_MEMBER_FIELDS = frozenset({'kind', 'actionable', 'label', 'identity', 'span'})
+_MEMBER_FIELDS = frozenset({'kind', 'actionable', 'label', 'identity', 'span', 'gave_up'})
 _WHAT = {frozenset({'process'}): 'background process results', frozenset({'kanban'}): 'background task results'}
 _HEADER = ('[IMPORTANT: {count} {what} arrived while this session was busy. Treat them as one batch and '
            'give one consolidated response; preserve failures and actionable results.]')
@@ -116,6 +116,7 @@ def kanban_member(board, task_id, title, wake_kinds, verdict=None):
     where = f' on board {board}' if board else ''
     stated = f' (verdict {verdict})' if verdict else ''
     return {'kind': 'kanban', 'actionable': bool(set(wake_kinds) - {'completed'}) or verdict is not None,
+            **({'gave_up': True} if 'gave_up' in wake_kinds else {}),
             'label': f'Kanban task {task_id}{where} {status}{stated}: {title}'}
 
 
@@ -148,6 +149,7 @@ def batch_metadata(metadata, identity, text):
     for member in members:
         span = member.get('span') if isinstance(member, dict) else None
         if (set(member) - _MEMBER_FIELDS or member.get('kind') not in _KINDS
+                or ('gave_up' in member and (member['kind'] != 'kanban' or member['gave_up'] is not True))
                 or not isinstance(member.get('actionable'), bool) or not isinstance(member.get('label'), str)
                 or not isinstance(member.get('identity'), str)
                 or not (isinstance(span, list) and len(span) == 2 and all(type(n) is int for n in span)

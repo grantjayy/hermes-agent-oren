@@ -931,6 +931,19 @@ def _set_lineage_column_in_transaction(holder: StoreHolder, conn, column: str, s
     the idle sweep's ``auto_archived`` provenance, same as :meth:`set_session_archived`."""
     if column == "archived" and not extra_set_sql:
         extra_set_sql = ", auto_archived = 0"
+# FORK-BEGIN archive-result-boundary
+    if column == "archived" and extra_set_sql == ", auto_archived = 0":
+        from .compression import _session_turn_lease_key_on_conn
+        from .local import local_lineage_owner
+        root = _session_turn_lease_key_on_conn(holder, conn, session_id)
+        key = 'archive-notes:' + local_lineage_owner(conn, root)
+        if value:
+            # A reply already queued at archive time is not permission to resume background work.
+            conn.execute("INSERT OR REPLACE INTO state_meta(key,value) "
+                         "SELECT ?, COALESCE(MAX(seq), 0) FROM session_admissions", (key,))
+        else:
+            conn.execute("DELETE FROM state_meta WHERE key=?", (key,))
+# FORK-END archive-result-boundary
     return [row[0] for row in conn.execute(
         _LINEAGE_CTE_SQL + f"""
             UPDATE sessions
@@ -942,28 +955,6 @@ def _set_lineage_column_in_transaction(holder: StoreHolder, conn, column: str, s
     ).fetchall()]
 
 
-# FORK-BEGIN archive-result-visibility
-def reveal_result(conn: sqlite3.Connection, session_id: str, text: object) -> None:
-    """Only the first durable write of a reply or note may undo a deliberate archive."""
-    if not isinstance(text, str) or not text.strip() or text.strip() == "(empty)":
-        return
-    if not conn.execute("SELECT 1 FROM sessions WHERE id=? AND archived=1 AND auto_archived=0",
-                        (session_id,)).fetchone():
-        return
-    from gateway.response_filters import is_intentional_silence_response
-    if is_intentional_silence_response(text):
-        return
-    # Admission ownership stays on the root. Visibility and read state span the entire lineage.
-    rows = conn.execute(_LINEAGE_CTE_SQL + """
-        UPDATE sessions SET archived=0, auto_archived=0, last_read_at=0
-        WHERE id IN (SELECT id FROM lineage) RETURNING id, parent_session_id
-        """, (session_id, session_id)).fetchall()
-    parents = dict(rows)
-    root = next(sid for sid, parent in rows if parent not in parents)
-    conn.execute("INSERT OR IGNORE INTO state_meta(key,value) VALUES(?, '1')", ('archive-notes:' + root,))
-
-
-# FORK-END archive-result-visibility
 def set_session_archived(holder: StoreHolder, session_id: str, archived: bool, *, notify: bool = True) -> tuple[bool, tuple[str, ...]]:
     """Soft-hide (or unhide) a session and its compression lineage; messages are kept.
     This is the DELIBERATE archive (user, CLI, API): it clears the ``auto_archived``

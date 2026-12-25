@@ -244,10 +244,10 @@ def _maybe_mirror_cron_delivery(
                 "(no matching gateway session — cold start)",
                 job.get("id", "?"), platform_name, chat_id)
     except Exception as e:
-        logger.debug(
-            "Job '%s': delivery mirror failed for %s:%s: %s", job.get("id", "?"), platform_name,
-            chat_id, e,
-        )
+# FORK-BEGIN archive-result-refusal
+        logger.warning("Job '%s': delivery mirror failed for %s (%s)", job.get("id", "?"),
+                       platform_name, type(e).__name__)
+# FORK-END archive-result-refusal
 
 
 # chat_type slot a platform's adapter puts on a NON-DM in-thread reply. Discord (and the default)

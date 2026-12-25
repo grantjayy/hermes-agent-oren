@@ -155,18 +155,166 @@ async def test_only_a_final_reply_returns_the_chat(tmp_path, monkeypatch, surfac
         close_stores_under(tmp_path)
 
 
-async def test_a_failed_turn_with_an_error_to_read_returns_the_chat(tmp_path, monkeypatch):
-    runner, authority, ref, _ = await _local(tmp_path, monkeypatch)
+@pytest.mark.parametrize('surface', ['local', 'discord'])
+@pytest.mark.parametrize('failure', ['raises', 'error', 'answer'])
+async def test_a_failure_reply_returns_the_chat(tmp_path, monkeypatch, surface, failure):
+    from gateway.run_turn_runner import TurnRunner
+
+    if surface == 'discord':
+        authority, ref, target, *_ = await discord(tmp_path, monkeypatch)
+        runner = authority.runner
+    else:
+        runner, authority, ref, _ = await _local(tmp_path, monkeypatch)
+        target = ref.session_id
     store, live = authority.persistence, authority.sessions[ref.session_id]
+    frames = []
+    live.event_stream.observers.add(frames.append)
     try:
-        monkeypatch.setattr(runner, '_run_agent', AsyncMock(return_value={
-            'final_response': 'The provider refused the request.', 'messages': [], 'api_calls': 1, 'tools': [],
-            'failed': True, 'completed': False, 'error': 'refused', 'session_id': ref.session_id}))
-        archive(store, ref.session_id)
-        assert await admit_route_wake(runner, runner._adapter_for_source(live.source), live.source, 'check',
-                                      'plugin', request_id='wake')
+        # Keep TurnRunner.run_sync: it records the raw receipt before the gateway shapes the reply.
+        def fail(turn):
+            if failure == 'raises':
+                raise RuntimeError('fixture provider unavailable')
+            return {'final_response': 'Request refused.' if failure == 'answer' else '',
+                    'messages': [], 'api_calls': 1, 'tools': [], 'failed': True, 'completed': False,
+                    'error': 'fixture provider unavailable', 'session_id': target}
+
+        monkeypatch.setattr(TurnRunner, '_run_sync_scoped', fail)
+        archive(store, target)
+        adapter = runner._adapter_for_source(live.source)
+        assert await admit_route_wake(runner, adapter, live.source, 'check', 'plugin', request_id='wake')
         await authority._drain(ref)
-        returned(store, ref.session_id)
+        reply, = [f['params']['payload'] for f in frames if f['params']['type'] == 'message.complete']
+        assert reply['status'] == 'error' and reply['text'].strip()
+        if surface == 'discord':
+            assert any(reply['text'].splitlines()[0] in (call.kwargs.get('content') or call.args[1])
+                       for call in adapter.send.await_args_list)
+        if failure != 'answer':
+            receipt = store.admissions.settled_result(admission_id=reply['admission_id'])
+            assert not receipt.result['result']['final_response']
+        returned(store, target)
+    finally:
+        live.event_stream.observers.discard(frames.append)
+        close_stores_under(tmp_path)
+
+
+@pytest.mark.parametrize('surface', ['local', 'discord'])
+@pytest.mark.parametrize('order', ['after', 'before', 'cancelled', 'queued_before'])
+async def test_only_a_post_archive_message_taken_up_resumes_work(tmp_path, monkeypatch, surface, order):
+    from gateway.run_turn_runner import TurnRunner
+
+    if surface == 'discord':
+        authority, ref, target, human, complete = await discord(tmp_path, monkeypatch)
+        runner = authority.runner
+    else:
+        runner, authority, ref, actor = await _local(tmp_path, monkeypatch)
+        target = ref.session_id
+
+        async def human(text):
+            await authority.submit(actor, Submission(text, ref, {'text': text}, 'queue'), resumes_hold=True)
+
+        async def complete(name):
+            await _wake(runner, ref, authority.sessions[ref.session_id], target, 'process', name)
+
+    store, turns = authority.persistence, []
+    loop = asyncio.get_running_loop()
+    try:
+        async def during_answer():
+            if order == 'before':
+                await human('second')
+            archive(store, target)
+            if order != 'before':
+                await human('second')
+            if order == 'cancelled':
+                pending, = [r for r in store.admissions.list(session_id=ref.session_id) if r.status == 'queued']
+                store.admissions.cancel(epoch=authority.epoch, admission_id=pending.admission_id)
+
+        def answer(turn):
+            turns.append(turn._ctx.message)
+            if len(turns) == 1 and order != 'queued_before':
+                asyncio.run_coroutine_threadsafe(during_answer(), loop).result()
+            return {'final_response': 'answer', 'messages': [], 'api_calls': 1, 'tools': [], 'session_id': target}
+
+        monkeypatch.setattr(TurnRunner, '_run_sync_scoped', answer)
+        await human('first')
+        if order == 'queued_before':
+            archive(store, target)
+        await authority._drain(ref)
+        expected = 1 if order in ('cancelled', 'queued_before') else 2
+        assert len(turns) == expected
+        assert not store.sessions.get(target).archived
+        await complete('later_job')
+        await authority._drain(ref)
+        if order == 'after':
+            assert len(turns) == 3
+            assert not any((r.get('display_metadata') or {}).get('completion_note')
+                           for r in transcript_rows(store, target))
+        else:
+            assert len(turns) == expected
+            assert any('later_job' in r['content'] for r in transcript_rows(store, target))
+    finally:
+        close_stores_under(tmp_path)
+
+
+@pytest.mark.parametrize('delivery', ['reply', 'notes'])
+async def test_after_a_local_reset_results_belong_to_the_current_chat(tmp_path, monkeypatch, delivery):
+    from gateway.run_turn_runner import TurnRunner
+    from gateway.session_automation import reset_and_rehome_messages
+
+    runner, authority, ref, actor = await _local(tmp_path, monkeypatch)
+    store, live = authority.persistence, authority.sessions[ref.session_id]
+    turns = []
+    try:
+        entry, release = await reset_and_rehome_messages(runner, live.route, ref.session_id)
+        release()
+        target = entry.session_id
+        assert target != ref.session_id
+
+        def answer(turn):
+            turns.append(turn._ctx.session_id)
+            return {'final_response': 'ready', 'messages': [], 'api_calls': 1, 'tools': [], 'session_id': target}
+
+        monkeypatch.setattr(TurnRunner, '_run_sync_scoped', answer)
+        await authority.submit(actor, Submission('work', ref, {'text': 'work'}, 'queue'), resumes_hold=True)
+        await authority._drain(ref)
+        assert turns == [target]
+        archive(store, target)
+        if delivery == 'reply':
+            assert await admit_route_wake(runner, runner._adapter_for_source(live.source), live.source,
+                                          'check', 'plugin', request_id='wake')
+            await authority._drain(ref)
+            assert turns == [target, target]
+        else:
+            for name in ('one', 'two'):
+                await _wake(runner, ref, live, target, 'process', name)
+                await authority._drain(ref)
+            assert turns == [target]
+            assert sum(bool((r.get('display_metadata') or {}).get('completion_note'))
+                       for r in transcript_rows(store, target)) == 2
+        returned(store, target)
+    finally:
+        close_stores_under(tmp_path)
+
+
+@pytest.mark.parametrize('kind', ['gave_up', 'crashed', 'timed_out'])
+async def test_only_a_terminal_kanban_diagnostic_returns_the_chat(tmp_path, monkeypatch, kind):
+    from gateway.completion_batches import kanban_member
+    from gateway.wake import deliver_wake
+
+    runner, authority, ref, _ = await _local(tmp_path, monkeypatch)
+    store, source = authority.persistence, authority.sessions[ref.session_id].source
+    try:
+        archive(store, ref.session_id)
+        text = 'Task state changed'
+        member = kanban_member('', 't_local', 'report', {kind})
+        await deliver_wake(runner._delivery_adapter_for(source), source=source, text=text,
+                           notification_category='diagnostic', batch=[('board:t_local:2', member, text, text)])
+        await authority._drain(ref)
+        note, = [r for r in transcript_rows(store, ref.session_id) if text in r['content']]
+        assert note['display_metadata']['completion_note']
+        if kind == 'gave_up':
+            returned(store, ref.session_id)
+        else:
+            assert store.sessions.get(ref.session_id).archived
     finally:
         close_stores_under(tmp_path)
 
@@ -229,6 +377,71 @@ async def test_cron_delivery_and_retry(tmp_path, monkeypatch, surface, failed):
                    for r in transcript_rows(store, sid)) == 2
     finally:
         session_cron.unbind_owner(authority)
+        close_stores_under(tmp_path)
+
+
+@pytest.mark.parametrize('archived, mirror', [(False, True), (True, True), (True, False)])
+async def test_discord_brief_during_an_agent_lease(tmp_path, monkeypatch, archived, mirror):
+    (tmp_path / 'config.yaml').write_text(f'cron:\n  mirror_delivery: {str(mirror).lower()}\n')
+    authority, ref, target, human, _ = await discord(tmp_path, monkeypatch)
+    store, runner = authority.persistence, authority.runner
+    cfg = GatewayConfig(platforms={Platform.DISCORD: PlatformConfig(enabled=True, token='fixture')})
+    monkeypatch.setattr('gateway.config.load_gateway_config', lambda: cfg)
+    send = AsyncMock(return_value={'success': True, 'message_id': 'sent'})
+    monkeypatch.setattr('gateway.outbound.send._send_to_platform', send)
+    job = {'id': 'job', 'execution_id': 'one', 'deliver': 'origin',
+           'origin': {'platform': 'discord', 'chat_id': '42', 'user_id': '42'}}
+    observed = []
+    try:
+        def model(agent, *_args, **_kwargs):
+            if archived:
+                archive(store, target)
+            leased = store.coordination.list_active_turn_lease_ids()
+            error = _deliver_result(job, 'daily report')
+            observed.append((leased, error, store.sessions.get(target).archived))
+            return {'final_response': 'answer', 'messages': [], 'api_calls': 1, 'completed': True}
+
+        monkeypatch.setattr(runner, '_resolve_session_agent_runtime', lambda **_: (
+            'fixture', {'provider': 'custom', 'base_url': 'http://127.0.0.1:1/v1', 'api_key': 'fixture'}))
+        monkeypatch.setattr('agent.conversation_loop.run_conversation', model)
+        await human('work')
+        await authority._drain(ref)
+        assert observed == [((ref.session_id,), None, False)]
+        send.assert_awaited_once()
+        assert sum('daily report' in str(r['content']) for r in transcript_rows(store, target)) == 1
+        if archived:
+            returned(store, target)
+        archive(store, target)
+        assert await asyncio.to_thread(_deliver_result, job, 'daily report') is None
+        assert store.sessions.get(target).archived
+        assert sum('daily report' in str(r['content']) for r in transcript_rows(store, target)) == 1
+    finally:
+        close_stores_under(tmp_path)
+
+
+async def test_a_permanent_discord_mirror_failure_is_visible(tmp_path, monkeypatch, caplog):
+    from persistence.sqlite.conversation.messages import SQLiteMessageRepository
+
+    authority, _, target, *_ = await discord(tmp_path, monkeypatch)
+    cfg = GatewayConfig(platforms={Platform.DISCORD: PlatformConfig(enabled=True, token='fixture')})
+    monkeypatch.setattr('gateway.config.load_gateway_config', lambda: cfg)
+    send = AsyncMock(return_value={'success': True, 'message_id': 'sent'})
+    monkeypatch.setattr('gateway.outbound.send._send_to_platform', send)
+    try:
+        archive(authority.persistence, target)
+
+        def refuse(*args, **kwargs):
+            raise OSError('fixture storage failure')
+
+        monkeypatch.setattr(SQLiteMessageRepository, 'append_completion_note', refuse)
+        job = {'id': 'brief-job', 'execution_id': 'one', 'deliver': 'origin',
+               'origin': {'platform': 'discord', 'chat_id': '42', 'user_id': '42'}}
+        assert await asyncio.to_thread(_deliver_result, job, 'daily report') is None
+        send.assert_awaited_once()
+        assert authority.persistence.sessions.get(target).archived
+        assert any('brief-job' in r.getMessage() and 'mirror' in r.getMessage() and r.levelname == 'WARNING'
+                   for r in caplog.records)
+    finally:
         close_stores_under(tmp_path)
 
 

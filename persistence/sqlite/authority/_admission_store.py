@@ -142,11 +142,6 @@ def admit_session_input(holder, *, epoch: int, principal_id: str, session_id: st
                 add_held(conn, session_id, (request_id,))
 # FORK-END completion-wake-batches-carry-inherit-hold
         kept = resumes_hold and resume_hold(conn, session_id)
-# FORK-BEGIN archive-result-person
-        # Only a fresh human submission releases the note policy, not an attach or an exact replay.
-        if resumes_hold or (principal_id.startswith('messaging:') and 'native_text_v1' in payload):
-            _delete_meta(conn, 'archive-notes:' + session_id)
-# FORK-END archive-result-person
         if hold_result is not None:  # ``kept`` is the fence's decision: an empty stored hold says nothing of it
             hold_result.held, hold_result.kept = request_id in held_requests(conn, session_id), kept
         admission_id = uuid.uuid4().hex
@@ -355,6 +350,22 @@ def settle_session_input(holder, *, epoch: int, admission_id: str, generation: i
             conn.execute("UPDATE session_admissions SET status='terminal',outcome=? WHERE admission_id=?",
                          (outcome, member['admission_id']))
         _drop_wait(conn, *(member['admission_id'] for member in members))
+# FORK-BEGIN archive-result-person
+        # Only messages taken up by this turn count, not a pending submission, a returned
+        # claim, or a replay. A later archive wins even if this turn is still answering.
+        key = 'archive-notes:' + row['target_session_id']
+        if (cutoff := _meta_row(conn, key)) is not None:
+            from gateway.session_operator import is_viewer_input
+            from gateway.session_unattended_unknown import is_chat_message, is_unattended
+            for member in members:
+                if member['seq'] <= int(cutoff[0]):
+                    continue
+                item = _row(member)
+                if (not is_unattended(item) and not item['payload'].get('unattended')
+                        and (is_chat_message(item) or is_viewer_input(item))):
+                    _delete_meta(conn, key)
+                    break
+# FORK-END archive-result-person
         settle_steer_transfers(conn, epoch=epoch, generation=generation, transfers=_transfers, outcome=outcome)
         conn.execute('UPDATE sessions SET runtime_revision=runtime_revision+1 WHERE id=?', (row['target_session_id'],))
         return _row(_admission(conn, admission_id))
@@ -364,15 +375,23 @@ def settle_session_input(holder, *, epoch: int, admission_id: str, generation: i
 def _store_result(conn, row, result) -> None:
     """``result`` stored for ``row``: compacted against the row's own text, encoded, under its result key."""
     from ._runtime import RESULT_PREFIX
+# FORK-BEGIN archive-result-delivery
+    failure_reply = result.get('_failure_reply')
+    if failure_reply is not None:
+        result = {k: v for k, v in result.items() if k != '_failure_reply'}
+# FORK-END archive-result-delivery
     encoded = _json(encode_result(compact_result(result, user_message=json.loads(row['payload_json']).get('text'))))
     conn.execute('INSERT INTO state_meta(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value',
                  (RESULT_PREFIX + row['admission_id'], _sqlite_text(encoded)))
 # FORK-BEGIN archive-result-reply
-    from ..conversation._store.sessions import reveal_result
+    from ..conversation._store.detached_results import reveal_result
     reply = result.get('result')
     if (isinstance(reply, Mapping) and 'cron_result' not in reply and not reply.get('silenced')
             and not reply.get('interrupted') and not reply.get('_notification_reply_muted')):
-        reveal_result(conn, row['target_session_id'], reply.get('final_response'))
+        from ._local import local_physical_target
+        text = failure_reply or reply.get('final_response')
+        if text:
+            reveal_result(conn, local_physical_target(conn, row['target_session_id']), text)
 # FORK-END archive-result-reply
 
 

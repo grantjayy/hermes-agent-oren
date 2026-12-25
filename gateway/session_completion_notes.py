@@ -68,6 +68,20 @@ def archive_notes(authority, session_id: str) -> bool:
             or authority_persistence(authority).state_meta.get('archive-notes:' + session_id) is not None)
 
 
+async def resumes_archive(store, event, claim, source, session_id: str) -> bool:
+    """A queued prompt can predate the archive. Let its answer return the chat unread
+    without taking that prompt as permission to resume wakes. Classic turns have no FIFO."""
+    row = await store.aio.sessions.get(session_id)
+    if row is None or not row.archived:
+        return False
+    prompts = getattr(event, '_goal_reply', None)
+    if not prompts:
+        return True
+    owner = claim[0] if claim else source.chat_id
+    cutoff = await store.aio.call(store.state_meta.get, 'archive-notes:' + owner)
+    return cutoff is None or any(seq > int(cutoff) for seq, _ in prompts)
+
+
 # FORK-END archive-result-policy
 def reopens_at_claim(authority, ref, row):
     """Whether *row*'s claim reopens the finalized conversation it lands in, under the claim's storage retry.
@@ -186,6 +200,11 @@ async def note_if_unviewed(authority, ref, row):
     metadata = notice_presentation({'completion_note': sorted(set(descriptor.get('identities') or ()) | {descriptor['identity']})})
     metadata.update({key: descriptor[key] for key in ('display_text', 'notification_category', 'plugin_card')
                      if key in descriptor})
+# FORK-BEGIN archive-result-terminal
+    # Keep the diagnostic category (muted delivery), but distinguish a final failure from a retry.
+    if any(member.get('gave_up') for member in descriptor.get('batch', ())):
+        metadata['gave_up'] = True
+# FORK-END archive-result-terminal
     target = _physical_target(authority, ref.session_id)
     # Keyed by its admission: a claim is never replayed, and this keeps a write retry exact.
     await tracked_write(authority, partial(
