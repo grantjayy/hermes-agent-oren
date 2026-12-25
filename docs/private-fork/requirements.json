@@ -439,11 +439,11 @@
       ]
     },
     {
-      "id": "session-watch-journal-read",
-      "outcome": "After a change to a profile's chats, the desktop change watcher reads only the chats that the change journal names and those whose branch marker changed, which no journal entry records, instead of every tracked chat. Its notice names every one of them that was written or deleted. When that cannot vouch for the rest, a bulk change arrives, or the store crosses the tracked window's size, it reads the whole window as before, with the same full refresh. In a store larger than the window, a notice from the journal names no chat that only moved into the window. When notices are sent does not change. Retire when upstream's watcher reads only the journaled chats.",
+      "id": "session-fingerprint-reuse",
+      "outcome": "After a change to a profile's chats, the desktop change watcher reads the same rows as before in the same snapshot, but hashes only those that differ from its last read of that store; an equal row keeps its fingerprint. Which notices it sends, what they name and when they go out do not change. It keeps the rows of each store's last window in memory, at most as many as the window holds. Retire when upstream's watcher no longer hashes every row of the window after each change.",
       "mode": "core",
       "tests": [
-        "tests/forked/meta/test_session_watch_journal_read.py"
+        "tests/forked/meta/test_session_fingerprint_reuse.py"
       ]
     },
     {
