@@ -932,12 +932,15 @@ def _set_lineage_column_in_transaction(holder: StoreHolder, conn, column: str, s
     if column == "archived" and not extra_set_sql:
         extra_set_sql = ", auto_archived = 0"
 # FORK-BEGIN archive-result-boundary
-    if column == "archived" and value and extra_set_sql == ", auto_archived = 0":
+    if column == "archived" and extra_set_sql == ", auto_archived = 0":
         from .compression import _session_turn_lease_key_on_conn
         from .local import local_lineage_owner
         root = _session_turn_lease_key_on_conn(holder, conn, session_id)
-        owner = local_lineage_owner(conn, root)
-        holder.set_meta('last-archive:' + owner, str(time.time_ns()), cursor=conn.cursor())
+        key = 'last-archive:' + local_lineage_owner(conn, root)
+        if value:
+            holder.set_meta(key, str(time.time_ns()), cursor=conn.cursor())
+        else:  # the person took the archive back; a delivered result only shows the chat (reveal_result)
+            conn.execute("DELETE FROM state_meta WHERE key=?", (key,))
 # FORK-END archive-result-boundary
     return [row[0] for row in conn.execute(
         _LINEAGE_CTE_SQL + f"""

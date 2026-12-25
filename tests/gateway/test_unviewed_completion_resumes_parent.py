@@ -116,14 +116,12 @@ async def _wake(runner, ref, live, target, kind, name):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize('kind', ['process', 'failed_delegation', 'kanban'])
-# FORK-BEGIN archive-result-unhide-test
-@pytest.mark.parametrize('archive, turn', [('user', False), ('auto', True), ('unarchived', False)])
+@pytest.mark.parametrize('archive, turn', [('user', False), ('auto', True), ('unarchived', True)])
 async def test_result_in_a_chat_the_user_archived_stays_a_note(tmp_path, monkeypatch, kind, archive, turn):
     """#173667: an archived chat is the user ending its work too. Every automatic wake (a process exit, a
     failed delegation, a finished Kanban card) is kept as a note there; a turn would replay the whole
-    stored history for a chat nobody looks at any more. Only a deliberate archive parks results; showing
-    that chat again without sending a message does not resume them."""
-# FORK-END archive-result-unhide-test
+    stored history for a chat nobody looks at any more. The idle sweep's archive and an unarchived chat
+    are not the user's close: their results still resume the parent."""
     runner, authority, ref, _actor = await _local(tmp_path, monkeypatch)
     try:
         live, target = authority.sessions[ref.session_id], _target(runner, authority, ref)
@@ -142,9 +140,7 @@ async def test_result_in_a_chat_the_user_archived_stays_a_note(tmp_path, monkeyp
         if not turn:
 # FORK-BEGIN archive-result-note-test
             row = session_row(authority.persistence, target)
-            assert not row['archived']
-            if archive == 'user':
-                assert row['last_read_at'] == 0
+            assert not row['archived'] and row['last_read_at'] == 0
 # FORK-END archive-result-note-test
     finally:
         close_stores_under(authority.persistence.scope.profile_dir)
