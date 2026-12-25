@@ -20,6 +20,9 @@ from persistence.sqlite._schema_ddl import (
     FTS_STALE_KEY, FTS_TOOL_CONTENT_PREFIX_CHARS, FTS_TRIGRAM_EXCLUDED_SOURCES, fts_trigram_session_sql,
 )
 from persistence.sqlite.conversation._store.messages import _decode_content, _row_to_message_dict, get_messages_around
+# FORK-BEGIN newest-session-search-import
+from persistence.sqlite.conversation._store.newest_search import read_newest_page
+# FORK-END newest-session-search-import
 from persistence.sqlite.conversation._store.uid_projection import search_representative_sql, search_timestamp_sql
 from persistence.sqlite.conversation._store.sessions import list_sessions_rich
 from persistence.sqlite.conversation._store.sql_common import (
@@ -539,6 +542,12 @@ def _fts_match_read(holder: StoreHolder, table: str, match_query: str, order_by_
     def read(conn: sqlite3.Connection) -> list[sqlite3.Row]:
         sql, params = _fts_match_sql(table, match_query, order_by_sql, conn=conn, **kwargs)
         try:
+# FORK-BEGIN newest-session-search
+            if order_by_sql == _FTS_ORDER_BY["newest"]:
+                page = read_newest_page(conn, table, sql, params, limit=kwargs["limit"], offset=kwargs["offset"])
+                if page is not None:
+                    return page
+# FORK-END newest-session-search
             return conn.execute(sql, params).fetchall()
         except sqlite3.OperationalError:
             raise

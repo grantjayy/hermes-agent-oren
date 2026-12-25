@@ -113,6 +113,32 @@ def _read_session_window(
         return None
 
 
+# FORK-BEGIN session-watch-journal-read
+def _read_journaled_window(before: ProfileSessionSig | None, after: ProfileSessionSig | None) -> SessionChangeWindow | None:
+    """The baseline of *before* with only the rows that the change journal names read again, or ``None`` when the
+    journal cannot vouch for the rest. Both sides need a trigger-kept revision of the same file: while a trigger is
+    being replaced, a write can miss the journal."""
+    if before is None or after is None or before.fingerprints is None or before.db_identity != after.db_identity:
+        return None
+    cookie = _revision_cookie(before.sig)
+    if cookie is None or cookie != _revision_cookie(after.sig):
+        return None
+    # A window of no rows leaves exactly the journaled sessions, as the ones outside it.
+    delta = _read_session_window(after.db_path, (), before.revision, max_rows=0)
+    if delta is None or delta.touched is None or delta.outside is None:
+        return None
+    rows = {sid: fp for sid, fp in before.fingerprints.items() if sid not in delta.touched}
+    rows.update(delta.outside)
+    # Crossing the window size needs a full refresh, which only the full read sees. Every row here exists, so more of
+    # them than the window prove a larger store; without a deletion a larger store stays larger.
+    larger, deleted = len(rows) > MAX_TRACKED_ROWS, delta.touched - delta.outside.keys()
+    if (deleted and not larger) if before.truncated else larger:
+        return None
+    # As in a full read, only a store larger than the window names deletions that its baseline never held.
+    return SessionChangeWindow(rows, {}, before.truncated, delta.revision, delta.touched if before.truncated else None)
+
+
+# FORK-END session-watch-journal-read
 def _is_mtime_fallback(sig: Any) -> bool:
     return isinstance(sig, tuple) and len(sig) >= 1 and sig[0] == _MTIME_FALLBACK_TAG
 
@@ -213,10 +239,11 @@ def diff_profile_sessions(
     crosses the window size, or too many rows left the window, this falls back to a full refresh.
     """
     before_fps = before.fingerprints if before is not None else None
-    window = (
-        _read_session_window(after.db_path, before_fps or (), before.revision if before is not None else None)
-        if after is not None else None
-    )
+# FORK-BEGIN session-watch-journal-read-call
+    window = _read_journaled_window(before, after)
+    if window is None and after is not None:
+        window = _read_session_window(after.db_path, before_fps or (), before.revision if before is not None else None)
+# FORK-END session-watch-journal-read-call
     if after is not None:
         after.fingerprints = None if window is None else window.rows
         after.revision = None if window is None else window.revision

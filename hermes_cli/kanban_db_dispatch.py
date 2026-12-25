@@ -2156,6 +2156,14 @@ def _dispatch_once_locked(
         conn, result, stale_timeout_seconds=stale_timeout_seconds,
         failure_limit=failure_limit, reconcile_orphans=reconcile_orphans, board=board,
     )
+# FORK-BEGIN kanban-idle-board-count
+    if max_in_progress is not None and not _lane_rows(conn, "ready") and not (
+            review_dispatch_enabled() and _lane_rows(conn, "review")):
+        # The host-wide cap opens every other board's database. A board with no card to start has no use for it;
+        # a card that arrives after this look waits for the next tick, so nothing starts uncounted.
+        _tick_spawn_budget(conn, result, max_spawn=max_spawn, max_in_progress=None, board=board)
+        return result
+# FORK-END kanban-idle-board-count
     may_spawn, spawn_budget = _tick_spawn_budget(
         conn, result, max_spawn=max_spawn, max_in_progress=max_in_progress, board=board,
     )
