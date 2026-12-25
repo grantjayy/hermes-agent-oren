@@ -2268,11 +2268,6 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # List delegate_task subagent runs in session lists (desktop sidebar, dashboard, session.list),
         # nested under their parent. Off by default: they are machinery, not conversations.
         "show_subagents": False,
-# FORK-BEGIN short-mobile-session-list-default
-        # A client whose User-Agent starts with this text gets unarchived and pinned chats, without
-        # background runs, when it asks GET /api/sessions for everything. Empty = off.
-        "short_list_user_agent": "",
-# FORK-END short-mobile-session-list-default
         # VACUUM after a prune that deleted rows (SQLite never reclaims disk on DELETE, #54189). It blocks
         # writes (~seconds per 100MB): only at startup, only when ≥1 session went AND freelist/page_count > 25%.
         "vacuum_after_prune": True,
