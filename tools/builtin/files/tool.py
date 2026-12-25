@@ -20,7 +20,10 @@ from contextlib import ExitStack
 from pathlib import Path, PurePath, PurePosixPath
 from typing import Any, Optional
 
-from agent.file_safety import get_nt_namespace_error, get_read_block_error, is_blocked_device_path
+# FORK-BEGIN credential-check-speed-import
+from agent.file_safety import (
+    get_nt_namespace_error, get_read_block_error, is_blocked_device_path, read_deny_index)
+# FORK-END credential-check-speed-import
 from tools.results import GUARDRAIL_REFUSAL_KEY
 from tools.user_device.routes import current_machine_shell
 from tools.builtin.files.v4a import PATCH_SHAPE_ERROR, PatchShape, patch_shape
@@ -266,12 +269,20 @@ def _filter_read_blocked_search_results(result, task_id: str = "default") -> int
     """
     omitted = 0
 
+# FORK-BEGIN credential-check-speed-filter
+    # One denylist and one verdict per file for the whole result, however many of its lines matched.
+    # Built here, after the search ran: a credential store created meanwhile is still withheld.
+    index = None
+    blocked: dict[str, bool] = {}
+
     def _allowed(path: str) -> bool:
-        nonlocal omitted
-        if get_read_block_error(_resolved_match_path(path, task_id)):
-            omitted += 1
-            return False
-        return True
+        nonlocal omitted, index
+        if path not in blocked:
+            index = index or read_deny_index()
+            blocked[path] = bool(get_read_block_error(_resolved_match_path(path, task_id), index=index))
+        omitted += blocked[path]
+        return not blocked[path]
+# FORK-END credential-check-speed-filter
 
     if getattr(result, "matches", None):
         result.matches = [m for m in result.matches if _allowed(m.path)]
@@ -1358,7 +1369,11 @@ def _note_search_complete(file_ops, result, result_dict: dict, *, pattern: str, 
     if everywhere is None:
         note += ". Hidden and gitignored files were not verified."
     else:
-        if any(get_read_block_error(_resolved_match_path(p, task_id)) for p in everywhere):
+# FORK-BEGIN credential-check-speed-note
+        # As in the result filter: one denylist, built after this second search ran.
+        index = read_deny_index() if everywhere else None
+        if any(get_read_block_error(_resolved_match_path(p, task_id), index=index) for p in everywhere):
+# FORK-END credential-check-speed-note
             return  # same policy as the primary rows: an omitted match means no completeness claim
         skipped = sorted(p for p in everywhere if p not in visible)
         note += (" (hidden and gitignored files checked too, except dependency/build trees such as "

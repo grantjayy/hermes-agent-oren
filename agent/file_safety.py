@@ -13,6 +13,10 @@ import posixpath
 import re
 import socket
 from contextlib import suppress
+# FORK-BEGIN credential-check-speed-import
+from collections.abc import Iterable
+from dataclasses import dataclass
+# FORK-END credential-check-speed-import
 from functools import lru_cache
 from pathlib import Path
 from typing import Optional
@@ -81,6 +85,32 @@ def _resolve_each(paths) -> list[Path]:
     return out
 
 
+# FORK-BEGIN credential-check-speed-in-home
+def _has_link(base: str, rel: str) -> bool:
+    """True when a part of *rel* below *base* is a symlink."""
+    for part in rel.split("/"):
+        base = os.path.join(base, part)
+        if os.path.islink(base):
+            return True
+    return False
+
+
+def _stores_in(home: str | Path, rels: Iterable[str]) -> list[str]:
+    """``realpath(home/rel)`` for each of *rels*, below a *home* that is already resolved.
+
+    A path without links is its own realpath, so the home is checked once and then only the parts of
+    each *rel*. Resolving every whole path walks all parents of the home once per store and profile,
+    and each lstat hands the interpreter lock to any other busy thread. Nothing is remembered between
+    calls, so a store that becomes a link is followed on the next check."""
+    home = os.fspath(home)
+    # Resolved does not mean free of links: realpath leaves a link that loops where it is, and
+    # resolving once more follows it further. Windows realpath also rewrites the spelling.
+    plain = os.name != "nt" and not _has_link(os.sep, home.lstrip(os.sep))
+    paths = ((rel, os.path.join(home, *rel.split("/"))) for rel in rels)
+    return [path if plain and not _has_link(home, rel) else os.path.realpath(path) for rel, path in paths]
+
+
+# FORK-END credential-check-speed-in-home
 def deny_key(path: str | Path) -> str:
     """``path`` as text for credential-DENY comparisons: casefolded on macOS and Windows, whose
     default filesystems open ``~/.ssh`` for ``~/.SSH`` while realpath/resolve keep the typed case;
@@ -312,10 +342,12 @@ def build_write_denied_paths(home: str) -> set[str]:
     )
     paths = [
         *(os.path.join(home, *f) for f in home_files),
-        *(str(base / f) for base in _credential_store_dirs() for f in hermes_files),
+# FORK-BEGIN credential-check-speed-write-files
         "/etc/sudoers", "/etc/passwd", "/etc/shadow",
     ]
-    return {os.path.realpath(p) for p in paths}
+    return {os.path.realpath(p) for p in paths} | {
+        store for base in _credential_store_dirs() for store in _stores_in(base, hermes_files)}
+# FORK-END credential-check-speed-write-files
 
 
 # Home-root single-file credential stores. Also hidden by the dashboard Files API (hermes_cli.web_routers.files);
@@ -461,10 +493,11 @@ def _classify_resolved_write_denial(homes: set[str], resolved: str) -> Optional[
         return "credential"
 
     for base in _credential_store_dirs():
-        for sub in HERMES_PROTECTED_SUBPATHS:
-            with suppress(Exception):
-                if deny_path_under(resolved, os.path.realpath(os.path.join(str(base), *sub.split("/")))):
-                    return "credential"
+# FORK-BEGIN credential-check-speed-write-dirs
+        for store in _stores_in(base, HERMES_PROTECTED_SUBPATHS):
+            if deny_path_under(resolved, store):
+                return "credential"
+# FORK-END credential-check-speed-write-dirs
 
     safe_roots = get_safe_write_roots()
     if safe_roots and not any(_is_under(resolved, root) for root in safe_roots):
@@ -598,7 +631,35 @@ def is_project_env_basename(name: str) -> bool:
     return name.casefold() in _BLOCKED_PROJECT_ENV_BASENAMES
 
 
-def get_read_block_error(path: str) -> Optional[str]:
+# FORK-BEGIN credential-check-speed-index
+@dataclass(frozen=True)
+class ReadDenyIndex:
+    """The resolved Hermes read denylist ``get_read_block_error`` matches a path against."""
+
+    hub_dirs: tuple[Path, ...]
+    credential_files: frozenset[str]
+    denied_dirs: tuple[tuple[str, str, str], ...]
+
+
+def read_deny_index() -> ReadDenyIndex:
+    """The read denylist of every credential home as it is on disk now.
+
+    A caller with many paths to check at once (a search's result list) builds it once and passes it
+    to each ``get_read_block_error`` call. Build it after the paths are known and never keep it: it
+    does not see a profile or a link created later."""
+    homes = _credential_store_dirs()
+    dirs = [_stores_in(home, (entry[0] for entry in _READ_DENIED_DIRS)) for home in homes]
+    return ReadDenyIndex(
+        hub_dirs=tuple(home / "skills" / ".hub" for home in homes),
+        credential_files=frozenset(
+            deny_key(store) for home in homes for store in _stores_in(home, _CREDENTIAL_FILE_NAMES)),
+        denied_dirs=tuple(
+            (stores[i], dir_msg, file_msg)
+            for i, (_, dir_msg, file_msg) in enumerate(_READ_DENIED_DIRS) for stores in dirs))
+
+
+def get_read_block_error(path: str, *, index: Optional[ReadDenyIndex] = None) -> Optional[str]:
+# FORK-END credential-check-speed-index
     """Return an error message when a read targets a denied Hermes path.
 
     Blocked: device/fd/proc files that hang reads or leak process state (``/dev/zero``,
@@ -623,32 +684,37 @@ def get_read_block_error(path: str) -> Optional[str]:
     local = local_drive_spelling(path)
     lexical = sandbox_lexical_path(local)
     resolved = Path(lexical) if lexical is not None else Path(local).expanduser().resolve()
-    hermes_dirs = _credential_store_dirs()
+# FORK-BEGIN credential-check-speed-build
+    if index is None:
+        index = read_deny_index()
     reason = None
+# FORK-END credential-check-speed-build
     if is_blocked_device_path(os.path.expanduser(local)) or is_blocked_device_path(str(resolved)):
         reason = (
             "is a device or process file: reading it can hang or leak process state "
             "(environment, command line, memory layout)." + _DID_SUFFIX
         )
-    elif any(deny_path_under(resolved, hd / "skills" / ".hub") for hd in hermes_dirs):
+# FORK-BEGIN credential-check-speed-hub
+    elif any(deny_path_under(resolved, hub) for hub in index.hub_dirs):
+# FORK-END credential-check-speed-hub
         reason = (
             "is an internal Hermes cache file and cannot be read directly to prevent "
             "prompt injection. Use the skills_list or skill_view tools instead."
         )
-    elif any(deny_key(resolved) in map(deny_key, _resolve_each(hd / name for hd in hermes_dirs))
-             for name in _CREDENTIAL_FILE_NAMES):
+# FORK-BEGIN credential-check-speed-files
+    elif deny_key(resolved) in index.credential_files:
+# FORK-END credential-check-speed-files
         reason = (
             "is a Hermes credential store and cannot be read directly. Provider tools "
             "consume these credentials through internal channels." + _DID_SUFFIX
         )
     else:
-        for subdir, dir_msg, file_msg in _READ_DENIED_DIRS:
-            for blocked_dir in _resolve_each(hd / subdir for hd in hermes_dirs):
-                if deny_path_under(resolved, blocked_dir):
-                    reason = (dir_msg if deny_key(resolved) == deny_key(blocked_dir) else file_msg) + _DID_SUFFIX
-                    break
-            if reason:
+# FORK-BEGIN credential-check-speed-dirs
+        for blocked_dir, dir_msg, file_msg in index.denied_dirs:
+            if deny_path_under(resolved, blocked_dir):
+                reason = (dir_msg if deny_key(resolved) == deny_key(blocked_dir) else file_msg) + _DID_SUFFIX
                 break
+# FORK-END credential-check-speed-dirs
         if reason is None and is_project_env_basename(resolved.name):
             reason = (
                 "is a secret-bearing environment file and cannot be read to prevent credential "

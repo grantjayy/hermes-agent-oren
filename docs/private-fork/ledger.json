@@ -906,6 +906,27 @@
         "gateway/platforms/webhook_ingress.py#webhook-reply-reopen",
         "gateway/session_ingress.py#webhook-reply-reopen-claim"
       ]
+    },
+    {
+      "id": "credential-check-speed",
+      "status": "implemented",
+      "paths": [
+        "tests/forked/meta/test_credential_check_speed.py"
+      ],
+      "brackets": [
+        "agent/file_safety.py#credential-check-speed-import",
+        "agent/file_safety.py#credential-check-speed-in-home",
+        "agent/file_safety.py#credential-check-speed-write-files",
+        "agent/file_safety.py#credential-check-speed-write-dirs",
+        "agent/file_safety.py#credential-check-speed-index",
+        "agent/file_safety.py#credential-check-speed-build",
+        "agent/file_safety.py#credential-check-speed-hub",
+        "agent/file_safety.py#credential-check-speed-files",
+        "agent/file_safety.py#credential-check-speed-dirs",
+        "tools/builtin/files/tool.py#credential-check-speed-import",
+        "tools/builtin/files/tool.py#credential-check-speed-filter",
+        "tools/builtin/files/tool.py#credential-check-speed-note"
+      ]
     }
   ],
   "files": {
@@ -996,7 +1017,8 @@
     "tests/forked/meta/test_kanban_worker_reaping.py": "kanban-worker-reaping",
     "gateway/command_scope.py": "agent-command-memory-limit",
     "tests/forked/meta/test_agent_command_memory_limit.py": "agent-command-memory-limit",
-    "tests/forked/meta/test_webhook_reply_reopen.py": "webhook-reply-reopen"
+    "tests/forked/meta/test_webhook_reply_reopen.py": "webhook-reply-reopen",
+    "tests/forked/meta/test_credential_check_speed.py": "credential-check-speed"
   },
   "deletions": {},
   "external": {
@@ -1488,7 +1510,17 @@
     "terminal_backends/process_registry_checkpoint.py#agent-command-memory-limit-checkpoint": "                and (_exit_path(log).exists() or self._detached_host_fate(\n                    entry.get(\"pid\"), entry.get(\"host_start_time\")) == \"running\")]\n",
     "tools/code_kernel.py#agent-command-memory-limit-kernel-idle": "    return [_REGISTRY.pop_lost(k, \"idle\") for k in list(_KERNELS)\n",
     "tools/code_kernel.py#agent-command-memory-limit-kernel-died": "            lost_why = \"died\"\n",
-    "tools/code_kernel.py#agent-command-memory-limit-kernel-evicted": "        expired.extend(_REGISTRY.pop_lost(k, \"evicted\") for k in by_age[: max(0, len(unpinned) - cap)])\n"
+    "tools/code_kernel.py#agent-command-memory-limit-kernel-evicted": "        expired.extend(_REGISTRY.pop_lost(k, \"evicted\") for k in by_age[: max(0, len(unpinned) - cap)])\n",
+    "agent/file_safety.py#credential-check-speed-write-files": "        *(str(base / f) for base in _credential_store_dirs() for f in hermes_files),\n        \"/etc/sudoers\", \"/etc/passwd\", \"/etc/shadow\",\n    ]\n    return {os.path.realpath(p) for p in paths}\n",
+    "agent/file_safety.py#credential-check-speed-write-dirs": "        for sub in HERMES_PROTECTED_SUBPATHS:\n            with suppress(Exception):\n                if deny_path_under(resolved, os.path.realpath(os.path.join(str(base), *sub.split(\"/\")))):\n                    return \"credential\"\n",
+    "agent/file_safety.py#credential-check-speed-index": "def get_read_block_error(path: str) -> Optional[str]:\n",
+    "agent/file_safety.py#credential-check-speed-build": "    hermes_dirs = _credential_store_dirs()\n    reason = None\n",
+    "agent/file_safety.py#credential-check-speed-hub": "    elif any(deny_path_under(resolved, hd / \"skills\" / \".hub\") for hd in hermes_dirs):\n",
+    "agent/file_safety.py#credential-check-speed-files": "    elif any(deny_key(resolved) in map(deny_key, _resolve_each(hd / name for hd in hermes_dirs))\n             for name in _CREDENTIAL_FILE_NAMES):\n",
+    "agent/file_safety.py#credential-check-speed-dirs": "        for subdir, dir_msg, file_msg in _READ_DENIED_DIRS:\n            for blocked_dir in _resolve_each(hd / subdir for hd in hermes_dirs):\n                if deny_path_under(resolved, blocked_dir):\n                    reason = (dir_msg if deny_key(resolved) == deny_key(blocked_dir) else file_msg) + _DID_SUFFIX\n                    break\n            if reason:\n                break\n",
+    "tools/builtin/files/tool.py#credential-check-speed-import": "from agent.file_safety import get_nt_namespace_error, get_read_block_error, is_blocked_device_path\n",
+    "tools/builtin/files/tool.py#credential-check-speed-filter": "    def _allowed(path: str) -> bool:\n        nonlocal omitted\n        if get_read_block_error(_resolved_match_path(path, task_id)):\n            omitted += 1\n            return False\n        return True\n",
+    "tools/builtin/files/tool.py#credential-check-speed-note": "        if any(get_read_block_error(_resolved_match_path(p, task_id)) for p in everywhere):\n"
   },
   "bracket_owners": {
     "gateway/run_notifications.py#completion-wake-batches-flush-identity": "completion-wake-batches",
@@ -1854,6 +1886,18 @@
     "gateway/session_managed_worker.py#agent-command-memory-limit-detached-worker-env": "agent-command-memory-limit",
     "gateway/run_bootstrap.py#agent-command-memory-limit-boot": "agent-command-memory-limit",
     "gateway/platforms/webhook_ingress.py#webhook-reply-reopen": "webhook-reply-reopen",
-    "gateway/session_ingress.py#webhook-reply-reopen-claim": "webhook-reply-reopen"
+    "gateway/session_ingress.py#webhook-reply-reopen-claim": "webhook-reply-reopen",
+    "agent/file_safety.py#credential-check-speed-import": "credential-check-speed",
+    "agent/file_safety.py#credential-check-speed-in-home": "credential-check-speed",
+    "agent/file_safety.py#credential-check-speed-write-files": "credential-check-speed",
+    "agent/file_safety.py#credential-check-speed-write-dirs": "credential-check-speed",
+    "agent/file_safety.py#credential-check-speed-index": "credential-check-speed",
+    "agent/file_safety.py#credential-check-speed-build": "credential-check-speed",
+    "agent/file_safety.py#credential-check-speed-hub": "credential-check-speed",
+    "agent/file_safety.py#credential-check-speed-files": "credential-check-speed",
+    "agent/file_safety.py#credential-check-speed-dirs": "credential-check-speed",
+    "tools/builtin/files/tool.py#credential-check-speed-import": "credential-check-speed",
+    "tools/builtin/files/tool.py#credential-check-speed-filter": "credential-check-speed",
+    "tools/builtin/files/tool.py#credential-check-speed-note": "credential-check-speed"
   }
 }
