@@ -446,6 +446,22 @@
       "tests": [
         "tests/forked/meta/test_kanban_idle_board_count.py"
       ]
+    },
+    {
+      "id": "kanban-finished-run-no-nudge",
+      "outcome": "A Kanban worker whose own run the board has ended is not told to hand in its card again, also when the call that ended it ran inside Code Mode, went through a tool bridge or was compressed out of the transcript, and also when another worker already has the card. A worker whose run is open, or whose board cannot be read, is told as before. Retire when upstream asks the board about the worker's own run before it tells the worker (upstream issue 165251).",
+      "mode": "core",
+      "tests": [
+        "tests/forked/meta/test_kanban_finished_run_no_nudge.py"
+      ]
+    },
+    {
+      "id": "kanban-low-memory-turns",
+      "outcome": "With kanban.low_memory set, and while less than below_gb of memory is available, a dispatcher tick starts at most one card on a board that first_boards does not name, seconds_apart after the last start on that board. A card that has waited max_wait_seconds may start regardless, one for each tick. Boards that first_boards names are not limited, nor is any board while enough memory is available or its amount is unknown. Running workers are never touched. The setting is read on every tick, and without it dispatch is unchanged. Retire when upstream can keep memory for chosen boards.",
+      "mode": "core",
+      "tests": [
+        "tests/forked/meta/test_kanban_low_memory_turns.py"
+      ]
     }
   ]
 }
