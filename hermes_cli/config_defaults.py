@@ -1893,6 +1893,13 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # fan-out workflows that would otherwise saturate one profile's local model / API quota / browser
         # pool while leaving other profiles idle. See #21582.
         "max_in_progress_per_profile": None,
+# FORK-BEGIN kanban-low-memory-turns
+        # While less than below_gb of memory is available, a board that first_boards (a list of names or
+        # patterns such as "build-*") does not name starts its cards one at a time, seconds_apart (120).
+        # A card that has waited max_wait_seconds (1800) starts regardless. None = no such limit.
+        # Example: {below_gb: 16, first_boards: ["build-*"]}. Read on every tick.
+        "low_memory": None,
+# FORK-END kanban-low-memory-turns
         # Per-home claim allowlist for boards shared across Hermes homes (#110995): profile names
         # this home's dispatcher may claim (list or comma-separated string). None = any existing
         # profile is claimable. Set = fail-closed (an empty list claims nothing). Every home has a

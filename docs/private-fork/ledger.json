@@ -970,6 +970,32 @@
         "hermes_cli/kanban_db_dispatch.py#kanban-idle-board-count-pass",
         "hermes_cli/kanban_db_dispatch.py#kanban-idle-board-count-reading"
       ]
+    },
+    {
+      "id": "kanban-finished-run-no-nudge",
+      "status": "implemented",
+      "paths": [
+        "tests/forked/meta/test_kanban_finished_run_no_nudge.py"
+      ],
+      "brackets": [
+        "agent/kanban_stop.py#kanban-finished-run-no-nudge",
+        "agent/kanban_stop.py#kanban-finished-run-no-nudge-check",
+        "agent/kanban_stop.py#kanban-finished-run-no-nudge-imports"
+      ]
+    },
+    {
+      "id": "kanban-low-memory-turns",
+      "status": "implemented",
+      "paths": [
+        "hermes_cli/kanban_low_memory.py",
+        "tests/forked/meta/test_kanban_low_memory_turns.py"
+      ],
+      "brackets": [
+        "hermes_cli/config_defaults.py#kanban-low-memory-turns",
+        "hermes_cli/kanban_db_dispatch.py#kanban-low-memory-turns",
+        "hermes_cli/kanban_db_dispatch.py#kanban-low-memory-turns-size",
+        "hermes_cli/kanban_db_dispatch.py#kanban-low-memory-turns-start"
+      ]
     }
   ],
   "files": {
@@ -1064,7 +1090,10 @@
     "tests/forked/meta/test_archived_chat_results.py": "gateway-human-turn-unarchive",
     "persistence/sqlite/conversation/_store/newest_search.py": "newest-session-search",
     "tests/forked/meta/test_newest_session_search.py": "newest-session-search",
-    "tests/forked/meta/test_kanban_idle_board_count.py": "kanban-idle-board-count"
+    "tests/forked/meta/test_kanban_idle_board_count.py": "kanban-idle-board-count",
+    "tests/forked/meta/test_kanban_finished_run_no_nudge.py": "kanban-finished-run-no-nudge",
+    "tests/forked/meta/test_kanban_low_memory_turns.py": "kanban-low-memory-turns",
+    "hermes_cli/kanban_low_memory.py": "kanban-low-memory-turns"
   },
   "deletions": {},
   "external": {
@@ -1992,6 +2021,13 @@
     "tests/gateway/test_unviewed_completion_resumes_parent.py#archive-result-close-test": "gateway-human-turn-unarchive",
     "tests/gateway/test_unviewed_completion_resumes_parent.py#archive-result-closed-test": "gateway-human-turn-unarchive",
     "tests/gateway/test_unviewed_completion_resumes_parent.py#archive-result-note-test": "gateway-human-turn-unarchive",
-    "tests/gateway/test_unviewed_completion_resumes_parent.py#archive-result-resume-test": "gateway-human-turn-unarchive"
+    "tests/gateway/test_unviewed_completion_resumes_parent.py#archive-result-resume-test": "gateway-human-turn-unarchive",
+    "agent/kanban_stop.py#kanban-finished-run-no-nudge": "kanban-finished-run-no-nudge",
+    "agent/kanban_stop.py#kanban-finished-run-no-nudge-check": "kanban-finished-run-no-nudge",
+    "agent/kanban_stop.py#kanban-finished-run-no-nudge-imports": "kanban-finished-run-no-nudge",
+    "hermes_cli/config_defaults.py#kanban-low-memory-turns": "kanban-low-memory-turns",
+    "hermes_cli/kanban_db_dispatch.py#kanban-low-memory-turns": "kanban-low-memory-turns",
+    "hermes_cli/kanban_db_dispatch.py#kanban-low-memory-turns-start": "kanban-low-memory-turns",
+    "hermes_cli/kanban_db_dispatch.py#kanban-low-memory-turns-size": "kanban-low-memory-turns"
   }
 }
