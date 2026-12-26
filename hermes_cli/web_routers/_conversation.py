@@ -39,6 +39,7 @@ _CHAT_ROLES = frozenset({"user", "assistant"})
 _MESSAGE_KEYS = ("id", "session_id", "role", "timestamp", "active", "compacted", "message_uid",
                  "absorbed_message_uids", "display_kind", "display_metadata")
 _CUT_KEYS = ("content_truncated", "content_bytes", "content_chars")
+_IMAGE_TYPES = frozenset({"image", "image_url", "input_image"})
 
 
 @dataclass(frozen=True, slots=True)
@@ -133,12 +134,21 @@ def _readable(row: dict[str, Any]) -> bool:
         return any(
             isinstance(part, str) and part.strip()
             or isinstance(part, dict) and (
-                part.get("type") in {"image", "image_url", "input_image"}
+                part.get("type") in _IMAGE_TYPES
                 or str(part.get("text") or "").strip()
             )
             for part in content
         )
     return bool(content.strip() if isinstance(content, str) else content)
+
+
+def without_image_data(content: Any) -> Any:
+    """*content* with each image part reduced to its type: a client still shows that an image was sent, and one photo
+    is larger than the rest of the page."""
+    if not isinstance(content, list):
+        return content
+    return [{"type": part["type"]} if isinstance(part, dict) and part.get("type") in _IMAGE_TYPES else part
+            for part in content]
 
 
 def _calls(row: dict[str, Any]) -> list[dict[str, Any]]:

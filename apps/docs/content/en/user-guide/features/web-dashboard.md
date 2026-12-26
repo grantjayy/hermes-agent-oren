@@ -895,7 +895,7 @@ Returns a bounded page of message history, including tool calls and timestamps. 
 <!-- FORK-BEGIN messages-only-page-docs -->
 #### Messages only, tool calls on request
 
-Set `conversation_only=true` for a chat view that shows the messages and loads tool calls only when the user asks. `limit` and `offset` then count messages with visible text or images, however many tool rows lie between them. The page never contains reasoning, provider replay data, tool arguments or tool results. Hidden rows are left out. `tool_preview_chars` has no effect here.
+Set `conversation_only=true` for a chat view that shows the messages and loads tool calls only when the user asks. `limit` and `offset` then count messages with visible text or images, however many tool rows lie between them. The page never contains reasoning, provider replay data, tool arguments or tool results. Hidden rows are left out. `inline_images=false` keeps each image part's `type` and leaves out its data. `tool_preview_chars` has no effect here.
 
 To load the latest 40 messages including earlier, compacted turns, request `?conversation_only=true&include_compacted=true&order=latest&limit=40`. To page back, send `pagination.next_cursor` as `before_cursor` with the same options and no offset. Stop when `pagination.has_more` is false.
 

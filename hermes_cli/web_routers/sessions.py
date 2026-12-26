@@ -34,7 +34,8 @@ from hermes_cli.web_server_sessions import _session_count, _session_latest_desce
 from hermes_cli.web_models import (
     BulkDeleteSessions, SessionImport, SessionOwnerBackfill, SessionPrune, SessionRename)
 # FORK-BEGIN messages-only-page-import
-from hermes_cli.web_routers._conversation import ROW_PAGE, ToolCallCursor, conversation_page, tool_calls_after
+from hermes_cli.web_routers._conversation import (
+    ROW_PAGE, ToolCallCursor, conversation_page, tool_calls_after, without_image_data)
 # FORK-END messages-only-page-import
 from hermes_cli.web_routers._common import (
     CORRUPT_STORE_DETAIL, corrupt_store_as_status, corrupt_store_status, log as _log, destructive_profile, http_failure,
@@ -1165,9 +1166,12 @@ async def get_session_messages(
         # (#51058).
 # FORK-BEGIN messages-only-page-read
         if conversation_only:
-            reader = _chat_reader(store, read_sid, profile, inline_images=inline_images, outline=latest_page)
+            reader = _chat_reader(store, read_sid, profile, inline_images=True, outline=latest_page)
             chat = conversation_page(*reader, TranscriptRead(
                 view=view, limit=_limit, offset=offset, latest=latest_page, before_cursor=parsed_cursor, include_lineage=True))
+            if not inline_images:
+                for message in chat.messages:
+                    message["content"] = without_image_data(message["content"])
             return sid, _limit, latest_page, chat, chat.has_more, chat.next_cursor, heal and (store.scope.profile_dir, heal)
 # FORK-END messages-only-page-read
         page = store.messages.read_transcript_page(read_sid, TranscriptRead(

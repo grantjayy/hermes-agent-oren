@@ -399,3 +399,13 @@ def test_a_request_without_the_parameter_still_reads_every_row(chat):
     assert set(body) == {"session_id", "profile", "messages", "pagination"}
     assert [m["role"] for m in body["messages"]] == ["user", "assistant", "tool", "assistant"]
     assert body["messages"][1]["reasoning"] == "why" and "tool_calls_after" not in body["messages"][0]
+
+
+def test_images_can_come_without_their_data(chat):
+    store, client = chat
+    photo = {"type": "image_url", "image_url": {"url": "data:image/png;base64," + "A" * 5000}}
+    seed_messages(store, "chat", _user([{"type": "text", "text": "what is this?"}, photo]), _assistant("a cat"), _user([photo]))
+
+    assert _texts(_get(client, **LATEST))[0][1] == photo
+    assert _texts(_get(client, inline_images=False, **LATEST)) == [
+        [{"type": "text", "text": "what is this?"}, {"type": "image_url"}], "a cat", [{"type": "image_url"}]]
