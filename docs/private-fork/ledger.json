@@ -525,13 +525,52 @@
       "id": "gateway-human-turn-unarchive",
       "status": "implemented",
       "paths": [
-        "tests/forked/meta/test_gateway_human_turn_unarchive.py"
+        "tests/forked/meta/test_gateway_human_turn_unarchive.py",
+        "tests/forked/meta/test_archived_chat_results.py"
       ],
       "brackets": [
         "gateway/run_turn_prepare.py#gateway-human-turn-unarchive",
         "tests/gateway/test_session_hygiene.py#gateway-human-turn-unarchive",
         "tests/gateway/test_session_hygiene.py#gateway-human-turn-unarchive-hygiene-reads",
-        "tests/gateway/test_session_hygiene.py#gateway-human-turn-unarchive-hygiene-model"
+        "tests/gateway/test_session_hygiene.py#gateway-human-turn-unarchive-hygiene-model",
+        "cron/scheduler_delivery.py#archive-result-discord",
+        "cron/scheduler_delivery.py#archive-result-fire",
+        "gateway/mirror.py#archive-result-origin",
+        "cron/scheduler_delivery.py#archive-result-refusal",
+        "gateway/session_completion_notes.py#archive-result-terminal",
+        "gateway/session_results.py#archive-result-failure",
+        "persistence/sqlite/authority/_admission_store.py#archive-result-delivery",
+        "persistence/sqlite/conversation/_store/detached_results.py#archive-result-mirror",
+        "persistence/sqlite/conversation/_store/sessions.py#archive-result-boundary",
+        "gateway/session_completion_notes.py#archive-result-claim",
+        "gateway/session_completion_notes.py#archive-result-guard",
+        "gateway/session_completion_notes.py#archive-result-native",
+        "gateway/session_completion_notes.py#archive-result-policy",
+        "gateway/session_cron.py#archive-result-local-delivery",
+        "gateway/session_cron.py#archive-result-local-id",
+        "gateway/session_cron.py#archive-result-local-submit",
+        "gateway/session_cron.py#archive-result-local-wake",
+        "gateway/session_queue_batch.py#archive-result-batch",
+        "persistence/sqlite/authority/_admission_store.py#archive-result-person",
+        "persistence/sqlite/authority/_admission_store.py#archive-result-reply",
+        "persistence/sqlite/conversation/_store/detached_results.py#archive-result-note",
+        "persistence/sqlite/conversation/_store/detached_results.py#archive-result-visibility",
+        "gateway/run_busy.py#archive-result-native-join",
+        "gateway/run_busy.py#archive-result-slash-steer",
+        "gateway/run_inbound.py#archive-result-priority-result",
+        "gateway/run_inbound.py#archive-result-priority-accepted",
+        "gateway/run_inbound.py#archive-result-priority-redirect",
+        "gateway/run_inbound.py#archive-result-priority-steer",
+        "gateway/session_busy_controls.py#archive-result-correction",
+        "gateway/session_completion_notes.py#archive-result-comment",
+        "gateway/session_completion_notes.py#archive-result-closed",
+        "gateway/session_completion_notes.py#archive-result-obsolete",
+        "gateway/session_completion_notes.py#archive-result-kanban",
+        "persistence/sqlite/authority/_admission_store.py#archive-result-prior",
+        "tests/gateway/test_unviewed_completion_resumes_parent.py#archive-result-close-test",
+        "tests/gateway/test_unviewed_completion_resumes_parent.py#archive-result-closed-test",
+        "tests/gateway/test_unviewed_completion_resumes_parent.py#archive-result-note-test",
+        "tests/gateway/test_unviewed_completion_resumes_parent.py#archive-result-resume-test"
       ]
     },
     {
@@ -926,7 +965,59 @@
         "tests/forked/meta/test_kanban_idle_board_count.py"
       ],
       "brackets": [
-        "hermes_cli/kanban_db_dispatch.py#kanban-idle-board-count"
+        "hermes_cli/kanban_db_dispatch.py#kanban-idle-board-count",
+        "hermes_cli/kanban_db_dispatch.py#kanban-idle-board-count-argument",
+        "hermes_cli/kanban_db_dispatch.py#kanban-idle-board-count-pass",
+        "hermes_cli/kanban_db_dispatch.py#kanban-idle-board-count-reading"
+      ]
+    },
+    {
+      "id": "skill-lookup-one-scan",
+      "status": "implemented",
+      "paths": [
+        "tools/skills_tool_narrow.py",
+        "tests/forked/meta/test_skill_lookup_one_scan.py"
+      ],
+      "brackets": [
+        "tools/skills_tool.py#skill-lookup-one-scan-import",
+        "tools/skills_tool.py#skill-lookup-one-scan-files",
+        "tools/skills_tool.py#skill-lookup-one-scan-flat"
+      ]
+    },
+    {
+      "id": "gateway-short-lock-turns",
+      "status": "implemented",
+      "paths": [
+        "tests/forked/meta/test_gateway_short_lock_turns.py"
+      ],
+      "brackets": [
+        "gateway/run_bootstrap.py#gateway-short-lock-turns"
+      ]
+    },
+    {
+      "id": "kanban-finished-run-no-nudge",
+      "status": "implemented",
+      "paths": [
+        "tests/forked/meta/test_kanban_finished_run_no_nudge.py"
+      ],
+      "brackets": [
+        "agent/kanban_stop.py#kanban-finished-run-no-nudge",
+        "agent/kanban_stop.py#kanban-finished-run-no-nudge-check",
+        "agent/kanban_stop.py#kanban-finished-run-no-nudge-imports"
+      ]
+    },
+    {
+      "id": "kanban-low-memory-turns",
+      "status": "implemented",
+      "paths": [
+        "hermes_cli/kanban_low_memory.py",
+        "tests/forked/meta/test_kanban_low_memory_turns.py"
+      ],
+      "brackets": [
+        "apps/docs/content/en/user-guide/features/kanban.md#kanban-low-memory-turns-docs",
+        "hermes_cli/config_defaults.py#kanban-low-memory-turns",
+        "hermes_cli/kanban_db_dispatch.py#kanban-low-memory-turns",
+        "hermes_cli/kanban_db_dispatch.py#kanban-low-memory-turns-size"
       ]
     },
     {
@@ -1055,9 +1146,16 @@
     "gateway/command_scope.py": "agent-command-memory-limit",
     "tests/forked/meta/test_agent_command_memory_limit.py": "agent-command-memory-limit",
     "tests/forked/meta/test_webhook_reply_reopen.py": "webhook-reply-reopen",
+    "tests/forked/meta/test_archived_chat_results.py": "gateway-human-turn-unarchive",
     "persistence/sqlite/conversation/_store/newest_search.py": "newest-session-search",
     "tests/forked/meta/test_newest_session_search.py": "newest-session-search",
     "tests/forked/meta/test_kanban_idle_board_count.py": "kanban-idle-board-count",
+    "tools/skills_tool_narrow.py": "skill-lookup-one-scan",
+    "tests/forked/meta/test_skill_lookup_one_scan.py": "skill-lookup-one-scan",
+    "tests/forked/meta/test_gateway_short_lock_turns.py": "gateway-short-lock-turns",
+    "tests/forked/meta/test_kanban_finished_run_no_nudge.py": "kanban-finished-run-no-nudge",
+    "tests/forked/meta/test_kanban_low_memory_turns.py": "kanban-low-memory-turns",
+    "hermes_cli/kanban_low_memory.py": "kanban-low-memory-turns",
     "hermes_cli/web_routers/_conversation.py": "messages-only-page",
     "tests/forked/meta/test_messages_only_page.py": "messages-only-page",
     "persistence/sqlite/conversation/_store/transcript_outline.py": "messages-only-page",
@@ -1383,6 +1481,8 @@
     }
   },
   "replacements": {
+    "cron/scheduler_delivery.py#archive-result-refusal": "        logger.debug(\n            \"Job '%s': delivery mirror failed for %s:%s: %s\", job.get(\"id\", \"?\"), platform_name,\n            chat_id, e,\n        )\n",
+    "persistence/sqlite/conversation/_store/detached_results.py#archive-result-mirror": "        _check_transcript_write_guards(holder, conn, session_id, None, reject_active_turn_lease=True)\n",
     "gateway/run_notifications.py#completion-wake-batches-flush-identity": "                if getattr(self, 'session_authority', None) is not None:\n                    candidate_evt = dict(candidate_evt, _automation_identities=[\n                        producer_identity(self, evt) for _text, evt, _future in entries_to_deliver])\n",
     "tests/agent/test_todo_snapshot_merged_user_turn.py#compaction-live-wake-inflight-memory-witness": "    stamped = dict(before)\n    stamped[MERGED_TURN_PREFIX] = \"[2026-04-13T17:02:06+0200] \" + before[MERGED_TURN_PREFIX]\n    assert _previous_user_message_text([stamped]) == expected\n",
     "gateway/run_turn_hygiene.py#quiet-compression-deferral-doc": "        \"\"\"``except HygieneTurnHoldExceeded`` body: keep or cancel the worker's commit admission,\n        notify the user, and re-raise; returns the compressed transcript only when the worker\n        was already committing.\n\n        Turn-hold expiry is an availability boundary, not a failure: the streak must NOT advance,\n        only flat retry spacing is recorded. A watermark-fenced commit (rows appended after\n        compression start survive as cloned tail) KEEPS admission: the turn proceeds uncompressed\n        now and the summary is adopted at the worker's fenced commit \u2014 always cancelling burned\n        every attempt for thinking summary models. Without the fence a late commit could clobber\n        newer turns, so cancel.\"\"\"\n",
@@ -1542,6 +1642,7 @@
     "gateway/kanban_watchers_notifier.py#completion-wake-batches-contention": "            except WakeNotAccepted:\n",
     "hermes_cli/kanban_db.py#kanban-intentional-resume-claim": "    \"\"\"Atomically transition ``ready -> running``.\n\n    Returns the claimed ``Task`` on success, ``None`` if the task was\n    already claimed (or is not ``ready``, or no longer ``expect_assignee``'s).\n    \"\"\"\n    now = int(time.time())\n    lock = claimer or _claimer_id()\n    expires = now + _resolve_claim_ttl_seconds(ttl_seconds)\n    with write_txn(conn):\n        # Single enforcement point: never ready -> running with an undone\n        # parent, whichever writer set 'ready'. Demote to 'todo';\n        # recompute_ready re-promotes when the parents finish.\n",
     "hermes_cli/kanban_db.py#kanban-intentional-resume-comment": "    now = int(time.time())\n    # ``allow_nested=True``: graph builders (kanban_swarm blackboard seeding)\n    # compose comment writes under one outer commit.\n    with write_txn(conn, allow_nested=True):\n        _require_task(conn, task_id)\n        cur = conn.execute(\n            \"INSERT INTO task_comments (task_id, author, body, created_at) \"\n            \"VALUES (?, ?, ?, ?)\", (task_id, author.strip(), body.strip(), now),\n        )\n        _append_event(conn, task_id, \"commented\", {\"author\": author, \"len\": len(body)})\n",
+    "hermes_cli/kanban_db_dispatch.py#kanban-idle-board-count-reading": "    pressure = _memory_pressure_level()\n",
     "hermes_cli/kanban_db_dispatch.py#kanban-worker-reaping": "    \"\"\"Reap exited workers without blocking; returns reaped PIDs. POSIX reaps\n    every child via ``waitpid(-1)``; Windows polls the ``Popen`` handles\n    parked by ``_default_spawn`` (the only way to learn a child's exit code\n    there), so the rate-limit sentinel exit is classified on both hosts.\"\"\"\n    reaped: list[int] = []\n    if _kb._IS_WINDOWS:\n        for pid, proc in list(_live_worker_procs.items()):\n            returncode = proc.poll()\n            if returncode is None:\n                continue\n            _record_worker_exit(pid, _wait_status_from_returncode(returncode))\n            _live_worker_procs.pop(pid, None)\n            reaped.append(pid)\n        return reaped\n    try:\n        while True:\n            try:\n                pid, status = os.waitpid(-1, os.WNOHANG)\n            except ChildProcessError:\n                break\n            if pid == 0:\n                break\n            _record_worker_exit(pid, status)\n            reaped.append(pid)\n    except Exception:\n        pass\n",
     "hermes_cli/kanban_db_dispatch.py#kanban-worker-reaping-handles": "# Windows has no ``waitpid(-1)``: a child's exit code is only recoverable\n# through a live handle, so ``_default_spawn`` parks each worker's ``Popen``\n# here (Windows only) and ``reap_worker_zombies`` polls it. Entry: ``pid -> Popen``.\n_live_worker_procs: dict[int, subprocess.Popen] = {}\n",
     "hermes_cli/kanban_db_dispatch.py#kanban-worker-reaping-spawn": "    except FileNotFoundError:\n        log_f.close()\n        raise RuntimeError(\n            \"`hermes` executable not found on PATH. \"\n            \"Install Hermes Agent or activate its venv before running the kanban dispatcher.\"\n        )\n    # Intentionally NOT closing log_f: the child keeps writing after return;\n    # the OS-level FD stays open in the child until it exits.\n    if _kb._IS_WINDOWS:\n        _live_worker_procs[proc.pid] = proc\n",
@@ -1555,6 +1656,30 @@
     "tools/code_kernel.py#agent-command-memory-limit-kernel-idle": "    return [_REGISTRY.pop_lost(k, \"idle\") for k in list(_KERNELS)\n",
     "tools/code_kernel.py#agent-command-memory-limit-kernel-died": "            lost_why = \"died\"\n",
     "tools/code_kernel.py#agent-command-memory-limit-kernel-evicted": "        expired.extend(_REGISTRY.pop_lost(k, \"evicted\") for k in by_age[: max(0, len(unpinned) - cap)])\n",
+    "cron/scheduler_delivery.py#archive-result-discord": "    \"\"\"Best-effort mirror of a cron delivery into the origin chat's session. No-op unless\n    ``enabled`` (caller resolves it, scoped to the origin target). Rides the same\n    ``mirror_to_session`` path as ``send_message``, passing ``user_id`` so user-isolated group\n    chats resolve to the scheduling member. All failures swallowed \u2014 a successful delivery must\n    never be reported failed because the mirror broke.\"\"\"\n    if not enabled:\n        return\n    text = (mirror_text or \"\").strip()\n    if not text:\n        return\n    try:\n        from gateway.mirror import mirror_to_session\n        # The brief is not the agent speaking; an assistant-role mirror lands as assistant\u2192assistant after\n        # the agent's last turn and breaks strict alternation (issue #2221, the exact failure #2313\n        # removed). A user-role turn collapses safely via repair_message_sequence's consecutive-user merge\n        # on every provider, and the prefix preserves the \"this came from cron\" context that the dropped\n        # SQLite mirror metadata would otherwise lose on replay.\n        ok = mirror_to_session(\n            platform_name, str(chat_id), _cron_mirror_message(job, text),\n            source_label=\"cron\", thread_id=thread_id, user_id=user_id, role=\"user\")\n",
+    "cron/scheduler_delivery.py#archive-result-fire": "                                                cleaned_delivery_content, diagnostic=for_failure)\n",
+    "gateway/session_completion_notes.py#archive-result-claim": "    from gateway.session_viewer_close import watched\n    live = authority.sessions.get(ref.session_id)\n    return (live is not None and watched(live)) or not _archived_by_user(_session_row(authority, ref.session_id))\n",
+    "gateway/session_completion_notes.py#archive-result-guard": "    if (live is None or (watched(live) and _producer(descriptor['identity']) not in _ALWAYS_NOTED)\n            or _wakes_unviewed_parent(authority, ref.session_id, live, descriptor)):\n",
+    "gateway/session_cron.py#archive-result-local-delivery": "def deliver_to_local_chat(home, chat_id, text, *, diagnostic=False):\n",
+    "gateway/session_cron.py#archive-result-local-id": "async def _admit_local_delivery(authority, chat_id, text, metadata):\n",
+    "gateway/session_cron.py#archive-result-local-submit": "            _admit_local_delivery(authority, chat_id, text, metadata), loop).result(timeout=60)\n",
+    "gateway/session_cron.py#archive-result-local-wake": "        return await admit_route_wake(authority.runner, adapter, source, text, 'cron', metadata)\n",
+    "gateway/session_queue_batch.py#archive-result-batch": "            if live.source.platform != Platform.LOCAL or (not watched(live) and _closed_by_user(authority, ref.session_id)):\n",
+    "gateway/run_inbound.py#archive-result-priority-steer": "            self._hm_busy_steer(event, running_agent, _quick_key)\n",
+    "gateway/run_inbound.py#archive-result-priority-result": "    def _hm_busy_steer(self, event: MessageEvent, running_agent: Any, _quick_key: str) -> None:\n",
+    "gateway/run_inbound.py#archive-result-priority-accepted": "            return\n        logger.debug(\"PRIORITY steer-fallback-to-queue for session %s\", _quick_key)\n        self._queue_or_replace_pending_event(_quick_key, event)\n",
+    "gateway/session_completion_notes.py#archive-result-comment": "# except in a chat the user archived (``_archived_by_user``). Exit, /new and a TUI close do not stop it.\n",
+    "gateway/session_completion_notes.py#archive-result-obsolete": "def _archived_by_user(row):\n    \"\"\"A deliberate archive, not the idle sweep's ``auto_archived`` (#173667).\"\"\"\n    return row is not None and bool(row.archived) and not row.auto_archived\n\n\n",
+    "persistence/sqlite/authority/_admission_store.py#archive-result-person": "        return _row(_admission(conn, admission_id)), True\n",
+    "gateway/session_completion_notes.py#archive-result-closed": "    return row is not None and ((bool(row.ended_at) and row.end_reason not in RECOVERABLE_END_REASONS)\n                                or _archived_by_user(row))\n",
+    "gateway/session_completion_notes.py#archive-result-kanban": "    if _archived_by_user(_session_row(authority, session_id)) if kanban else _closed_by_user(authority, session_id):\n",
+    "gateway/run_busy.py#archive-result-native-join": "            # Steerable: plain text, OR every attachment is voice media folded into steer_text.\n            # A follow-up qualifies for steering when it is plain text, OR when every attachment is\n            # STT-eligible voice media whose transcript was just folded into steer_text \u2014 otherwise a voice\n            # note in steer mode silently degrades to queue mode (#58780).\n            _steer_media_urls = getattr(event, \"media_urls\", None) or []\n            _steer_all_voice = bool(_steer_media_urls) and (\n                len(self._pending_event_audio_paths(event)) == len(_steer_media_urls)\n            )\n            if steer_text and (plain_text or _steer_all_voice) and agent_live and hasattr(running_agent, \"steer\"):\n                steered = self._try_agent_verb(\n                    running_agent, \"steer\", steer_text, session_key, event=event\n                )\n            if steered:\n                self._fold_into_running_turn(running_agent, session_key, event)\n            else:\n                effective_mode = \"queue\"\n        elif (\n            effective_mode == \"interrupt\" and plain_text and agent_live\n            and getattr(running_agent, \"_supports_active_turn_redirect\", False) is True\n            and hasattr(running_agent, \"redirect\")\n        ):\n            redirected = self._redirect_active_turn(\n                running_agent, (event.text or \"\").strip(), session_key, event\n            )\n",
+    "tests/gateway/test_unviewed_completion_resumes_parent.py#archive-result-close-test": "        assert len(seen) == 2 and len(_notes(authority, target, 'r_closing')) == 1\n",
+    "tests/gateway/test_unviewed_completion_resumes_parent.py#archive-result-closed-test": "        assert bool(row['archived']) is archived\n",
+    "tests/gateway/test_unviewed_completion_resumes_parent.py#archive-result-note-test": "            assert session_row(authority.persistence, target)['archived'], 'the note leaves the chat archived'\n",
+    "tests/gateway/test_unviewed_completion_resumes_parent.py#archive-result-resume-test": "        assert len(seen) == 2 and 'r_reopened' in seen[1][0]\n",
+    "tools/skills_tool.py#skill-lookup-one-scan-files": "        for found_skill_md in iter_skill_index_files(search_dir, \"SKILL.md\"):\n",
+    "tools/skills_tool.py#skill-lookup-one-scan-flat": "        for found_md in _iter_legacy_flat_md(search_dir, f\"{name}.md\"):\n",
     "persistence/sqlite/conversation/_store/messages.py#messages-only-page-seek": "    source = \"SELECT display_order, id AS position FROM messages INDEXED BY {} WHERE session_id = ?1 AND (active = 1 OR compacted = 1)\"\n    candidates = source.format(\"idx_messages_session_id\") + filters\n    if after is not None and latest:\n        # Seek ordinary slots and include anchors whose forward link crosses the cursor.\n        candidates = (source.format(\"idx_messages_display_page\") + \" AND display_order < ?2\" + filters + \" UNION ALL \"\n                      + source.format(\"idx_messages_session_id\") + \" AND display_order >= ?2\" + filters)\n",
     "tests/hermes_cli/test_session_cursor_paging.py#messages-only-page-seek-test": "def test_cursor_paging_uses_indexed_seek_on_display_order(cursor_client, monkeypatch):\n    \"\"\"The real SQL statement executed for a before_cursor display read seeks idx_messages_display_page on display_order < ?.\"\"\"\n",
     "tests/hermes_cli/test_session_cursor_paging.py#messages-only-page-seek-statement": "    page_queries = [stmt for stmt in traced if \"WITH page AS\" in stmt and \"display_order <\" in stmt]\n    assert page_queries, f\"expected keyset display_order query in traced statements: {traced}\"\n",
@@ -1565,6 +1690,12 @@
     "persistence/sqlite/conversation/_store/lineage_tail.py#messages-only-page-suffix-rows": "        rows = conn.execute(_lineage_rows_sql(\"*\", suffix, f\"{active_clause} AND id >= {int(since)}\"),\n"
   },
   "bracket_owners": {
+    "cron/scheduler_delivery.py#archive-result-refusal": "gateway-human-turn-unarchive",
+    "gateway/session_completion_notes.py#archive-result-terminal": "gateway-human-turn-unarchive",
+    "gateway/session_results.py#archive-result-failure": "gateway-human-turn-unarchive",
+    "persistence/sqlite/authority/_admission_store.py#archive-result-delivery": "gateway-human-turn-unarchive",
+    "persistence/sqlite/conversation/_store/detached_results.py#archive-result-mirror": "gateway-human-turn-unarchive",
+    "persistence/sqlite/conversation/_store/sessions.py#archive-result-boundary": "gateway-human-turn-unarchive",
     "gateway/run_notifications.py#completion-wake-batches-flush-identity": "completion-wake-batches",
     "tests/agent/test_todo_snapshot_merged_user_turn.py#compaction-live-wake-inflight-memory-witness": "compaction-live-wake-inflight",
     "persistence/sqlite/authority/_admission_store.py#completion-wake-batches-carry-inherit-hold": "completion-wake-batches",
@@ -1929,9 +2060,55 @@
     "gateway/run_bootstrap.py#agent-command-memory-limit-boot": "agent-command-memory-limit",
     "gateway/platforms/webhook_ingress.py#webhook-reply-reopen": "webhook-reply-reopen",
     "gateway/session_ingress.py#webhook-reply-reopen-claim": "webhook-reply-reopen",
+    "cron/scheduler_delivery.py#archive-result-discord": "gateway-human-turn-unarchive",
+    "cron/scheduler_delivery.py#archive-result-fire": "gateway-human-turn-unarchive",
+    "gateway/mirror.py#archive-result-origin": "gateway-human-turn-unarchive",
+    "gateway/session_completion_notes.py#archive-result-claim": "gateway-human-turn-unarchive",
+    "gateway/session_completion_notes.py#archive-result-guard": "gateway-human-turn-unarchive",
+    "gateway/session_completion_notes.py#archive-result-native": "gateway-human-turn-unarchive",
+    "gateway/session_completion_notes.py#archive-result-policy": "gateway-human-turn-unarchive",
+    "gateway/session_cron.py#archive-result-local-delivery": "gateway-human-turn-unarchive",
+    "gateway/session_cron.py#archive-result-local-id": "gateway-human-turn-unarchive",
+    "gateway/session_cron.py#archive-result-local-submit": "gateway-human-turn-unarchive",
+    "gateway/session_cron.py#archive-result-local-wake": "gateway-human-turn-unarchive",
+    "gateway/session_queue_batch.py#archive-result-batch": "gateway-human-turn-unarchive",
+    "persistence/sqlite/authority/_admission_store.py#archive-result-person": "gateway-human-turn-unarchive",
+    "persistence/sqlite/authority/_admission_store.py#archive-result-reply": "gateway-human-turn-unarchive",
+    "persistence/sqlite/conversation/_store/detached_results.py#archive-result-note": "gateway-human-turn-unarchive",
+    "persistence/sqlite/conversation/_store/detached_results.py#archive-result-visibility": "gateway-human-turn-unarchive",
     "persistence/sqlite/conversation/_store/search.py#newest-session-search-import": "newest-session-search",
     "persistence/sqlite/conversation/_store/search.py#newest-session-search": "newest-session-search",
     "hermes_cli/kanban_db_dispatch.py#kanban-idle-board-count": "kanban-idle-board-count",
+    "hermes_cli/kanban_db_dispatch.py#kanban-idle-board-count-argument": "kanban-idle-board-count",
+    "hermes_cli/kanban_db_dispatch.py#kanban-idle-board-count-pass": "kanban-idle-board-count",
+    "hermes_cli/kanban_db_dispatch.py#kanban-idle-board-count-reading": "kanban-idle-board-count",
+    "gateway/run_busy.py#archive-result-native-join": "gateway-human-turn-unarchive",
+    "gateway/run_busy.py#archive-result-slash-steer": "gateway-human-turn-unarchive",
+    "gateway/run_inbound.py#archive-result-priority-result": "gateway-human-turn-unarchive",
+    "gateway/run_inbound.py#archive-result-priority-accepted": "gateway-human-turn-unarchive",
+    "gateway/run_inbound.py#archive-result-priority-redirect": "gateway-human-turn-unarchive",
+    "gateway/run_inbound.py#archive-result-priority-steer": "gateway-human-turn-unarchive",
+    "gateway/session_busy_controls.py#archive-result-correction": "gateway-human-turn-unarchive",
+    "gateway/session_completion_notes.py#archive-result-comment": "gateway-human-turn-unarchive",
+    "gateway/session_completion_notes.py#archive-result-closed": "gateway-human-turn-unarchive",
+    "gateway/session_completion_notes.py#archive-result-obsolete": "gateway-human-turn-unarchive",
+    "gateway/session_completion_notes.py#archive-result-kanban": "gateway-human-turn-unarchive",
+    "persistence/sqlite/authority/_admission_store.py#archive-result-prior": "gateway-human-turn-unarchive",
+    "tests/gateway/test_unviewed_completion_resumes_parent.py#archive-result-close-test": "gateway-human-turn-unarchive",
+    "tests/gateway/test_unviewed_completion_resumes_parent.py#archive-result-closed-test": "gateway-human-turn-unarchive",
+    "tests/gateway/test_unviewed_completion_resumes_parent.py#archive-result-note-test": "gateway-human-turn-unarchive",
+    "tests/gateway/test_unviewed_completion_resumes_parent.py#archive-result-resume-test": "gateway-human-turn-unarchive",
+    "tools/skills_tool.py#skill-lookup-one-scan-files": "skill-lookup-one-scan",
+    "tools/skills_tool.py#skill-lookup-one-scan-flat": "skill-lookup-one-scan",
+    "gateway/run_bootstrap.py#gateway-short-lock-turns": "gateway-short-lock-turns",
+    "tools/skills_tool.py#skill-lookup-one-scan-import": "skill-lookup-one-scan",
+    "agent/kanban_stop.py#kanban-finished-run-no-nudge": "kanban-finished-run-no-nudge",
+    "agent/kanban_stop.py#kanban-finished-run-no-nudge-check": "kanban-finished-run-no-nudge",
+    "agent/kanban_stop.py#kanban-finished-run-no-nudge-imports": "kanban-finished-run-no-nudge",
+    "hermes_cli/config_defaults.py#kanban-low-memory-turns": "kanban-low-memory-turns",
+    "hermes_cli/kanban_db_dispatch.py#kanban-low-memory-turns": "kanban-low-memory-turns",
+    "hermes_cli/kanban_db_dispatch.py#kanban-low-memory-turns-size": "kanban-low-memory-turns",
+    "apps/docs/content/en/user-guide/features/kanban.md#kanban-low-memory-turns-docs": "kanban-low-memory-turns",
     "apps/docs/content/en/user-guide/features/web-dashboard.md#messages-only-page-docs": "messages-only-page",
     "hermes_cli/web_routers/sessions.py#messages-only-page-import": "messages-only-page",
     "hermes_cli/web_routers/sessions.py#messages-only-page-rows": "messages-only-page",

@@ -304,10 +304,11 @@
     },
     {
       "id": "gateway-human-turn-unarchive",
-      "outcome": "A message from a person (not a self-injected internal turn) on a gateway session whose lineage is archived un-archives that lineage, so the session shows in the Hermes app list and `hermes sessions list` again. Closing a Discord thread archives its session with `hermes sessions archive --chat-id`, a deliberate archive that resume and compression never undo, while the next message in that thread resumes the same session. Process completions, cron, wakes and other internal=True turns leave the archive alone. Upstream replaces it when upstream un-archives a deliberately archived gateway session on a new user message, with no hybrid.",
+      "outcome": "A person's message restores the same deliberately archived gateway conversation as before. A new agent reply, origin cron delivery or background result note restores it unread in the session list, including app and Discord histories across compression. Admission alone, silence, blank output, progress, Inbox delivery, old results and replay do not restore it. Background results remain notes without model calls until the person replies, even across restart. No additional notification is sent. Upstream replaces this when it preserves both visibility and note-only behavior.",
       "mode": "core",
       "tests": [
-        "tests/forked/meta/test_gateway_human_turn_unarchive.py"
+        "tests/forked/meta/test_gateway_human_turn_unarchive.py",
+        "tests/forked/meta/test_archived_chat_results.py"
       ]
     },
     {
@@ -440,10 +441,42 @@
     },
     {
       "id": "kanban-idle-board-count",
-      "outcome": "A Kanban dispatcher tick opens the other boards' databases to count their running cards only when its own board has an unclaimed card to start, ready or in an enabled review lane. The host-wide cap on running cards applies to every start as before, and a board without such a card still reclaims, promotes and reports memory pressure. Retire when upstream counts the running cards of all boards at most once per dispatcher pass (upstream issue 150278).",
+      "outcome": "A Kanban dispatcher tick opens the other boards' databases to count their running cards only when its own board has an unclaimed card to start, ready or in an enabled review lane, or when memory pressure is elevated or critical. The host-wide cap on running cards applies to every start as before, and a board without such a card still reclaims, promotes and reports the same memory pressure as before, which is none on a host that is at its cap. Retire when upstream counts the running cards of all boards at most once per dispatcher pass (upstream issue 150278).",
       "mode": "core",
       "tests": [
         "tests/forked/meta/test_kanban_idle_board_count.py"
+      ]
+    },
+    {
+      "id": "skill-lookup-one-scan",
+      "outcome": "Looking up a skill by name reads the skill library in child processes, so a busy gateway does not wait for the interpreter lock at every file. The result is the same as from the walk in Python: the same skill, precedence, collision refusal, exclusions and quarantine. One difference is intended: a folder named like a flat skill file no longer counts as a skill. Every lookup reads the library again, so an added, edited, moved or deleted skill counts at once. The walk still runs when ripgrep is missing or fails, or when the name is not plain. Retire when upstream's lookup no longer opens every skill file from Python.",
+      "mode": "core",
+      "tests": [
+        "tests/forked/meta/test_skill_lookup_one_scan.py"
+      ]
+    },
+    {
+      "id": "gateway-short-lock-turns",
+      "outcome": "A gateway process asks a running thread to give up the interpreter lock after 0.5 ms instead of 5 ms, from before its first background work until it exits, so that chats and tools with many small waits are not held up by busy threads. Command-line, worker and cron processes keep Python's default. Retire when upstream sets a gateway switch interval.",
+      "mode": "core",
+      "tests": [
+        "tests/forked/meta/test_gateway_short_lock_turns.py"
+      ]
+    },
+    {
+      "id": "kanban-finished-run-no-nudge",
+      "outcome": "A Kanban worker whose own run the board has ended is not told to hand in its card again, also when the call that ended it ran inside Code Mode, went through a tool bridge or was compressed out of the transcript, and also when another worker already has the card. A worker whose run is open, or whose board cannot be read, is told as before. Retire when upstream asks the board about the worker's own run before it tells the worker (upstream issue 165251).",
+      "mode": "core",
+      "tests": [
+        "tests/forked/meta/test_kanban_finished_run_no_nudge.py"
+      ]
+    },
+    {
+      "id": "kanban-low-memory-turns",
+      "outcome": "With kanban.low_memory set, and while less than below_gb of memory is available, a dispatcher tick starts at most one card on a board that first_boards does not name, seconds_apart after the last start on that board. A card that has waited max_wait_seconds may start regardless, one for each tick. Boards that first_boards names are not limited, nor is any board while enough memory is available or its amount is unknown. Running workers are never touched. The setting is read on every tick, and without it dispatch is unchanged. Retire when upstream can keep memory for chosen boards.",
+      "mode": "core",
+      "tests": [
+        "tests/forked/meta/test_kanban_low_memory_turns.py"
       ]
     },
     {

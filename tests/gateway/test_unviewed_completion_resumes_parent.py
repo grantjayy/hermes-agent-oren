@@ -138,7 +138,10 @@ async def test_result_in_a_chat_the_user_archived_stays_a_note(tmp_path, monkeyp
         assert (len(seen), len(_notes(authority, target, name))) == (int(turn), 1 - int(turn))
         assert live.unattended_wakes == int(turn and kind == 'failed_delegation'), 'a note spends no wake'
         if not turn:
-            assert session_row(authority.persistence, target)['archived'], 'the note leaves the chat archived'
+# FORK-BEGIN archive-result-note-test
+            row = session_row(authority.persistence, target)
+            assert not row['archived'] and row['last_read_at'] == 0
+# FORK-END archive-result-note-test
     finally:
         close_stores_under(authority.persistence.scope.profile_dir)
 
@@ -167,7 +170,11 @@ async def test_finished_card_after_exit_still_runs_unless_archived(tmp_path, mon
         assert authority.sessions[ref.session_id].unattended_wakes == 0, 'a note spends no wake'
         row = session_row(authority.persistence, target)
         assert bool(row['ended_at']) is not turn, 'only the turn reopens the closed row'
-        assert bool(row['archived']) is archived
+# FORK-BEGIN archive-result-closed-test
+        assert not row['archived']
+        if archived:
+            assert row['last_read_at'] == 0
+# FORK-END archive-result-closed-test
     finally:
         close_stores_under(authority.persistence.scope.profile_dir)
 
@@ -296,7 +303,9 @@ async def test_archived_chat_is_not_watched_by_the_window_left_on_it(tmp_path, m
         await call('session.resume')
         await _wake(runner, ref, live, target, kind, 'r_reopened')
         await authority._drain(ref)
-        assert len(seen) == 2 and 'r_reopened' in seen[1][0]
+# FORK-BEGIN archive-result-resume-test
+        assert len(seen) == 1 and len(_notes(authority, target, 'r_reopened')) == 1
+# FORK-END archive-result-resume-test
         await archive()
         assert live.subscribers and not watched(live), 'the window keeps its events'
         await archive(False)
@@ -308,7 +317,9 @@ async def test_archived_chat_is_not_watched_by_the_window_left_on_it(tmp_path, m
             await authority._drain(ref)
         monkeypatch.setattr(window, '_stop_orphaned_oneshot', result_lands_while_closing)
         await window.close()
-        assert len(seen) == 2 and len(_notes(authority, target, 'r_closing')) == 1
+# FORK-BEGIN archive-result-close-test
+        assert len(seen) == 1 and len(_notes(authority, target, 'r_closing')) == 1
+# FORK-END archive-result-close-test
         assert not live.subscribers
     finally:
         await window.close()

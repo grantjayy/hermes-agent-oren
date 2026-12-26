@@ -588,8 +588,8 @@ class GatewayTurnPrepareMixin:
         # (internal=True: process completions, cron, wakes) leave the archive alone.
         if not getattr(event, "internal", False) and (store := self.persistence) is not None:
             try:
-                row = await store.aio.sessions.get(session_entry.session_id)
-                if row is not None and row.archived:
+                from gateway.session_completion_notes import resumes_archive
+                if await resumes_archive(store, event, claim, source, session_entry.session_id):
                     await store.aio.sessions.set_archived(session_entry.session_id, False)
             except Exception:
                 logger.debug("Failed to un-archive session %s", session_entry.session_id, exc_info=True)

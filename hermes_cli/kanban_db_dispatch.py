@@ -1,3 +1,6 @@
+# FORK-BEGIN kanban-low-memory-turns-size
+# health: allow FILE_LINES -- private fork fences for turns while memory is low (requirement kanban-low-memory-turns), logic in hermes_cli/kanban_low_memory.py; the fork cannot split this upstream file
+# FORK-END kanban-low-memory-turns-size
 """Dispatcher: crash/stale/orphan detection, failure accounting and the respawn circuit breaker, memory-aware concurrency caps, the one-shot ``dispatch_once`` pass, worker spawning (``_default_spawn``), worker-log rotation and the long-lived ``run_daemon`` loop.
 
 Split out of ``hermes_cli.kanban_db``; origin-resident helpers are reached
@@ -2018,6 +2021,9 @@ def _tick_spawn_budget(
     max_spawn: Optional[int],
     max_in_progress: Optional[int],
     board: Optional[str],
+# FORK-BEGIN kanban-idle-board-count-argument
+    pressure: Optional[str] = None,
+# FORK-END kanban-idle-board-count-argument
 ) -> tuple[bool, Optional[int]]:
     """``(may_spawn, spawn_budget)`` for this tick; ``budget None`` = uncapped.
 
@@ -2053,7 +2059,9 @@ def _tick_spawn_budget(
     # critical -> spawn nothing this tick; elevated -> at most one new worker.
     # Reclaim/promotion already ran, so bookkeeping stays live; deferred tasks
     # wait for a later tick. "unknown" imposes no restriction.
-    pressure = _memory_pressure_level()
+# FORK-BEGIN kanban-idle-board-count-reading
+    pressure = pressure or _memory_pressure_level()  # one reading decides and reports
+# FORK-END kanban-idle-board-count-reading
     if pressure == "critical":
         result.memory_pressure = pressure
         _kb._log.warning(
@@ -2157,15 +2165,18 @@ def _dispatch_once_locked(
         failure_limit=failure_limit, reconcile_orphans=reconcile_orphans, board=board,
     )
 # FORK-BEGIN kanban-idle-board-count
-    if max_in_progress is not None and not _lane_rows(conn, "ready") and not (
-            review_dispatch_enabled() and _lane_rows(conn, "review")):
-        # The host-wide cap opens every other board's database. A board with no card to start has no use for it;
-        # a card that arrives after this look waits for the next tick, so nothing starts uncounted.
-        _tick_spawn_budget(conn, result, max_spawn=max_spawn, max_in_progress=None, board=board)
+    # Nothing to start and no memory pressure to report: skip the host-wide count, which opens every other board's
+    # database. A card that arrives after this look waits for the next tick, so nothing starts uncounted.
+    waiting = _lane_rows(conn, "ready") or (review_dispatch_enabled() and _lane_rows(conn, "review"))
+    pressure = None if waiting else _memory_pressure_level()
+    if pressure not in (None, "elevated", "critical"):
         return result
 # FORK-END kanban-idle-board-count
     may_spawn, spawn_budget = _tick_spawn_budget(
         conn, result, max_spawn=max_spawn, max_in_progress=max_in_progress, board=board,
+# FORK-BEGIN kanban-idle-board-count-pass
+        pressure=pressure,
+# FORK-END kanban-idle-board-count-pass
     )
     if not may_spawn:
         return result
@@ -2174,6 +2185,17 @@ def _dispatch_once_locked(
     # Review rows are enumerated up front so the budget split can see whether
     # review work exists at all.
     review_rows = _lane_rows(conn, "review") if review_dispatch_enabled() else []
+# FORK-BEGIN kanban-low-memory-turns
+    from hermes_cli import kanban_low_memory
+
+    turns = kanban_low_memory.cards_with_a_turn(
+        conn, board or _kb.get_current_board(), [row["id"] for row in (*ready_rows, *review_rows)],
+        _kanban_config().get("low_memory"), _system_memory_sample)
+    if turns is not None:
+        result.memory_pressure = result.memory_pressure or "low"
+        spawn_budget = 1 if spawn_budget is None else min(spawn_budget, 1)
+        ready_rows, review_rows = ([row for row in rows if row["id"] in turns] for rows in (ready_rows, review_rows))
+# FORK-END kanban-low-memory-turns
     # Per-profile cap. Deferred tasks go to skipped_per_profile_capped, not
     # skipped_unassigned — "busy, retry later" differs from "needs routing".
     # Resolved BEFORE the review reservation so the reservation can see which

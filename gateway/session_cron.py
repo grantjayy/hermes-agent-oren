@@ -40,7 +40,9 @@ def owner_for_home(home):
     return None
 
 
-async def _admit_local_delivery(authority, chat_id, text, metadata):
+# FORK-BEGIN archive-result-local-id
+async def _admit_local_delivery(authority, chat_id, text, metadata, execution_id=None):
+# FORK-END archive-result-local-id
     from gateway.config import Platform
     from gateway.session_authorities import owner_scope
     from gateway.session_automation import admit_route_wake
@@ -59,10 +61,23 @@ async def _admit_local_delivery(authority, chat_id, text, metadata):
         # conversation's own turn there.
         adapter = (local_adapter_map(authority)[Platform.LOCAL] if source.platform == Platform.LOCAL
                    else authority.runner._adapter_for_source(source))
-        return await admit_route_wake(authority.runner, adapter, source, text, 'cron', metadata)
+# FORK-BEGIN archive-result-local-wake
+        if execution_id:
+            # A retry after compression still names the original fire. The new physical target
+            # would otherwise change the admission fingerprint and turn a lost ACK into a conflict.
+            from gateway.session_automation import route_wake_identity
+            identity = route_wake_identity(authority.runner, source, 'cron', execution_id)
+            existing = await authority_persistence(authority).aio.admissions.find(
+                session_id=chat_id, principal_id='automation:' + authority.sessions[chat_id].route, request_id=identity)
+            if existing is not None:
+                return True
+        return await admit_route_wake(authority.runner, adapter, source, text, 'cron', metadata, request_id=execution_id)
+# FORK-END archive-result-local-wake
 
 
-def deliver_to_local_chat(home, chat_id, text, *, diagnostic=False):
+# FORK-BEGIN archive-result-local-delivery
+def deliver_to_local_chat(home, chat_id, text, *, diagnostic=False, execution_id=None):
+# FORK-END archive-result-local-delivery
     """Admit a cron result into local chat *chat_id*'s FIFO; at the head it is written into the chat's
     history as a note, never a turn (``session_completion_notes``). A local chat has no push transport
     (``LocalSessionAdapter.send`` only acknowledges a turn's own output), so only the owner in this
@@ -74,7 +89,9 @@ def deliver_to_local_chat(home, chat_id, text, *, diagnostic=False):
     metadata = {'notification_category': 'diagnostic'} if diagnostic else {}
     try:
         admitted = asyncio.run_coroutine_threadsafe(
-            _admit_local_delivery(authority, chat_id, text, metadata), loop).result(timeout=60)
+# FORK-BEGIN archive-result-local-submit
+            _admit_local_delivery(authority, chat_id, text, metadata, execution_id), loop).result(timeout=60)
+# FORK-END archive-result-local-submit
     except (AuthorityRefusal, KeyError, TimeoutError) as exc:  # unknown chat, refused admission, stalled owner
         return f"local chat {chat_id}: delivery not confirmed: {exc!r}"
     return None if admitted else f"local chat {chat_id}: delivery refused: the chat has no committed route"
