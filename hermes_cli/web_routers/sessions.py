@@ -1069,7 +1069,14 @@ def _chat_reader(store, read_sid: str, profile, *, inline_images: bool, outline:
     home = _history_profile_home(profile)
 
     def show(rows) -> list:
-        return _project_for_display(_shown_wire_rows(store, read_sid, rows, profile), home=home, inline_images=inline_images)
+        shown = _project_for_display(_shown_wire_rows(store, read_sid, rows, profile), home=home, inline_images=inline_images)
+        # A compaction's copy of an internal event keeps its uid but not its metadata, which says if it began a turn.
+        copied = {row.message_uid: out for row, out in zip(rows, shown, strict=True)
+                  if row.message_uid and row.display_kind is None and out.get("display_kind") == "hidden"}
+        for original in store.messages.read_message_copies(read_sid, sorted(copied)) if copied else ():
+            if metadata := original.as_wire_row().get("display_metadata"):
+                copied[original.message_uid]["display_metadata"] = metadata
+        return shown
     read = store.messages.read_transcript_outline if outline else store.messages.read_transcript_page
     return functools.partial(read, read_sid), show
 

@@ -370,6 +370,24 @@ def test_a_compaction_summary_leaves_no_marker(chat):
     assert _marks(_get(client, **LATEST, limit=10)["messages"]) == ["ask", "one", "two"]
 
 
+@pytest.mark.parametrize("copied", [False, True])
+@pytest.mark.parametrize("limit", [1, 10])
+def test_results_that_joined_a_running_turn_leave_no_marker(tmp_path, chat, limit, copied):
+    store, client = chat
+    (tmp_path / ".hermes" / "config.yaml").write_text("display:\n  hide_internal_events: true\n")
+    joined = {"display_kind": "process_complete", "display_metadata": {"joined_running_turn": True}}
+    seed_messages(store, "chat", _user("ship it"), _assistant("On it.", "a"), _result("a"), _user("a job finished", **joined),
+                  _assistant("", "b"), _result("b"), _assistant("Shipped."))
+    if copied:  # a compaction carries the row on without its kind and metadata
+        tail = [row.as_wire_row() for row in store.messages.read_transcript("chat")]
+        tail[3] = {key: value for key, value in tail[3].items() if key not in joined}
+        store.messages.compact("chat", [NewMessage.from_live(row) for row in (SUMMARY, *tail)], carried_tail_count=len(tail),
+                               watermark=store.messages.active_watermark("chat"))
+    shown = [message for body in _pages(client, limit) for message in body["messages"]]
+    assert _marks(shown) == ["ship it", "On it.", "Shipped."]
+    assert _loaded(client, shown[1]["tool_calls_after"]) == ["a", "b"]
+
+
 @pytest.mark.parametrize("hides", [True, False])
 @pytest.mark.parametrize("limit", [1, 2, 10])
 def test_internal_events_stay_hidden(tmp_path, chat, limit, hides):

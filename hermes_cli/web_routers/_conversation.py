@@ -29,6 +29,7 @@ from persistence.conversation.messages import (
 )
 from gateway.internal_event_display import _lcm_summary
 from session_rules.recovery import _call_names, _matching_call_indices
+from session_rules.steered_results import joined_running_turn
 from session_rules.turns import (
     TOOL_CALL_UID, coalesce_tool_call_id, is_compaction_summary_message, restates_inflight_request, ordered_tool_call_uids,
     tool_call_id_variants,
@@ -173,8 +174,9 @@ def _readable(row: dict[str, Any]) -> bool:
 
 def _began_turn(stored: TranscriptRow, shown: dict[str, Any]) -> bool:
     """Whether *shown* is a hidden prompt that began a turn, and not text the agent's own machinery wrote into one: a
-    compaction's summary or its re-stated request, a recovery notice, the LCM plugin's context summary."""
-    if stored.role != "user" or shown.get("display_kind") != "hidden":
+    compaction's summary or its re-stated request, a recovery notice, the LCM plugin's context summary, background
+    results that joined a running turn."""
+    if stored.role != "user" or shown.get("display_kind") != "hidden" or joined_running_turn(shown):
         return False
     row = stored.as_wire_row()
     if stored.compressed_summary or is_compaction_summary_message(row) or restates_inflight_request(row) or _lcm_summary(row):
