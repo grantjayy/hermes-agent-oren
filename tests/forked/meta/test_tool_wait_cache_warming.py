@@ -153,11 +153,13 @@ def test_a_keep_alive_that_finds_the_cache_gone_ends_that_wait_only(survived):
     warmer._run.timer.cancel()
 
 
-def test_two_missed_waits_in_a_row_end_keep_alives_for_the_session():
-    client = _Client(read=0, write=PREFIX)
+@pytest.mark.parametrize("survived", [(0, 0), (3_000, 3_000), (0, 3_000), (3_000, 0)])
+def test_two_missed_waits_in_a_row_end_keep_alives_for_the_session(survived):
+    client = _Client()
     agent = _agent(client)
-    for _ in range(2):
+    for read in survived:
         warmer, _ = _reply_arrives(agent)
+        client.reply = (read, PREFIX - read)
         _timer_fires(warmer)
     _, refused = _reply_arrives(agent)
     assert refused is not None
@@ -173,6 +175,18 @@ def test_a_keep_alive_stuck_in_the_client_queue_gives_up_before_the_cache_expire
     warmer._send(run)
     assert 0 < client.calls[0]["timeout"] <= left
     assert run.refresh_deadline_at < run.deadline_at
+
+
+def test_a_hit_between_two_misses_keeps_the_session_warm():
+    client = _Client()
+    agent = _agent(client)
+    for read in (3_000, PREFIX, 3_000):
+        warmer, _ = _reply_arrives(agent)
+        client.reply = (read, PREFIX - read)
+        _timer_fires(warmer)
+    _, refused = _reply_arrives(agent)
+    assert refused is None
+    warmer._run.timer.cancel()
 
 
 @pytest.mark.parametrize("waiting", ["idle", "reply"])

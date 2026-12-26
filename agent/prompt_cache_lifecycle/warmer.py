@@ -659,8 +659,8 @@ class PromptCacheWarmer:
 # FORK-BEGIN tool-wait-cache-warming-miss
         if miss is not None and tool_waits_only(self.agent):
             # The rewrite is paid and stays on this wait's account: no retry could still save it. The next tool
-            # wait starts afresh, unless two waits in a row found the cache gone.
-            if self._miss_ends_warming(run, message):
+            # wait starts afresh, unless two waits in a row found the cache gone, whatever part of it survived.
+            if self._miss_ends_warming(run, message) or self._miss_streak[1] >= REAL_MISSES_TO_STOP:
                 self._disable_warming(run)
             with self._lock:
                 run.budget.last_warm_usd = 0.0
@@ -850,7 +850,7 @@ class PromptCacheWarmer:
             # from that cache and never reach (or refresh) the prompt cache upstream.
 # FORK-BEGIN tool-wait-cache-warming-header
             if tool_waits_only(self.agent):  # its client queues for a process slot: never past this refresh's deadline
-                kwargs["timeout"] = max(1.0, run.refresh_deadline_at - time.time())
+                kwargs["timeout"] = max(0.05, run.refresh_deadline_at - time.time())
             else:  # and it refuses headers it does not know
                 kwargs["extra_headers"] = {**(kwargs.get("extra_headers") or {}), "X-OpenRouter-Cache": "false"}
 # FORK-END tool-wait-cache-warming-header
