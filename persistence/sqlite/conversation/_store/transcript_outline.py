@@ -17,14 +17,13 @@ from persistence.core.identity import MessageId, SessionId
 from persistence.sqlite._holder import StoreHolder
 from persistence.sqlite.conversation._store.lineage_tail import _reach, _read_suffix, _suffix_starts, slice_lineage_rows
 from persistence.sqlite.conversation._store.messages import (
-    _active_clause, _dedupe_display_generations, _display_rows_from_conn, _display_set, _ensure_display_order,
+    _dedupe_display_generations, _display_rows_from_conn, _display_set, _ensure_display_order,
     _resume_lineage_ids, _row_to_message_dict,
 )
-from persistence.sqlite.conversation._store.messages_sql import _lineage_rows_sql
+from persistence.sqlite.conversation._store.messages_sql import _DISPLAY_ACTIVE_CLAUSE, _lineage_rows_sql
 from persistence.sqlite.conversation._store.sql_common import _in_one_read
 from persistence.sqlite.conversation._store.stored_reads import _transcript_cursor_slot, _transcript_durable_firsts
 from persistence.sqlite.conversation._store.tool_preview import OUTLINE, outline_columns
-from persistence.sqlite.conversation._store.transcript_paging import _read_plain_page
 
 #: The most rows of a lineage one outline hands out, in sizes of its request: a wider search than asked for (the
 #: search grows by this factor too) is not read again for the next page, and a whole lineage is not decoded.
@@ -44,13 +43,13 @@ def get_outline(holder: StoreHolder, session_id: str, request: TranscriptRead) -
     """``(rows, has_more, next cursor, cursors by row id)``, or None for a chat whose display index is not built yet."""
     if not request.latest or request.offset or not request.limit or request.limit < 0:
         raise ValueError("an outline is a latest read with a positive limit and no offset")
+    if request.view is not TranscriptView.DISPLAY:
+        raise ValueError("an outline reads the display view")
     session_ids = _resume_lineage_ids(holder, session_id) if request.include_lineage else [session_id]
     if request.before_cursor is not None and not request.before_cursor.matches_lineage(session_ids):
         raise ValueError("before_cursor does not belong to this session lineage")
     if len(session_ids) > 1:
         found = _lineage_rows(holder, session_ids, request, request.limit)
-    elif request.view is not TranscriptView.DISPLAY:
-        found = _plain_rows(holder, session_id, request, request.limit)
     elif _ensure_display_order(holder, session_id):
         found = _indexed_rows(holder, session_id, request, request.limit)
     else:
@@ -79,18 +78,6 @@ def _ends(rows: list[Any]) -> list[Any]:
     return [row for index, row in enumerate(rows) if not index or not _only_calls(row)]
 
 
-def _clause(view: TranscriptView) -> str:
-    return _active_clause(view is TranscriptView.ALL, view is TranscriptView.DISPLAY)
-
-
-def _plain_rows(holder: StoreHolder, session_id: str, request: TranscriptRead, limit: int) -> _Rows:
-    rows, has_more, _next = _read_plain_page(
-        holder, session_id, view=request.view, active_clause=_clause(request.view), limit=limit, offset=0, latest=True,
-        after_id=None, before_cursor=request.before_cursor, with_pagination=True, tool_preview_chars=OUTLINE,
-        extra_whole_tool_names=frozenset())
-    return _Rows(rows, has_more, {row["id"]: (row["id"], row["id"]) for row in _ends(rows)})
-
-
 def _indexed_rows(holder: StoreHolder, session_id: str, request: TranscriptRead, limit: int) -> _Rows:
     cursor = request.before_cursor
 
@@ -108,7 +95,7 @@ def _indexed_rows(holder: StoreHolder, session_id: str, request: TranscriptRead,
 
 
 def _lineage_rows(holder: StoreHolder, session_ids: list[str], request: TranscriptRead, limit: int) -> _Rows:
-    display, clause, cursor = request.view is TranscriptView.DISPLAY, _clause(request.view), request.before_cursor
+    cursor = request.before_cursor
     # The display key of a tool result holds its body, so this read still needs the bodies.
     columns = holder._read_retrying_ioerr(lambda conn: outline_columns(conn, "messages", tool_bodies=True))
 
@@ -119,14 +106,14 @@ def _lineage_rows(holder: StoreHolder, session_ids: list[str], request: Transcri
         return _Rows(rows, has_more, {row["id"]: (positions[row["id"]], first_ids[row["id"]]) for row in _ends(rows)})
 
     for start, since in _suffix_starts(holder, session_ids, limit, cursor):
-        suffix = _read_suffix(holder, session_ids, start, display=display, active_clause=clause, since=since,
+        suffix = _read_suffix(holder, session_ids, start, display=True, active_clause=_DISPLAY_ACTIVE_CLAUSE, since=since,
                               columns=columns)
         if suffix is None:
             break
         first_ids: dict[int, int] = {}
         positions: dict[int, int] = {}
         members: dict = {}
-        rows = _dedupe_display_generations(holder, suffix.rows, drop_removed=display, first_ids=first_ids,
+        rows = _dedupe_display_generations(holder, suffix.rows, drop_removed=True, first_ids=first_ids,
                                            sort_positions=positions, members=members)
         # The two conditions of ``read_lineage_tail_page``: past the reach the rows left out change nothing.
         reach = _reach(suffix, since, members)
@@ -135,7 +122,6 @@ def _lineage_rows(holder: StoreHolder, session_ids: list[str], request: Transcri
             if more or len(shown) > 1:
                 return keyed(shown if more else shown[1:], True)  # the first one proves that older rows follow
     first_ids, positions = {}, {}
-    sql = _lineage_rows_sql(columns, session_ids, clause)
-    whole = _display_set(holder, sql, session_ids) if display else holder._read_all(sql, session_ids)
-    return keyed(*page(_dedupe_display_generations(holder, whole, drop_removed=display, first_ids=first_ids,
+    whole = _display_set(holder, _lineage_rows_sql(columns, session_ids, _DISPLAY_ACTIVE_CLAUSE), session_ids)
+    return keyed(*page(_dedupe_display_generations(holder, whole, drop_removed=True, first_ids=first_ids,
                                                    sort_positions=positions), _WINDOW * limit))

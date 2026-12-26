@@ -1113,7 +1113,7 @@ class TranscriptPage:
 # FORK-BEGIN messages-only-page-outline
 @dataclass(frozen=True, slots=True)
 class TranscriptOutline(TranscriptPage):
-    """A page without its ``tool`` rows, the other rows without their reasoning and provider reasoning items; ``has_more`` and ``next_cursor`` are those of the whole page, so ``rows`` can be empty while older rows follow. ``cursors`` holds, by row id, the ``next_cursor`` of a page that starts at that row, for every row but those that only call tools. For a chat without a display index yet, the page is the full one and ``cursors`` is empty."""
+    """A page without its ``tool`` rows, the other rows without their reasoning and provider reasoning items; ``has_more`` and ``next_cursor`` are those of the whole page, so ``rows`` can be empty while older rows follow. ``cursors`` holds, by row id, the ``next_cursor`` of a page that starts at that row, for every row but those that only call tools. For a chat without a display index yet, the page is the full one."""
 
     cursors: Mapping[MessageId, TranscriptCursor] = field(default_factory=dict)
 
@@ -1318,7 +1318,7 @@ class MessageRepository(Protocol):
 
 # FORK-BEGIN messages-only-page-outline-verb
     def read_transcript_outline(self, session_id: SessionId, request: TranscriptRead) -> TranscriptOutline:
-        """The page ``read_transcript_page`` selects for ``request``, without tool results and reasoning, for a reader that walks many rows and shows few. ``request`` must be ``latest`` with a positive ``limit`` and no ``offset``. ``limit`` sizes the read, not the page: it can hold fewer rows while ``has_more``, or more that the store read anyway."""
+        """The page ``read_transcript_page`` selects for ``request``, without tool results and reasoning, for a reader that walks many rows and shows few. ``request`` must be a ``latest`` read of the ``DISPLAY`` view with a positive ``limit`` and no ``offset``. ``limit`` sizes the read, not the page: it can hold fewer rows while ``has_more``, or more that the store read anyway."""
         ...
 
 # FORK-END messages-only-page-outline-verb

@@ -895,9 +895,9 @@ Returns a bounded page of message history, including tool calls and timestamps. 
 <!-- FORK-BEGIN messages-only-page-docs -->
 #### Messages only, tool calls on request
 
-Set `conversation_only=true` for a chat view that shows the messages and loads tool calls only when the user asks. `limit` and `offset` then count messages with visible text or images, however many tool rows lie between them. The page never contains reasoning, provider replay data, tool arguments or tool results. Hidden rows are left out. `inline_images=false` keeps each image part's `type` and leaves out its data. `tool_preview_chars` has no effect here.
+Set `conversation_only=true` for a chat view that shows the messages and loads tool calls only when the user asks. `limit` and `offset` then count messages with visible text or images, however many tool rows lie between them. The page never contains reasoning, provider replay data, tool arguments or tool results. Hidden rows are left out. The page always includes earlier, compacted turns, whatever `include_compacted` says. `inline_images=false` keeps each image part's `type` and leaves out its data. `tool_preview_chars` has no effect here.
 
-To load the latest 40 messages including earlier, compacted turns, request `?conversation_only=true&include_compacted=true&order=latest&limit=40`. To page back, send `pagination.next_cursor` as `before_cursor` with the same options and no offset. Stop when `pagination.has_more` is false.
+To load the latest 40 messages, request `?conversation_only=true&order=latest&limit=40`. To page back, send `pagination.next_cursor` as `before_cursor` with the same options and no offset. Stop when `pagination.has_more` is false.
 
 ```json
 {
@@ -906,7 +906,7 @@ To load the latest 40 messages including earlier, compacted turns, request `?con
   "messages": [
     {"id": 41, "session_id": "20261225_101500_ab12cd", "role": "user", "timestamp": 1798215300.0,
      "active": 1, "compacted": 0, "message_uid": "5f0c", "content": "Why did the build fail?",
-     "tool_calls_after": {"count": 3, "cursor": "display..41.5f0c"}},
+     "tool_calls_after": {"count": 3, "cursor": "9b1f0c52d7e84a36b0c1d2e3f4a5b6c7..41.5f0c"}},
     {"id": 48, "session_id": "20261225_101500_ab12cd", "role": "assistant", "timestamp": 1798215342.0,
      "active": 1, "compacted": 0, "message_uid": "91be", "content": "The disk is full."}
   ],
@@ -915,7 +915,7 @@ To load the latest 40 messages including earlier, compacted turns, request `?con
 }
 ```
 
-- `content` is the text to show. `display_commentary` (a list of strings) is present when the assistant commented on its work beside a tool call; `content` can then be empty. `display_kind`, `display_metadata` and `absorbed_message_uids` are present when the row has them.
+- `content` is the text to show, or a list that holds only text and image parts. `display_commentary` (a list of strings) is present when the assistant commented on its work beside a tool call; `content` can then be empty. `display_kind`, `display_metadata` and `absorbed_message_uids` are present when the row has them.
 - `tool_calls_after` counts the tool calls that ran after the message and before the next one, the message's own calls included. It is absent when there are none. On the newest message it counts the calls of a turn that still runs.
 - `tool_calls_before` counts the calls before the first message, on the page that reaches the start of the chat. It is `null` otherwise. The key is always present in this mode, so a client can tell a server that supports it.
 
@@ -936,7 +936,7 @@ Returns the tool calls that a `conversation_only` page counted, oldest first. Se
 ```
 
 - `arguments` is the JSON text the model sent. `labels` is present for a call that ran other tools.
-- `result` is `null` when no result is stored: the call still runs, or it was interrupted.
+- `result` is `null` when the chat shows no result: the call still runs, it was interrupted, or its result was undone.
 - A cut result has `content_truncated`, `content_bytes` and `content_chars`. Load it whole with `GET /api/sessions/{session_id}/messages/{result.message_id}`.
 - A malformed cursor or one from another chat gives 400. 404 means that the chat no longer shows the message, for example after an undo; reload the page.
 

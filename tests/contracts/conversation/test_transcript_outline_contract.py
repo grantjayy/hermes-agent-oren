@@ -56,12 +56,11 @@ def _rotate(store) -> None:
         store.messages.append_batch(TIP, _turn(turn, 1_780_000_000.0 + 10 * turn))
 
 
-@pytest.mark.parametrize("view", [TranscriptView.DISPLAY, TranscriptView.ACTIVE])
 @pytest.mark.parametrize("rotated", [False, True])
-def test_an_outline_walk_gives_the_rows_and_cursors_of_the_full_read(store, view, rotated):
+def test_an_outline_walk_gives_the_rows_and_cursors_of_the_full_read(store, rotated):
     if rotated:
         _rotate(store)
-    chat, read = TIP if rotated else ONE, replace(READ, view=view)
+    chat, read = TIP if rotated else ONE, READ
     full = store.messages.read_transcript_page(chat, replace(read, limit=500)).rows
     walked, request = [], read
     while True:
@@ -84,7 +83,8 @@ def test_an_outline_walk_gives_the_rows_and_cursors_of_the_full_read(store, view
 
 def test_an_outline_is_a_latest_read_of_its_own_chat(store):
     store.sessions.create(NewSession(session_id=SessionId("other"), source="desktop", model="mock"))
-    for request in (replace(READ, latest=False), replace(READ, offset=1), replace(READ, limit=None), replace(READ, limit=0)):
+    for request in (replace(READ, latest=False), replace(READ, offset=1), replace(READ, limit=None), replace(READ, limit=0),
+                    replace(READ, view=TranscriptView.ACTIVE)):
         with pytest.raises(ValueError):
             store.messages.read_transcript_outline(ONE, request)
     cursor = store.messages.read_transcript_outline(ONE, READ).next_cursor

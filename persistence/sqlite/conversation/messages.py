@@ -56,7 +56,7 @@ from ._store.message_copies import get_answered_prompt, get_message_copies
 from ._store.shown_previews import shown_newest_message
 # FORK-END quiet-client-events-copies-import
 # FORK-BEGIN messages-only-page-outline-import
-from persistence.conversation.messages import TranscriptOutline
+from persistence.conversation.messages import TranscriptCursor, TranscriptOutline
 from ._store.transcript_outline import get_outline
 # FORK-END messages-only-page-outline-import
 from ._store.transcript_paging import get_messages_page
@@ -618,7 +618,10 @@ class SQLiteMessageRepository:
             found = get_outline(holder, session_id, request)
         if found is None:
             page = self.read_transcript_page(session_id, request)
-            return TranscriptOutline(page.rows, page.has_more, page.next_cursor)
+            # Such a chat is one segment, and its paging finds a message by the id of the row shown.
+            return TranscriptOutline(page.rows, page.has_more, page.next_cursor, {
+                row.id: TranscriptCursor.for_lineage(position=int(row.id), durable_id=row.id, view=request.view,
+                                                     lineage_root=session_id) for row in page.rows})
         rows, has_more, next_cursor, cursors = found
         return TranscriptOutline(tuple(_transcript_row(row) for row in rows), has_more, next_cursor, cursors)
 

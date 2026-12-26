@@ -1142,6 +1142,9 @@ async def get_session_messages(
 # FORK-END messages-only-page-parameter
     if order not in (None, "oldest", "latest"):
         raise HTTPException(status_code=400, detail="order must be one of: oldest, latest")
+# FORK-BEGIN messages-only-page-view
+    include_compacted = include_compacted or conversation_only  # that page is always the display transcript
+# FORK-END messages-only-page-view
     view = TranscriptView.DISPLAY if include_compacted else TranscriptView.ACTIVE
     parsed_cursor = _parse_before_cursor(before_cursor, order=order, offset=offset, view=view)
 
@@ -1168,7 +1171,8 @@ async def get_session_messages(
         if conversation_only:
             reader = _chat_reader(store, read_sid, profile, inline_images=True, outline=latest_page)
             chat = conversation_page(*reader, TranscriptRead(
-                view=view, limit=_limit, offset=offset, latest=latest_page, before_cursor=parsed_cursor, include_lineage=True))
+                view=view, limit=_limit, offset=offset, latest=latest_page, before_cursor=parsed_cursor, include_lineage=True),
+                TranscriptCursor.lineage_tag_for(store.lineage.resume_lineage_ids(read_sid)[0]))
             if not inline_images:
                 for message in chat.messages:
                     message["content"] = without_image_data(message["content"])
@@ -1348,23 +1352,27 @@ async def get_session_tool_calls(
     New calls only join at the end, so ``offset`` keeps its place while a turn runs. A call without a stored
     result has ``result: null``.
     """
-    try:
-        named = ToolCallCursor.decode(cursor)
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from None
-
     def _read(store):
         sid = _resolve_session_id(store, session_id)
         if not sid:
             raise HTTPException(status_code=404, detail=_NOT_FOUND)
         sid, read_sid = _history_session_id(store, sid, _serving_profile(profile))
+        lineage = store.lineage.resume_lineage_ids(read_sid)
+        named = ToolCallCursor.decode(cursor, lineage)
 
-        def following(row):
-            return store.messages.read_transcript(row["session_id"], TranscriptRead(
-                view=TranscriptView.ALL, after_id=row["id"], limit=ROW_PAGE, tool_preview_chars=tool_preview_chars))
+        def later(row) -> Optional[TranscriptCursor]:
+            left, last = ROW_PAGE, row["id"]
+            for segment in lineage[lineage.index(row["session_id"]):]:
+                stored = store.messages.read_transcript(segment, TranscriptRead(
+                    view=TranscriptView.ALL, after_id=row["id"], limit=left, tool_preview_chars=1))
+                left, last = left - len(stored), max([last, *(int(other.id) for other in stored)])
+                if not left:
+                    return TranscriptCursor.for_lineage(position=last + 1, durable_id=last + 1,
+                                                        view=TranscriptView.DISPLAY, lineage_root=lineage[0])
+            return None
         return sid, tool_calls_after(
-            *_chat_reader(store, read_sid, profile, inline_images=inline_images), following,
-            TranscriptRead(include_lineage=True, tool_preview_chars=tool_preview_chars), named)
+            *_chat_reader(store, read_sid, profile, inline_images=True), later,
+            TranscriptRead(view=TranscriptView.DISPLAY, include_lineage=True, tool_preview_chars=tool_preview_chars), named)
 
     try:
         sid, calls = await _on_transcript_pool(_with_db, profile, _read, read_only=True)
@@ -1373,6 +1381,12 @@ async def get_session_tool_calls(
     if calls is None:
         raise HTTPException(status_code=404, detail="Message not found")
     page = calls[offset:offset + limit]
+    if not inline_images:
+        from tui_gateway.session_history import _coerce_message_text
+
+        for result in filter(None, (call["result"] for call in page)):
+            if result["content"] is not None:
+                result["content"] = _coerce_message_text(result["content"], image_urls=False)
     payload = {
         "session_id": sid,
         "profile": _serving_profile(profile),

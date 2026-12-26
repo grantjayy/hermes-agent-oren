@@ -192,6 +192,8 @@ class MessageReadsMixin(MessageBase):
     def read_transcript_outline(self, session_id: SessionId, request: TranscriptRead) -> TranscriptOutline:
         if not request.latest or request.offset or not request.limit or request.limit < 0:
             raise ValueError("an outline is a latest read with a positive limit and no offset")
+        if request.view is not TranscriptView.DISPLAY:
+            raise ValueError("an outline reads the display view")
         page = self.read_transcript_page(session_id, replace(request, tool_preview_chars=None))
         cursors = {}
         for index, row in enumerate(page.rows):

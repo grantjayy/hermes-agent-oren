@@ -20,6 +20,7 @@ from persistence.conversation.messages import NewMessage
 from persistence.sqlite._holder import StoreHolder
 from persistence_assembly import open_persistence, profile_scope
 from session_rules.turns import SUMMARY_PREFIX
+from tests.fixtures.storage_holder import raw_holder
 from tests.fixtures.storage_seed import seed_messages, seed_session
 
 MESSAGES = "/api/sessions/chat/messages"
@@ -103,7 +104,6 @@ def test_pages_cross_a_thousand_tool_rows_and_keep_a_stable_cursor(chat):
     assert [m["role"] for m in raw["messages"]] == ["assistant", "tool"]
     store.messages.compact("chat", [NewMessage.from_live(SUMMARY)],
                            watermark=store.messages.active_watermark("chat"))
-    assert _get(client, conversation_only=True, order="latest", limit=2)["messages"] == []
     empty = _get(client, **LATEST, limit=0)
     assert empty["messages"] == [] and empty["pagination"]["next_cursor"] is None
     cursor = {}
@@ -164,7 +164,7 @@ def test_the_tool_calls_of_a_message_load_with_arguments_and_results(chat):
         store, "chat", _user("check both"),
         {"role": "assistant", "content": "", "reasoning": "SECRET", "tool_calls": [
             _call("a", "read_file", '{"path": "a.log"}'), _call("b", "read_file", '{"path": "b.log"}')]},
-        _result("b", "B" * 50), _result("a", "A" * 50),
+        _result("b", "B" * 50, tool_name="read_file"), _result("a", "A" * 50, tool_name="read_file"),
         _assistant("", "c"), _result("c"), _assistant("Both are fine."))
     [question, answer] = _get(client, **LATEST, limit=10)["messages"]
     assert "tool_calls_after" not in answer
@@ -309,12 +309,13 @@ def test_a_cursor_that_names_nothing_here_is_refused(chat):
     seed_session(store, "other", "desktop")
     seed_messages(store, "other", _user("theirs"))
     one, two, _ = _get(client, **LATEST, limit=10)["messages"]
-    _get(client, "/api/sessions/other/tool-calls", 404, cursor=one["tool_calls_after"]["cursor"])
+    _get(client, "/api/sessions/other/tool-calls", 400, cursor=one["tool_calls_after"]["cursor"])
     page = _get(client, **LATEST, limit=1, before_cursor=_get(client, **LATEST, limit=1)["pagination"]["next_cursor"])
     paged = page["messages"][0]["tool_calls_after"]["cursor"]
     assert _loaded(client, {"count": 1, "cursor": paged}) == ["b"]
     _get(client, "/api/sessions/other/tool-calls", 400, cursor=paged)
-    for bad in ("", "x", "display", "display..", "display..x.", "all..1.", "active" + paged.removeprefix("display")):
+    tag, _, rest = paged.partition(".")
+    for bad in ("", "x", tag, f"{tag}..", f"{tag}..x.", f"{tag}.x.1.", "display..1.", f"{'0' * len(tag)}.{rest}"):
         _get(client, TOOL_CALLS, 400, cursor=bad)
     _get(client, "/api/sessions/missing/tool-calls", 404, cursor=paged)
     store.messages.rewind_user_turn("chat", -1)
@@ -390,6 +391,115 @@ def test_a_page_reads_about_the_rows_it_spans(chat, monkeypatch, rotated):
     # The walk reads ahead in steps, so a little more than those rows; a second read of the last step, or a jump
     # to the largest one, takes more than four times as much.
     assert 0 < _sqlite_steps(monkeypatch, lambda: _get(client, **LATEST, limit=10)) < 2 * whole
+
+
+def test_structured_content_leaves_only_its_text_and_images(chat):
+    store, client = chat
+    seed_messages(
+        store, "chat", _user({"type": "image_url", "image_url": {"url": "data:image/png;base64,SECRET"}}),
+        _assistant([{"type": "thinking", "thinking": "SECRET", "signature": "SECRET"},
+                    {"type": "text", "text": "Here.", "cache_control": {"type": "SECRET"}},
+                    {"type": "tool_use", "id": "t", "name": "n", "input": {"k": "SECRET"}}], "a"), _result("a"),
+        _user([{"type": "input_audio", "input_audio": {"data": "SECRET"}}]), _assistant("", "b"), _result("b"),
+        _user([{"type": "tool_result", "content": "SECRET"}, {"type": "text", "text": "ok?"}]),
+        _assistant([{"type": "thinking", "text": "SECRET"}]), _user([{"type": "text", "content": "ask"}]))
+    response = client.get(MESSAGES, params={**LATEST, "limit": 10, "inline_images": False})
+    assert "SECRET" not in response.text
+    shown = response.json()["messages"]
+    assert [m["content"] for m in shown] == [
+        [{"type": "image_url"}], [{"type": "text", "text": "Here."}], [{"type": "text", "text": "ok?"}],
+        [{"type": "text", "text": "ask"}]]
+    # What is no message on the page is no boundary for its calls either, however images are asked for.
+    for inline in (True, False):
+        assert _loaded(client, shown[1]["tool_calls_after"], inline_images=inline) == ["a", "b"]
+
+
+def _results(client, calls):
+    return [call["result"] and call["result"]["content"]
+            for call in _get(client, TOOL_CALLS, cursor=calls["cursor"])["tool_calls"]]
+
+
+def test_calls_that_share_an_id_get_their_own_results(chat):
+    store, client = chat
+    two = {"role": "assistant", "content": "", "tool_calls": [_call("x", "read_file"), _call("x", "write_file")]}
+    seed_messages(store, "chat", _user("one"), two, {**_result("x", "READ"), "tool_name": "read_file"},
+                  {**_result("x", "WROTE"), "tool_name": "write_file"},
+                  _user("two"), {"role": "assistant", "content": "", "tool_calls": [{**_call("c"), "call_id": "alias"}]},
+                  _result("alias", "ALIAS"),
+                  _user("three"), _assistant("", "h"), _assistant("", "h", display_kind="hidden"), _result("h", "HIDDEN"),
+                  _user("four"), _assistant("", "p"), _assistant("Meanwhile.", "q"), _result("q", "Q"), _result("p", "P"))
+    shown = {m["content"]: m.get("tool_calls_after") for m in _get(client, **LATEST, limit=10)["messages"]}
+    assert _results(client, shown["one"]) == ["READ", "WROTE"]
+    assert _results(client, shown["two"]) == ["ALIAS"]
+    assert _results(client, shown["three"]) == [None]
+    assert _results(client, shown["four"]) == ["P"] and _results(client, shown["Meanwhile."]) == ["Q"]
+
+
+def test_a_result_is_the_one_the_transcript_shows(chat):
+    store, client = chat
+    # Undone in the continuation: the parent's copy of the result must not come back.
+    seed_messages(store, "chat", _user("start"), _assistant("", "a"), _user("queued"), _result("a", "OK"), _assistant("done"))
+    _rotate(store, "chat", "chat-2", carried=3)
+    store.messages.rewind_user_turn("chat-2", -1)
+    raw = _get(client, include_compacted=True, order="latest", limit=50)["messages"]
+    assert not [row for row in raw if row["role"] == "tool"]
+    [start] = _get(client, **LATEST, limit=10)["messages"]
+    assert _results(client, start["tool_calls_after"]) == [None]
+
+
+def test_a_result_stored_by_the_continuation_is_found(chat):
+    store, client = chat
+    seed_messages(store, "chat", _user("start"), _assistant("", "a"), _user("queued"))
+    _rotate(store, "chat", "chat-2", carried=1)
+    seed_messages(store, "chat-2", _result("a", "LATE"), _assistant("done"))
+    start, *_ = _get(client, **LATEST, limit=10)["messages"]
+    assert start["content"] == "start" and _results(client, start["tool_calls_after"]) == ["LATE"]
+
+
+def test_a_chat_without_a_display_index_pages_while_a_turn_runs(chat, monkeypatch):
+    from persistence.sqlite.conversation.messages import SQLiteMessageRepository as Repository
+
+    store, client = chat
+    seed_messages(store, "chat", *[_user(str(i)) for i in range(12)])
+    raw_holder(store)._execute_write(
+        lambda conn: conn.execute("UPDATE messages SET display_order = NULL, display_identity = NULL"))
+    monkeypatch.setattr("hermes_cli.web_routers.sessions._queue_display_index_heal", lambda *args: None)
+    real, grown = Repository.read_transcript_page, []
+
+    def growing(self, *args, **kwargs):
+        page = real(self, *args, **kwargs)
+        if not grown:
+            grown.append(True)
+            seed_messages(store, "chat", _user("new"))
+        return page
+    monkeypatch.setattr(Repository, "read_transcript_page", growing)
+    first = _get(client, **LATEST, limit=2)
+    second = _get(client, **LATEST, limit=2, before_cursor=first["pagination"]["next_cursor"])
+    assert grown and (_texts(first), _texts(second)) == (["10", "11"], ["8", "9"])
+
+
+def test_a_cursor_works_only_in_its_own_chat(chat):
+    store, client = chat
+    seed_session(store, "other", "desktop")
+    for sid in ("chat", "other"):
+        seed_messages(store, sid, _assistant("", f"{sid}-call"), _result(f"{sid}-call"), _user("hi"), _assistant("", "n"))
+    page = _get(client, **LATEST, limit=10)
+    for calls in (page["tool_calls_before"], page["messages"][0]["tool_calls_after"]):
+        _get(client, "/api/sessions/other/tool-calls", 400, cursor=calls["cursor"])
+        assert _loaded(client, calls)
+
+
+@pytest.mark.parametrize("compacted", [True, False])
+def test_the_page_is_the_display_transcript_whatever_include_compacted_says(chat, compacted):
+    store, client = chat
+    seed_messages(store, "chat", _user("old"), _assistant("", "a"), _result("a"), _assistant("answer"))
+    store.messages.compact("chat", [NewMessage.from_live(SUMMARY)], watermark=store.messages.active_watermark("chat"))
+    seed_messages(store, "chat", _user("new"))
+    asked = {**LATEST, "include_compacted": compacted}
+    page = _get(client, **asked, limit=2)
+    assert _texts(page) == ["answer", "new"]
+    older = _get(client, **asked, limit=2, before_cursor=page["pagination"]["next_cursor"])
+    assert _texts(older) == ["old"] and _loaded(client, older["messages"][0]["tool_calls_after"]) == ["a"]
 
 
 def test_a_request_without_the_parameter_still_reads_every_row(chat):

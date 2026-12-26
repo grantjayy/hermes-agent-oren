@@ -4,9 +4,11 @@
 A page holds the user and assistant messages a person can read, each reduced to what a chat view draws. The
 tool calls that ran after a message are only counted; the count comes with a cursor that names them, and
 ``tool_calls_after`` reads them when the user asks. Both walk the same display rows the full transcript
-serves, as the profile shows them, so a hidden row is hidden here too and its calls are not counted.
+serves, as the profile shows them, so a hidden row is hidden here too and its calls are not counted. That is
+always the display transcript, compacted turns included.
 
-A cursor names the message, not the calls, so it still answers after more calls or a reply arrived.
+A cursor names the message, not the calls, so it still answers after more calls or a reply arrived. It works only
+in the chat that gave it.
 
 The paging is adapted from YichengQiao/hermes-agent, branch ``fix/session-conversation-paging``
 (upstream issue NousResearch/hermes-agent#174644).
@@ -14,14 +16,16 @@ The paging is adapted from YichengQiao/hermes-agent, branch ``fix/session-conver
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable, Iterator, Sequence
+import json
+from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass, replace
 from typing import Any, Optional
 
 from persistence.conversation.messages import (
     TranscriptCursor, TranscriptOutline, TranscriptPage, TranscriptRead, TranscriptRow, TranscriptView,
 )
-from persistence.core.conventions import RowVisibility
+from session_rules.recovery import _call_names, _matching_call_indices
+from session_rules.turns import TOOL_CALL_UID, coalesce_tool_call_id, ordered_tool_call_uids, tool_call_id_variants
 
 #: The most rows one page of the transcript route reads; a walk over tool rows asks for no larger page.
 ROW_PAGE = 500
@@ -39,37 +43,42 @@ _CHAT_ROLES = frozenset({"user", "assistant"})
 _MESSAGE_KEYS = ("id", "session_id", "role", "timestamp", "active", "compacted", "message_uid",
                  "absorbed_message_uids", "display_kind", "display_metadata")
 _CUT_KEYS = ("content_truncated", "content_bytes", "content_chars")
+_TEXT_TYPES = frozenset({"text", "input_text", "output_text"})
 _IMAGE_TYPES = frozenset({"image", "image_url", "input_image"})
+# Where an image part holds its picture, by the fields each provider's shape has for it.
+_IMAGE_KEYS = ("image_url", "source")
 
 
 @dataclass(frozen=True, slots=True)
 class ToolCallCursor:
     """Names the tool calls that ran after one message, or before the first one (no message).
 
-    ``before`` is where a backward read that meets them all can start (None: at the newest row). A compaction can give the
-    message a new row id, so its ``message_uid`` names it too.
+    ``chat`` is the tag of the lineage's first session, as in ``TranscriptCursor``. ``before`` is where a backward read
+    that meets the calls can start (None: at the newest row). A compaction can give the message a new row id, so its
+    ``message_uid`` names it too.
     """
 
-    view: TranscriptView
+    chat: str
     before: Optional[TranscriptCursor]
     message_id: Optional[int] = None
     message_uid: str = ""
 
     def encode(self) -> str:
-        return ".".join((self.view.value, self.before.encode() if self.before else "",
+        return ".".join((self.chat, self.before.encode() if self.before else "",
                          str(self.message_id or ""), self.message_uid))
 
     @classmethod
-    def decode(cls, token: str) -> ToolCallCursor:
-        view, _, rest = token.partition(".")
+    def decode(cls, token: str, lineage: Sequence[str]) -> ToolCallCursor:
+        """The cursor *token* holds; a ``ValueError`` for one that no chat of *lineage* (its session ids) gave."""
+        chat, _, rest = token.partition(".")
         before, _, rest = rest.partition(".")
         message_id, separator, uid = rest.partition(".")
-        # ``all`` would read rows an undo removed, which no page shows.
-        if view not in ("active", "display") or not separator or (message_id and not message_id.isdecimal()):
+        if not separator or (message_id and not message_id.isdecimal()):
             raise ValueError("invalid tool call cursor")
-        cursor = cls(TranscriptView(view), TranscriptCursor.decode(before) if before else None,
-                     int(message_id) if message_id else None, uid)
-        if cursor.before is not None and cursor.before.view is not cursor.view:
+        cursor = cls(chat, TranscriptCursor.decode(before) if before else None, int(message_id) if message_id else None, uid)
+        if chat not in map(TranscriptCursor.lineage_tag_for, lineage):
+            raise ValueError("the cursor does not belong to this chat")
+        if cursor.before is not None and cursor.before.view is not TranscriptView.DISPLAY:
             raise ValueError("invalid tool call cursor")
         return cursor
 
@@ -89,26 +98,17 @@ class ConversationPage:
 
 @dataclass(frozen=True, slots=True)
 class _Step:
-    """One row of a walk: as clients see it, and where the store read it."""
+    """One row of a walk as clients see it, with the page it came in and where the read of that page started."""
 
     row: dict[str, Any]
-    batch: TranscriptRead
     page: TranscriptPage
-    index: int
-
-    def cursor(self, read: ReadPage) -> Optional[TranscriptCursor]:
-        """The store's own cursor for this row: the next page starts right before it."""
-        if isinstance(self.page, TranscriptOutline) and self.page.cursors:
-            return self.page.cursors[self.row["id"]]
-        if self.index == 0:
-            return self.page.next_cursor
-        return read(replace(self.batch, limit=len(self.page.rows) - self.index)).next_cursor
+    before: Optional[TranscriptCursor]
 
 
 @dataclass(slots=True)
 class _Gap:
     """The tool calls between two messages. *before*: the start of the read that met the newer message, so a read
-    from there meets the results too, wherever the walk went on to its next read."""
+    from there meets the calls, wherever the walk went on to its next read."""
 
     before: Optional[TranscriptCursor] = None
     count: int = 0
@@ -116,39 +116,53 @@ class _Gap:
     def add(self, step: _Step) -> None:
         self.count += len(_calls(step.row))
 
-    def wire(self, view: TranscriptView, message: Optional[dict[str, Any]] = None) -> Optional[dict[str, Any]]:
+    def wire(self, chat: str, message: Optional[dict[str, Any]] = None) -> Optional[dict[str, Any]]:
         if not self.count:
             return None
         named = () if message is None else (message["id"], message.get("message_uid") or "")
-        return {"count": self.count, "cursor": ToolCallCursor(view, self.before, *named).encode()}
+        return {"count": self.count, "cursor": ToolCallCursor(chat, self.before, *named).encode()}
+
+
+def _public_part(part: Any) -> Optional[dict[str, Any]]:
+    """The text or the image of one content part, in fields of its own; None for any other part (thinking, a tool's
+    input or result, audio)."""
+    if isinstance(part, str):
+        part = {"type": "text", "text": part}
+    if not isinstance(part, dict):
+        return None
+    kind = part.get("type", "text")
+    if kind in _TEXT_TYPES:
+        text = part.get("text") or part.get("content")
+        return {"type": kind, "text": text} if isinstance(text, str) and text.strip() else None
+    if kind in _IMAGE_TYPES:
+        return {"type": kind, **{key: part[key] for key in _IMAGE_KEYS if key in part}}
+    return None
+
+
+def _public_content(row: dict[str, Any]) -> Any:
+    """What *row* says: its text, or the list of its text and image parts."""
+    content = row.get("display_content", row.get("content"))
+    if isinstance(content, dict):
+        content = [content]
+    if isinstance(content, list):
+        return [public for part in content if (public := _public_part(part)) is not None]
+    return content if isinstance(content, str) else None
 
 
 def _readable(row: dict[str, Any]) -> bool:
     """A message a person can read: text, an image, or the public commentary beside a tool call."""
     if row["role"] not in _CHAT_ROLES or row.get("display_kind") == "hidden":
         return False
-    if row.get("display_commentary"):
-        return True
-    content = row.get("display_content", row.get("content"))
-    if isinstance(content, list):
-        return any(
-            isinstance(part, str) and part.strip()
-            or isinstance(part, dict) and (
-                part.get("type") in _IMAGE_TYPES
-                or str(part.get("text") or "").strip()
-            )
-            for part in content
-        )
-    return bool(content.strip() if isinstance(content, str) else content)
+    content = _public_content(row)
+    return bool(row.get("display_commentary") or (content.strip() if isinstance(content, str) else content))
 
 
 def without_image_data(content: Any) -> Any:
-    """*content* with each image part reduced to its type: a client still shows that an image was sent, and one photo
-    is larger than the rest of the page."""
+    """*content* of a page with each image part reduced to its type: a client still shows that an image was sent, and
+    one photo is larger than the rest of the page."""
     if not isinstance(content, list):
         return content
-    return [{"type": part["type"]} if isinstance(part, dict) and part.get("type") in _IMAGE_TYPES else part
-            for part in content]
+    return [{"type": part["type"]} if part["type"] in _IMAGE_TYPES else part for part in content]
 
 
 def _calls(row: dict[str, Any]) -> list[dict[str, Any]]:
@@ -158,12 +172,12 @@ def _calls(row: dict[str, Any]) -> list[dict[str, Any]]:
     return [call for call in calls if isinstance(call, dict)]
 
 
-def _message(row: dict[str, Any], gap: _Gap, view: TranscriptView) -> dict[str, Any]:
+def _message(row: dict[str, Any], gap: _Gap, chat: str) -> dict[str, Any]:
     out = {key: row[key] for key in _MESSAGE_KEYS if row.get(key) is not None}
-    out["content"] = row.get("display_content", row.get("content"))
+    out["content"] = _public_content(row)
     if row.get("display_commentary"):
         out["display_commentary"] = row["display_commentary"]
-    if calls := gap.wire(view, row):
+    if calls := gap.wire(chat, row):
         out["tool_calls_after"] = calls
     return out
 
@@ -182,9 +196,9 @@ def _walk(read: ReadPage, show: Show, query: TranscriptRead, roles: frozenset[st
     batch, seen, found_messages = query, 0, 0
     while True:
         page = read(batch)
-        found = [(index, row) for index, row in enumerate(page.rows) if row.role in roles]
-        shown = show([row for _, row in found]) if found else []
-        steps = [_Step(row, batch, page, index) for (index, _), row in zip(found, shown, strict=True)]
+        found = [row for row in page.rows if row.role in roles]
+        shown = show(found) if found else []
+        steps = [_Step(row, page, batch.before_cursor) for row in shown]
         yield from reversed(steps) if query.latest else steps
         if not page.has_more:
             return
@@ -215,21 +229,22 @@ def _counting(show: Show) -> Show:
     return shown
 
 
-def conversation_page(read: ReadPage, show: Show, query: TranscriptRead) -> ConversationPage:
-    """The page *query* asks for, its ``limit`` and ``offset`` counted in readable messages. *read* can be the
-    store's outline read for a ``latest`` query: the page shows no reasoning and no tool result."""
+def conversation_page(read: ReadPage, show: Show, query: TranscriptRead, chat: str) -> ConversationPage:
+    """The page *query* asks for, its ``limit`` and ``offset`` counted in readable messages. *read* is the store's
+    outline read for a ``latest`` query: the page shows no reasoning and no tool result, and an outline names the
+    cursor of each message. *chat* is the lineage's tag, for the cursors of the calls."""
     if not query.limit:
         return ConversationPage([])
     # The page never shows a tool result, so the shortest preview keeps their bodies out of the read.
     rows = replace(query, offset=0, tool_preview_chars=1)
     if not query.latest:
-        return _oldest_page(_walk(read, _counting(show), rows, _CHAT_ROLES), query)
+        return _oldest_page(_walk(read, _counting(show), rows, _CHAT_ROLES), query, chat)
     last = query.offset + query.limit
     rows = replace(rows, limit=min(ROW_PAGE, _GROWTH * last))
-    return _latest_page(read, _walk(read, _counting(show), rows, _CHAT_ROLES, wanted=last + 1), query)
+    return _latest_page(_walk(read, _counting(show), rows, _CHAT_ROLES, wanted=last + 1), query, chat)
 
 
-def _latest_page(read: ReadPage, walk: Iterator[_Step], query: TranscriptRead) -> ConversationPage:
+def _latest_page(walk: Iterator[_Step], query: TranscriptRead, chat: str) -> ConversationPage:
     messages: list[dict[str, Any]] = []
     skip, gap, oldest = query.offset, _Gap(query.before_cursor), None
     for step in walk:
@@ -237,17 +252,18 @@ def _latest_page(read: ReadPage, walk: Iterator[_Step], query: TranscriptRead) -
         if not _readable(step.row):
             continue
         if oldest is not None and len(messages) == query.limit:
-            return ConversationPage(messages[::-1], None, True, oldest.cursor(read))
+            assert isinstance(oldest.page, TranscriptOutline)
+            return ConversationPage(messages[::-1], None, True, oldest.page.cursors[oldest.row["id"]])
         if skip:
             skip -= 1
         else:
-            messages.append(_message(step.row, gap, query.view))
+            messages.append(_message(step.row, gap, chat))
             oldest = step
-        gap = _Gap(step.batch.before_cursor)
-    return ConversationPage(messages[::-1], gap.wire(query.view))
+        gap = _Gap(step.before)
+    return ConversationPage(messages[::-1], gap.wire(chat))
 
 
-def _oldest_page(walk: Iterator[_Step], query: TranscriptRead) -> ConversationPage:
+def _oldest_page(walk: Iterator[_Step], query: TranscriptRead, chat: str) -> ConversationPage:
     end = query.offset + (query.limit or 0)
     start, found = _Gap(), []  # found: each message with the calls after it
     for step in walk:
@@ -256,75 +272,101 @@ def _oldest_page(walk: Iterator[_Step], query: TranscriptRead) -> ConversationPa
                 break
             found.append((step.row, _Gap()))
         (found[-1][1] if found else start).add(step)
-    return ConversationPage([_message(row, gap, query.view) for row, gap in found[query.offset:]],
-                            None if query.offset else start.wire(query.view))
+    return ConversationPage([_message(row, gap, chat) for row, gap in found[query.offset:]],
+                            None if query.offset else start.wire(chat))
 
 
 def tool_calls_after(
-    read: ReadPage, show: Show, following: Callable[[dict[str, Any]], Sequence[TranscriptRow]],
+    read: ReadPage, show: Show, later: Callable[[dict[str, Any]], Optional[TranscriptCursor]],
     query: TranscriptRead, cursor: ToolCallCursor,
 ) -> Optional[list[dict[str, Any]]]:
-    """The calls *cursor* names, oldest first, each with its result (None: the store has none). None when the
-    chat no longer shows the message. *following* reads the stored rows after a row, oldest first, every visibility."""
+    """The calls *cursor* names, oldest first, each with its result (None: the chat shows none). None when the
+    chat no longer shows the message. *later* tells where a backward read starts that meets the rows stored after a row."""
     rows: list[dict[str, Any]] = []
-    first = replace(query, view=cursor.view, limit=ROW_PAGE, latest=True, before_cursor=cursor.before)
+    newer: list[dict[str, Any]] = []
+    first = replace(query, limit=ROW_PAGE, latest=True, before_cursor=cursor.before)
     for step in _walk(read, show, first, _CHAT_ROLES | {"tool"}):
         named = cursor.names(step.row)
-        if named or not _readable(step.row):
-            rows.append(step.row)
-        else:
-            rows = []  # those calls belong to this newer message
+        rows.append(step.row)
         if named:
             break
+        if _readable(step.row):  # the calls so far belong to this newer message
+            newer += rows
+            rows = []
     else:
         if cursor.message_id is not None:
             return None
     rows.reverse()
-    calls, waiting = _paired(rows)
-    last = next((row for row in reversed(rows) if _calls(row)), None)
-    if last is not None and any(call["message_id"] == last["id"] for call in waiting.values()):
-        # A prompt queued while a tool runs is stored between the call and its result.
-        _settle(waiting, show(_step_results(following(last))))
+    newer.reverse()
+    calls = _paired(rows, newer)
+    waiting = {call["message_id"] for call in calls if call["result"] is None}
+    if waiting and cursor.before is not None:
+        # A prompt queued while a tool runs is stored between the call and its result, so the result can be past the
+        # start of that read.
+        last = next(row for row in reversed(rows) if row["id"] in waiting)
+        calls = _paired(rows, _rows_after(read, show, first, last, later(last)))
     return calls
 
 
-def _step_results(rows: Iterable[TranscriptRow]) -> list[TranscriptRow]:
-    """The tool rows among *rows* (of every visibility) that a chat still shows, up to the next assistant step,
-    whose calls may reuse the same ids."""
-    results = []
-    for row in rows:
-        if row.role == "assistant" and row.tool_calls:
-            break
-        if row.role == "tool" and row.visibility is not RowVisibility.REWOUND:
-            results.append(row)
-    return results
+def _rows_after(read: ReadPage, show: Show, query: TranscriptRead, row: dict[str, Any],
+                start: Optional[TranscriptCursor]) -> list[dict[str, Any]]:
+    """The shown rows between *row* and *start*, or the newest ones when *start* lies before *row* (it named a copy
+    of an older message)."""
+    for before in dict.fromkeys((start, None)):
+        shown = show(read(replace(query, limit=ROW_PAGE + 1, before_cursor=before)).rows)
+        at = next((index for index, other in enumerate(shown) if other["id"] == row["id"]), None)
+        if at is not None:
+            return shown[at + 1:]
+    return []
 
 
-def _paired(rows: Iterable[dict[str, Any]]) -> tuple[list[dict[str, Any]], dict[Any, dict[str, Any]]]:
-    """The calls of *rows* in order, and by id those that found no result."""
-    calls: list[dict[str, Any]] = []
-    waiting: dict[Any, dict[str, Any]] = {}
-    for row in rows:
-        _settle(waiting, [row])
-        labels = row.get("tool_call_labels") or {}
-        for call in _calls(row):
+@dataclass(frozen=True, slots=True)
+class _Occurrences:
+    """The calls of one assistant row in the form the shared pairing rule takes, and what the client gets of each."""
+
+    variants: list[frozenset[str]]
+    uids: list[Optional[str]]
+    primary: list[str]
+    names: list[frozenset[str]]
+    entries: list[dict[str, Any]]
+
+    @classmethod
+    def of(cls, row: dict[str, Any], calls: list[dict[str, Any]]) -> _Occurrences:
+        labels, uids = row.get("tool_call_labels") or {}, row.get("tool_call_uids")
+        entries = []
+        for call in calls:
             nested = call.get("function")
             function = nested if isinstance(nested, dict) else call
             entry = {"id": call.get("id"), "name": function.get("name"), "arguments": function.get("arguments"),
                      "message_id": row["id"], "timestamp": row["timestamp"], "result": None}
             if call.get("id") in labels:
                 entry["labels"] = labels[call["id"]]
-            calls.append(entry)
-            waiting[call.get("id")] = entry
-    return calls, waiting
+            entries.append(entry)
+        return cls([tool_call_id_variants(call) for call in calls], ordered_tool_call_uids(calls, json.loads(uids) if uids else None),
+                   [coalesce_tool_call_id(call) for call in calls], [_call_names(call) for call in calls], entries)
+
+    def matches(self, result: dict[str, Any]) -> list[dict[str, Any]]:
+        hits = _matching_call_indices({**result, TOOL_CALL_UID: result.get("tool_call_uid")}, self.variants, self.uids,
+                                      call_primary_ids=self.primary, call_names=self.names)
+        return [self.entries[index] for index in hits]
 
 
-def _settle(waiting: dict[Any, dict[str, Any]], rows: Iterable[dict[str, Any]]) -> None:
-    for row in rows:
-        if row["role"] != "tool" or row.get("display_kind") == "hidden":
-            continue
-        call = waiting.pop(row.get("tool_call_id"), None)
-        if call is not None:
-            call["result"] = {"message_id": row["id"], "timestamp": row["timestamp"],
-                              "content": row.get("display_content", row.get("content")),
-                              **{key: row[key] for key in _CUT_KEYS if key in row}}
+def _paired(rows: Sequence[dict[str, Any]], newer: Sequence[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The calls of *rows* in order, with their results from *rows* and the *newer* ones. A result belongs to the
+    nearest call before it that it names, a hidden call's included, and calls that share an id take theirs in order."""
+    calls: list[dict[str, Any]] = []
+    steps: list[_Occurrences] = []
+    shown_ids = {row["id"] for row in rows}
+    for row in (*rows, *(row for row in newer if row["id"] not in shown_ids)):
+        made = row.get("tool_calls")
+        if row["role"] == "assistant" and isinstance(made, list):
+            steps.append(_Occurrences.of(row, [call for call in made if isinstance(call, dict)]))
+            if row["id"] in shown_ids and _calls(row):
+                calls += steps[-1].entries
+        elif row["role"] == "tool" and row.get("display_kind") != "hidden":
+            named = next((entries for step in reversed(steps) if (entries := step.matches(row))), [])
+            if call := next((entry for entry in named if entry["result"] is None), None):
+                call["result"] = {"message_id": row["id"], "timestamp": row["timestamp"],
+                                  "content": row.get("display_content", row.get("content")),
+                                  **{key: row[key] for key in _CUT_KEYS if key in row}}
+    return calls
