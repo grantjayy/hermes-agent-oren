@@ -2189,7 +2189,8 @@ def _dispatch_once_locked(
     from hermes_cli import kanban_low_memory
 
     turns = kanban_low_memory.cards_with_a_turn(
-        board, [row["id"] for row in (*ready_rows, *review_rows)], _kanban_config().get("low_memory"), _system_memory_sample)
+        conn, board or _kb.get_current_board(), [row["id"] for row in (*ready_rows, *review_rows)],
+        _kanban_config().get("low_memory"), _system_memory_sample)
     if turns is not None:
         result.memory_pressure = result.memory_pressure or "low"
         spawn_budget = 1 if spawn_budget is None else min(spawn_budget, 1)
@@ -2255,10 +2256,6 @@ def _dispatch_once_locked(
             continue
         if _dispatch_lane_task(conn, row, row["assignee"], result, lane="review", **lane_kwargs):
             spawned += 1
-# FORK-BEGIN kanban-low-memory-turns-start
-    if spawned and not dry_run:
-        kanban_low_memory.note_start(board)
-# FORK-END kanban-low-memory-turns-start
     return result
 
 

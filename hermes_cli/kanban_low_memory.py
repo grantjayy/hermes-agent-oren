@@ -3,40 +3,38 @@
 
 A burst of cards takes the memory that the boards in ``first_boards`` need. So while less than ``below_gb``
 is available, any other board starts its next card ``seconds_apart`` after its last one. A card that has
-waited ``max_wait_seconds`` may start regardless.
+waited ``max_wait_seconds`` may start regardless. Both clocks are what the board recorded, so every process
+that dispatches keeps the same ones.
 """
 
 from __future__ import annotations
 
+import sqlite3
 import time
 from fnmatch import fnmatchcase
-from typing import Any, Callable, Iterable, Mapping, Optional
-
-# Per board: since when each startable card waits, and when the last card started. Only the process that
-# dispatches needs them, and a restart just starts the waits again.
-_waiting_since: dict[Optional[str], dict[str, float]] = {}
-_last_start: dict[Optional[str], float] = {}
+from typing import Any, Callable, Mapping, Optional, Sequence
 
 
 def cards_with_a_turn(
-    board: Optional[str], cards: Iterable[str], setting: Any, memory: Callable[[], Mapping[str, Any]],
+    conn: sqlite3.Connection, board: str, cards: Sequence[str], setting: Any, memory: Callable[[], Mapping[str, Any]],
 ) -> Optional[set[str]]:
     """The *cards* of *board* that may start now, or ``None`` when nothing limits them."""
     from hermes_cli.kanban_db_dispatch import _positive_int  # a mistyped number means its default, not a failed tick
 
-    if not isinstance(setting, dict) or any(fnmatchcase(board or "", str(name)) for name in setting.get("first_boards") or ()):
+    if not isinstance(setting, dict) or any(fnmatchcase(board, str(name)) for name in setting.get("first_boards") or ()):
         return None
-    now, before = time.monotonic(), _waiting_since.get(board, {})
-    waiting = _waiting_since[board] = {card: before.get(card, now) for card in cards}
     available = memory().get("mem_available_kib")
     if available is None or available >= _positive_int(setting.get("below_gb"), 0) * 1024**2:
         return None
-    if now - _last_start.get(board, float("-inf")) >= _positive_int(setting.get("seconds_apart"), 120):
-        return set(waiting)
-    longest = _positive_int(setting.get("max_wait_seconds"), 1800)
-    return {card for card, since in waiting.items() if now - since >= longest}
-
-
-def note_start(board: Optional[str]) -> None:
-    """A card of *board* just started."""
-    _last_start[board] = time.monotonic()
+    now = int(time.time())
+    last = conn.execute("SELECT created_at FROM task_events WHERE kind = 'spawned' ORDER BY id DESC LIMIT 1").fetchone()
+    if last is None or now - last[0] >= _positive_int(setting.get("seconds_apart"), 120):
+        return set(cards)
+    # A card waits since it was created, since it was released, or since its last run ended, whichever came last.
+    waited = conn.execute(
+        f"SELECT id FROM tasks t WHERE id IN ({','.join('?' * len(cards))}) AND max(created_at,"
+        " coalesce((SELECT max(created_at) FROM task_events WHERE task_id = t.id"
+        " AND kind IN ('promoted', 'promoted_manual', 'unblocked', 'status')), 0),"
+        " coalesce((SELECT max(ended_at) FROM task_runs WHERE task_id = t.id), 0)) <= ?",
+        (*cards, now - _positive_int(setting.get("max_wait_seconds"), 1800)))
+    return {row[0] for row in waited}

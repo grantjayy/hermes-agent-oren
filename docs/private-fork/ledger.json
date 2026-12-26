@@ -991,10 +991,10 @@
         "tests/forked/meta/test_kanban_low_memory_turns.py"
       ],
       "brackets": [
+        "apps/docs/content/en/user-guide/features/kanban.md#kanban-low-memory-turns-docs",
         "hermes_cli/config_defaults.py#kanban-low-memory-turns",
         "hermes_cli/kanban_db_dispatch.py#kanban-low-memory-turns",
-        "hermes_cli/kanban_db_dispatch.py#kanban-low-memory-turns-size",
-        "hermes_cli/kanban_db_dispatch.py#kanban-low-memory-turns-start"
+        "hermes_cli/kanban_db_dispatch.py#kanban-low-memory-turns-size"
       ]
     }
   ],
@@ -2027,7 +2027,7 @@
     "agent/kanban_stop.py#kanban-finished-run-no-nudge-imports": "kanban-finished-run-no-nudge",
     "hermes_cli/config_defaults.py#kanban-low-memory-turns": "kanban-low-memory-turns",
     "hermes_cli/kanban_db_dispatch.py#kanban-low-memory-turns": "kanban-low-memory-turns",
-    "hermes_cli/kanban_db_dispatch.py#kanban-low-memory-turns-start": "kanban-low-memory-turns",
-    "hermes_cli/kanban_db_dispatch.py#kanban-low-memory-turns-size": "kanban-low-memory-turns"
+    "hermes_cli/kanban_db_dispatch.py#kanban-low-memory-turns-size": "kanban-low-memory-turns",
+    "apps/docs/content/en/user-guide/features/kanban.md#kanban-low-memory-turns-docs": "kanban-low-memory-turns"
   }
 }
