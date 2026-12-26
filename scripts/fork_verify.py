@@ -59,14 +59,18 @@ def git_executable(search_path: str | None) -> str:
 
 
 def git_command(*args: str) -> list[str]:
-    if any(name.startswith("GIT_") for name in os.environ):
-        raise ValueError("Git environment overrides are forbidden")
     return [git_executable(os.environ.get("PATH")), *args]
+
+
+def git_env() -> dict[str, str]:
+    """The environment without Git's own variables. One like GIT_DIR points Git at another
+    repository, and Hermes sets GIT_PAGER in every agent shell, so none of them reaches Git."""
+    return {name: value for name, value in os.environ.items() if not name.startswith("GIT_")}
 
 
 def git(root: Path, *args: str, stdin: bytes | None = None) -> bytes:
     return subprocess.check_output(
-        git_command("-C", str(root), *args), stderr=subprocess.PIPE, input=stdin
+        git_command("-C", str(root), *args), stderr=subprocess.PIPE, input=stdin, env=git_env()
     )
 
 
@@ -604,6 +608,7 @@ def probe_interpreter(interpreter: str, home: Path) -> dict[str, object]:
             capture_output=True,
             text=True,
             timeout=60,
+            check=False,
         )
         if result.returncode:
             raise ValueError("exit " + str(result.returncode))
@@ -615,6 +620,7 @@ def probe_interpreter(interpreter: str, home: Path) -> dict[str, object]:
 def is_commit(root: Path, sha: str) -> bool:
     found = subprocess.run(
         git_command("-C", str(root), "cat-file", "-t", sha),
+        env=git_env(),
         check=False,
         capture_output=True,
         text=True,
@@ -1054,7 +1060,7 @@ def junit_root(xml: Path) -> ElementTree.Element:
     except FileNotFoundError:
         raise ValueError("missing JUnit result: " + str(xml)) from None
     try:
-        return ElementTree.parse(xml).getroot()
+        return ElementTree.parse(xml).getroot()  # noqa: S314 -- the gate runs on a bare Python and parses what its own pytest wrote
     except (ElementTree.ParseError, OSError) as exc:
         raise ValueError("invalid JUnit result: " + str(exc)) from None
 
@@ -1564,7 +1570,7 @@ validation={
 print(json.dumps({'errors':errors,'venv':sys.prefix!=sys.base_prefix,'executables':executables,'validation':validation, 'live_gateway_verified':False}))
 """
     result = subprocess.run(
-        [sys.executable, "-c", code], cwd=root, env=env, capture_output=True, text=True
+        [sys.executable, "-c", code], cwd=root, env=env, capture_output=True, text=True, check=False
     )
     if result.returncode:
         return {"errors": ["preflight subprocess failed"], "exit": result.returncode}
@@ -1617,7 +1623,7 @@ def selected_preflight(
             if isinstance(value, dict):
                 for key, child in obj(value).items():
                     if re.search(
-                        r"credential|password|secret|token|api.?key", key, re.I
+                        r"credential|password|secret|token|api.?key", key, re.IGNORECASE
                     ):
                         raise ValueError(
                             "credential-shaped selected config is forbidden"
@@ -1647,6 +1653,7 @@ def selected_preflight(
             env=env,
             capture_output=True,
             text=True,
+            check=False,
         )
         if result.returncode:
             raise ValueError(
