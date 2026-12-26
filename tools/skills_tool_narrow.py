@@ -76,12 +76,18 @@ def _may_declare(binary: str, root: Path, name: str) -> set[str] | None:
     return found
 
 
+def _holds_skill_file(folder: str) -> bool:
+    """Whether the walk sees a ``SKILL.md`` here: the exact name, also where the file system ignores case,
+    and also a dead link."""
+    return "SKILL.md" in os.listdir(folder) and not os.path.isdir(os.path.join(folder, "SKILL.md"))
+
+
 def _is_scanned(root: str, relative: str) -> bool:
     """Whether ``iter_skill_index_files`` descends to this ``SKILL.md``."""
     parts = relative.split("/")[:-1]
     if any(part in EXCLUDED_SKILL_DIRS for part in parts):
         return False
-    return not any(part in SKILL_SUPPORT_DIRS and os.path.isfile(os.path.join(root, *parts[:depth], "SKILL.md"))
+    return not any(part in SKILL_SUPPORT_DIRS and _holds_skill_file(os.path.join(root, *parts[:depth]))
                    for depth, part in enumerate(parts))
 
 
@@ -106,15 +112,15 @@ def narrowed_skill_files(root: Path, name: str) -> tuple[list[Path], list[Path]]
     try:
         listed = _run(binary, root, "--files", f"--glob=**/{name}/SKILL.md", f"--iglob=**/{name}.md")
         declaring = _may_declare(binary, root, name) if listed is not None else None
+        if listed is None or declaring is None:
+            return None
+        base = str(root)
+        paths = {os.fsdecode(path).replace(os.sep, "/").removeprefix("./") for path in listed}
+        skills = {path for path in paths if path.endswith("/SKILL.md")}
+        skills |= {path.replace(os.sep, "/").removeprefix("./") for path in declaring}
+        flat = {found for path in paths - skills if (found := _flat_file(base, path, name)) is not None}
+        scanned = sorted(os.path.join(base, path) for path in skills if _is_scanned(base, path))
     except (OSError, subprocess.TimeoutExpired) as error:
         logger.warning("Skill lookup walks %s: %s", root, error)
         return None
-    if listed is None or declaring is None:
-        return None
-    base = str(root)
-    paths = {os.fsdecode(path).replace(os.sep, "/").removeprefix("./") for path in listed}
-    skills = {path for path in paths if path.endswith("/SKILL.md")}
-    skills |= {path.replace(os.sep, "/").removeprefix("./") for path in declaring}
-    flat = {found for path in paths - skills if (found := _flat_file(base, path, name)) is not None}
-    return ([Path(path) for path in sorted(os.path.join(base, path) for path in skills if _is_scanned(base, path))],
-            [Path(path) for path in sorted(flat)])
+    return [Path(path) for path in scanned], [Path(path) for path in sorted(flat)]

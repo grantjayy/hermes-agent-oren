@@ -79,6 +79,20 @@ def test_files_of_a_skill_and_excluded_folders_stay_out(library):
     assert _find(library, "wanted") is None
 
 
+def test_only_the_exact_skill_file_name_hides_a_references_folder(library):
+    """On a file system that ignores case, ``skill.md`` also answers to ``SKILL.md``."""
+    _skill(library / "notes" / "references" / "wanted", "name: wanted")
+    (library / "notes" / "skill.md").write_text("Not a skill.\n", encoding="utf-8")
+    assert _find(library, "wanted") == "library/notes/references/wanted/SKILL.md"
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="needs symlinks")
+def test_a_dead_skill_file_link_still_hides_its_references_folder(library, tmp_path):
+    _skill(library / "owner" / "references" / "wanted", "name: wanted")
+    (library / "owner" / "SKILL.md").symlink_to(tmp_path / "nowhere")
+    assert _find(library, "wanted") is None
+
+
 def test_two_different_skills_of_one_name_are_refused_and_a_local_one_wins(library, tmp_path):
     _skill(library / "a" / "first", "name: wanted")
     external = tmp_path / "external"
