@@ -136,6 +136,30 @@ def _find_in_sessions_index(data: dict, platform: str, chat_id: str, thread_id: 
     return max(candidates, key=lambda entry: entry.get("updated_at", "")).get("session_id")
 
 
+# FORK-BEGIN archive-result-origin
+def record_discord_result(chat_id: str, thread_id: str | None, user_id: str | None, execution_id: str,
+                          text: str, brief: str, *, enabled: bool) -> None:
+    """File the already-sent brief without another send or a model call."""
+    from gateway.response_filters import is_autonomous_silence_response
+    from persistence_assembly import open_persistence, profile_scope
+
+    if is_autonomous_silence_response(text):
+        return
+    sid = _find_session_id("discord", chat_id, thread_id=thread_id, user_id=user_id)
+    if not sid:
+        return
+    with open_persistence(profile_scope()) as store:
+        key = "cron-delivered:" + execution_id
+        if store.state_meta.get(key) is not None:
+            return
+        session = store.sessions.get(sid)
+        if session and (enabled or session.archived):
+            store.messages.append_completion_note(sid, key, brief, "internal_notification", {"presentation": "notice"})
+        # An unmirrored send while open is still a delivery. A later retry cannot undo an archive.
+        store.state_meta.set(key, sid)
+
+
+# FORK-END archive-result-origin
 def _append_to_sqlite(session_id: str, message: dict) -> None:
     """Append a message to the SQLite session database.
 

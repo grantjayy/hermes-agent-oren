@@ -304,10 +304,11 @@
     },
     {
       "id": "gateway-human-turn-unarchive",
-      "outcome": "A message from a person (not a self-injected internal turn) on a gateway session whose lineage is archived un-archives that lineage, so the session shows in the Hermes app list and `hermes sessions list` again. Closing a Discord thread archives its session with `hermes sessions archive --chat-id`, a deliberate archive that resume and compression never undo, while the next message in that thread resumes the same session. Process completions, cron, wakes and other internal=True turns leave the archive alone. Upstream replaces it when upstream un-archives a deliberately archived gateway session on a new user message, with no hybrid.",
+      "outcome": "A person's message restores the same deliberately archived gateway conversation as before. A new agent reply, origin cron delivery or background result note restores it unread in the session list, including app and Discord histories across compression. Admission alone, silence, blank output, progress, Inbox delivery, old results and replay do not restore it. Background results remain notes without model calls until the person replies, even across restart. No additional notification is sent. Upstream replaces this when it preserves both visibility and note-only behavior.",
       "mode": "core",
       "tests": [
-        "tests/forked/meta/test_gateway_human_turn_unarchive.py"
+        "tests/forked/meta/test_gateway_human_turn_unarchive.py",
+        "tests/forked/meta/test_archived_chat_results.py"
       ]
     },
     {

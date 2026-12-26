@@ -1001,30 +1001,24 @@ class GatewayBusySessionMixin:
         )
         if effective_mode == "steer":
             steer_text = await self._prepare_busy_steer_text(event)
-            # Steerable: plain text, OR every attachment is voice media folded into steer_text.
-            # A follow-up qualifies for steering when it is plain text, OR when every attachment is
-            # STT-eligible voice media whose transcript was just folded into steer_text — otherwise a voice
-            # note in steer mode silently degrades to queue mode (#58780).
-            _steer_media_urls = getattr(event, "media_urls", None) or []
-            _steer_all_voice = bool(_steer_media_urls) and (
-                len(self._pending_event_audio_paths(event)) == len(_steer_media_urls)
-            )
-            if steer_text and (plain_text or _steer_all_voice) and agent_live and hasattr(running_agent, "steer"):
-                steered = self._try_agent_verb(
-                    running_agent, "steer", steer_text, session_key, event=event
-                )
+# FORK-BEGIN archive-result-native-join
+            # Voice is steerable if every attachment was folded into the transcript (#58780).
+            media = getattr(event, "media_urls", None) or []
+            all_voice = bool(media) and len(self._pending_event_audio_paths(event)) == len(media)
+            if steer_text and (plain_text or all_voice) and agent_live and hasattr(running_agent, "steer"):
+                steered = self._try_agent_verb(running_agent, "steer", steer_text, session_key, event=event)
             if steered:
                 self._fold_into_running_turn(running_agent, session_key, event)
             else:
                 effective_mode = "queue"
-        elif (
-            effective_mode == "interrupt" and plain_text and agent_live
-            and getattr(running_agent, "_supports_active_turn_redirect", False) is True
-            and hasattr(running_agent, "redirect")
-        ):
-            redirected = self._redirect_active_turn(
-                running_agent, (event.text or "").strip(), session_key, event
-            )
+        elif (effective_mode == "interrupt" and plain_text and agent_live
+              and getattr(running_agent, "_supports_active_turn_redirect", False) is True
+              and hasattr(running_agent, "redirect")):
+            redirected = self._redirect_active_turn(running_agent, (event.text or "").strip(), session_key, event)
+        if steered or redirected:
+            from gateway.session_completion_notes import record_native_join
+            await record_native_join(self, session_key, event)
+# FORK-END archive-result-native-join
         return self._BusySteerOutcome(
             effective_mode=effective_mode, demoted_for_subagents=demoted_for_subagents,
             demoted_for_compression=compression is True, steered=steered, redirected=redirected,
@@ -1543,6 +1537,10 @@ class GatewayBusySessionMixin:
         if not accepted:
             return t("gateway.steer.rejected_empty")
         self._fold_into_running_turn(running_agent, quick_key, event)
+# FORK-BEGIN archive-result-slash-steer
+        from gateway.session_completion_notes import record_native_join
+        await record_native_join(self, quick_key, event)
+# FORK-END archive-result-slash-steer
         # A pending clarify owns the turn: the agent is parked inside that tool, so no iteration
         # prep runs and the accepted steer cannot arrive until the prompt times out (#145161).
         # Released only once the steer is queued: the woken agent must find it at its next prep.
