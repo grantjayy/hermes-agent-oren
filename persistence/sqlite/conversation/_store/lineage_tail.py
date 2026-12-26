@@ -106,7 +106,9 @@ def _window_start(holder: StoreHolder, tip: str, size: int, newest: int) -> Opti
 
 
 def _read_suffix(holder: StoreHolder, session_ids: list[str], start: int, *, display: bool, active_clause: str,
-                 since: int = 0) -> Optional[_Suffix]:
+# FORK-BEGIN messages-only-page-suffix-columns
+                 since: int = 0, columns: str = "*") -> Optional[_Suffix]:
+# FORK-END messages-only-page-suffix-columns
     """In one read: the rows of ``session_ids[start:]`` from id *since* on, and what the rows left out share with
     them. *since* cuts the tip, so it is set only when the tip is the whole suffix. None when a suffix timestamp
     is not a number (a legacy row): the range probe cannot answer for it."""
@@ -115,7 +117,9 @@ def _read_suffix(holder: StoreHolder, session_ids: list[str], start: int, *, dis
     cut = (tip, since)
 
     def read(conn):
-        rows = conn.execute(_lineage_rows_sql("*", suffix, f"{active_clause} AND id >= {int(since)}"),
+# FORK-BEGIN messages-only-page-suffix-rows
+        rows = conn.execute(_lineage_rows_sql(columns, suffix, f"{active_clause} AND id >= {int(since)}"),
+# FORK-END messages-only-page-suffix-rows
                             tuple(suffix)).fetchall()
         if display:
             rows = _with_removed_identities(holder, rows, suffix, conn, since=since)

@@ -1019,6 +1019,42 @@
         "hermes_cli/kanban_db_dispatch.py#kanban-low-memory-turns",
         "hermes_cli/kanban_db_dispatch.py#kanban-low-memory-turns-size"
       ]
+    },
+    {
+      "id": "messages-only-page",
+      "status": "implemented",
+      "paths": [
+        "hermes_cli/web_routers/_conversation.py",
+        "tests/forked/meta/test_messages_only_page.py",
+        "persistence/sqlite/conversation/_store/transcript_outline.py",
+        "tests/contracts/conversation/test_transcript_outline_contract.py"
+      ],
+      "brackets": [
+        "apps/docs/content/en/user-guide/features/web-dashboard.md#messages-only-page-docs",
+        "hermes_cli/web_routers/sessions.py#messages-only-page-import",
+        "hermes_cli/web_routers/sessions.py#messages-only-page-rows",
+        "hermes_cli/web_routers/sessions.py#messages-only-page-parameter",
+        "hermes_cli/web_routers/sessions.py#messages-only-page-view",
+        "hermes_cli/web_routers/sessions.py#messages-only-page-read",
+        "hermes_cli/web_routers/sessions.py#messages-only-page-projected",
+        "hermes_cli/web_routers/sessions.py#messages-only-page-start",
+        "hermes_cli/web_routers/sessions.py#messages-only-page-tool-calls",
+        "persistence/sqlite/conversation/_store/messages.py#messages-only-page-seek",
+        "tests/hermes_cli/test_session_cursor_paging.py#messages-only-page-seek-test",
+        "tests/hermes_cli/test_session_cursor_paging.py#messages-only-page-seek-statement",
+        "tests/hermes_cli/test_session_cursor_paging.py#messages-only-page-seek-plan",
+        "persistence/conversation/messages.py#messages-only-page-outline-name",
+        "persistence/conversation/messages.py#messages-only-page-outline",
+        "persistence/conversation/messages.py#messages-only-page-outline-verb",
+        "persistence/sqlite/conversation/_store/lineage_tail.py#messages-only-page-suffix-columns",
+        "persistence/sqlite/conversation/_store/lineage_tail.py#messages-only-page-suffix-rows",
+        "persistence/sqlite/conversation/_store/tool_preview.py#messages-only-page-columns",
+        "persistence/sqlite/conversation/_store/tool_preview.py#messages-only-page-select",
+        "persistence/sqlite/conversation/messages.py#messages-only-page-outline-import",
+        "persistence/sqlite/conversation/messages.py#messages-only-page-outline-verb",
+        "tests/contracts/_reference/conversation/messages_reads.py#messages-only-page-outline-import",
+        "tests/contracts/_reference/conversation/messages_reads.py#messages-only-page-outline-verb"
+      ]
     }
   ],
   "files": {
@@ -1119,7 +1155,11 @@
     "tests/forked/meta/test_gateway_short_lock_turns.py": "gateway-short-lock-turns",
     "tests/forked/meta/test_kanban_finished_run_no_nudge.py": "kanban-finished-run-no-nudge",
     "tests/forked/meta/test_kanban_low_memory_turns.py": "kanban-low-memory-turns",
-    "hermes_cli/kanban_low_memory.py": "kanban-low-memory-turns"
+    "hermes_cli/kanban_low_memory.py": "kanban-low-memory-turns",
+    "hermes_cli/web_routers/_conversation.py": "messages-only-page",
+    "tests/forked/meta/test_messages_only_page.py": "messages-only-page",
+    "persistence/sqlite/conversation/_store/transcript_outline.py": "messages-only-page",
+    "tests/contracts/conversation/test_transcript_outline_contract.py": "messages-only-page"
   },
   "deletions": {},
   "external": {
@@ -1639,7 +1679,15 @@
     "tests/gateway/test_unviewed_completion_resumes_parent.py#archive-result-note-test": "            assert session_row(authority.persistence, target)['archived'], 'the note leaves the chat archived'\n",
     "tests/gateway/test_unviewed_completion_resumes_parent.py#archive-result-resume-test": "        assert len(seen) == 2 and 'r_reopened' in seen[1][0]\n",
     "tools/skills_tool.py#skill-lookup-one-scan-files": "        for found_skill_md in iter_skill_index_files(search_dir, \"SKILL.md\"):\n",
-    "tools/skills_tool.py#skill-lookup-one-scan-flat": "        for found_md in _iter_legacy_flat_md(search_dir, f\"{name}.md\"):\n"
+    "tools/skills_tool.py#skill-lookup-one-scan-flat": "        for found_md in _iter_legacy_flat_md(search_dir, f\"{name}.md\"):\n",
+    "persistence/sqlite/conversation/_store/messages.py#messages-only-page-seek": "    source = \"SELECT display_order, id AS position FROM messages INDEXED BY {} WHERE session_id = ?1 AND (active = 1 OR compacted = 1)\"\n    candidates = source.format(\"idx_messages_session_id\") + filters\n    if after is not None and latest:\n        # Seek ordinary slots and include anchors whose forward link crosses the cursor.\n        candidates = (source.format(\"idx_messages_display_page\") + \" AND display_order < ?2\" + filters + \" UNION ALL \"\n                      + source.format(\"idx_messages_session_id\") + \" AND display_order >= ?2\" + filters)\n",
+    "tests/hermes_cli/test_session_cursor_paging.py#messages-only-page-seek-test": "def test_cursor_paging_uses_indexed_seek_on_display_order(cursor_client, monkeypatch):\n    \"\"\"The real SQL statement executed for a before_cursor display read seeks idx_messages_display_page on display_order < ?.\"\"\"\n",
+    "tests/hermes_cli/test_session_cursor_paging.py#messages-only-page-seek-statement": "    page_queries = [stmt for stmt in traced if \"WITH page AS\" in stmt and \"display_order <\" in stmt]\n    assert page_queries, f\"expected keyset display_order query in traced statements: {traced}\"\n",
+    "tests/hermes_cli/test_session_cursor_paging.py#messages-only-page-seek-plan": "    assert any(\"idx_messages_display_page\" in line and \"display_order<\" in line for line in plan_lines), plan_lines\n",
+    "hermes_cli/web_routers/sessions.py#messages-only-page-parameter": "    before_cursor: Optional[str] = None, request: Request = None):  # type: ignore[assignment]  # None when awaited in-process\n",
+    "hermes_cli/web_routers/sessions.py#messages-only-page-projected": "    projected_messages = await _on_transcript_pool(\n        _project_for_display, messages, home=_history_profile_home(profile),\n        inline_images=inline_images)\n",
+    "persistence/sqlite/conversation/_store/lineage_tail.py#messages-only-page-suffix-columns": "                 since: int = 0) -> Optional[_Suffix]:\n",
+    "persistence/sqlite/conversation/_store/lineage_tail.py#messages-only-page-suffix-rows": "        rows = conn.execute(_lineage_rows_sql(\"*\", suffix, f\"{active_clause} AND id >= {int(since)}\"),\n"
   },
   "bracket_owners": {
     "cron/scheduler_delivery.py#archive-result-refusal": "gateway-human-turn-unarchive",
@@ -2060,6 +2108,30 @@
     "hermes_cli/config_defaults.py#kanban-low-memory-turns": "kanban-low-memory-turns",
     "hermes_cli/kanban_db_dispatch.py#kanban-low-memory-turns": "kanban-low-memory-turns",
     "hermes_cli/kanban_db_dispatch.py#kanban-low-memory-turns-size": "kanban-low-memory-turns",
-    "apps/docs/content/en/user-guide/features/kanban.md#kanban-low-memory-turns-docs": "kanban-low-memory-turns"
+    "apps/docs/content/en/user-guide/features/kanban.md#kanban-low-memory-turns-docs": "kanban-low-memory-turns",
+    "apps/docs/content/en/user-guide/features/web-dashboard.md#messages-only-page-docs": "messages-only-page",
+    "hermes_cli/web_routers/sessions.py#messages-only-page-import": "messages-only-page",
+    "hermes_cli/web_routers/sessions.py#messages-only-page-rows": "messages-only-page",
+    "hermes_cli/web_routers/sessions.py#messages-only-page-parameter": "messages-only-page",
+    "hermes_cli/web_routers/sessions.py#messages-only-page-view": "messages-only-page",
+    "hermes_cli/web_routers/sessions.py#messages-only-page-read": "messages-only-page",
+    "hermes_cli/web_routers/sessions.py#messages-only-page-projected": "messages-only-page",
+    "hermes_cli/web_routers/sessions.py#messages-only-page-start": "messages-only-page",
+    "hermes_cli/web_routers/sessions.py#messages-only-page-tool-calls": "messages-only-page",
+    "persistence/sqlite/conversation/_store/messages.py#messages-only-page-seek": "messages-only-page",
+    "tests/hermes_cli/test_session_cursor_paging.py#messages-only-page-seek-test": "messages-only-page",
+    "tests/hermes_cli/test_session_cursor_paging.py#messages-only-page-seek-statement": "messages-only-page",
+    "tests/hermes_cli/test_session_cursor_paging.py#messages-only-page-seek-plan": "messages-only-page",
+    "persistence/conversation/messages.py#messages-only-page-outline-name": "messages-only-page",
+    "persistence/conversation/messages.py#messages-only-page-outline": "messages-only-page",
+    "persistence/conversation/messages.py#messages-only-page-outline-verb": "messages-only-page",
+    "persistence/sqlite/conversation/_store/lineage_tail.py#messages-only-page-suffix-columns": "messages-only-page",
+    "persistence/sqlite/conversation/_store/lineage_tail.py#messages-only-page-suffix-rows": "messages-only-page",
+    "persistence/sqlite/conversation/_store/tool_preview.py#messages-only-page-columns": "messages-only-page",
+    "persistence/sqlite/conversation/_store/tool_preview.py#messages-only-page-select": "messages-only-page",
+    "persistence/sqlite/conversation/messages.py#messages-only-page-outline-import": "messages-only-page",
+    "persistence/sqlite/conversation/messages.py#messages-only-page-outline-verb": "messages-only-page",
+    "tests/contracts/_reference/conversation/messages_reads.py#messages-only-page-outline-import": "messages-only-page",
+    "tests/contracts/_reference/conversation/messages_reads.py#messages-only-page-outline-verb": "messages-only-page"
   }
 }

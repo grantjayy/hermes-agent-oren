@@ -478,6 +478,14 @@
       "tests": [
         "tests/forked/meta/test_kanban_low_memory_turns.py"
       ]
+    },
+    {
+      "id": "messages-only-page",
+      "outcome": "GET /api/sessions/{id}/messages with conversation_only=true returns only what a person can read: the user and assistant messages with visible text or images, with limit and offset counted in those messages, in one request however many tool rows lie between them. Reasoning, provider replay data, api_content, tool arguments and tool results are never part of that page. Each message says how many tool calls ran after it, before the next message, and names them with a cursor; the page that reaches the start of the chat does the same for the calls before its first message. GET /api/sessions/{id}/tool-calls returns the calls that a cursor names, with their arguments and results, also for a turn that still runs. Only text and image parts of a message are sent, and only they decide what counts as a message. The page always shows the display transcript, compacted turns included. Rows that the profile hides stay hidden, internal events included; a hidden prompt that began a turn, whether an app or the profile hides it, leaves a marker with display_kind hidden and without its text or metadata, which does not count towards limit or offset and owns the calls after it. Known limit: the built-in compressor can fold a hidden prompt of a running turn into its summary or re-stated request; the marker is then missing and the prompt's text can show, as it can on the full transcript. The LCM engine does not write such rows. A result is paired with its call by the shared session rules, from the results the chat shows, and a cursor works only for its own chat. Requests without the parameter return what they returned before; reading back from a cursor no longer sorts every older row of a long session first, which a page over many tool rows needs. The paging and that seek come from the branch fix/session-conversation-paging of YichengQiao/hermes-agent for upstream issue NousResearch/hermes-agent#174644 and keeps its parameter name. When the pinned upstream pages by visible messages, take upstream's page and seek; keep only what upstream still lacks of the smaller rows and the tool calls on request, with no hybrid.",
+      "mode": "core",
+      "tests": [
+        "tests/forked/meta/test_messages_only_page.py"
+      ]
     }
   ]
 }

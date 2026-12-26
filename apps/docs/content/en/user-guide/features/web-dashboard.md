@@ -892,6 +892,56 @@ Returns metadata for a single session.
 
 Returns a bounded page of message history, including tool calls and timestamps. By default it returns the latest 500 messages in chronological order. Use `limit` (maximum 500), `offset`, and `order=oldest|latest` for explicit pagination.
 
+<!-- FORK-BEGIN messages-only-page-docs -->
+#### Messages only, tool calls on request
+
+Set `conversation_only=true` for a chat view that shows the messages and loads tool calls only when the user asks. `limit` and `offset` then count messages with visible text or images, however many tool rows lie between them. The page never contains reasoning, provider replay data, tool arguments or tool results. Hidden rows are left out, except for a marker where a hidden prompt began a turn. The page always includes earlier, compacted turns, whatever `include_compacted` says. `inline_images=false` keeps each image part's `type` and leaves out its data. `tool_preview_chars` has no effect here.
+
+To load the latest 40 messages, request `?conversation_only=true&order=latest&limit=40`. To page back, send `pagination.next_cursor` as `before_cursor` with the same options and no offset. Stop when `pagination.has_more` is false.
+
+```json
+{
+  "session_id": "20261225_101500_ab12cd",
+  "profile": "default",
+  "messages": [
+    {"id": 41, "session_id": "20261225_101500_ab12cd", "role": "user", "timestamp": 1798215300.0,
+     "active": 1, "compacted": 0, "message_uid": "5f0c", "content": "Why did the build fail?",
+     "tool_calls_after": {"count": 3, "cursor": "9b1f0c52d7e84a36b0c1d2e3f4a5b6c7..41.5f0c"}},
+    {"id": 48, "session_id": "20261225_101500_ab12cd", "role": "assistant", "timestamp": 1798215342.0,
+     "active": 1, "compacted": 0, "message_uid": "91be", "content": "The disk is full."}
+  ],
+  "pagination": {"limit": 40, "offset": 0, "order": "latest", "returned": 2, "has_more": false, "next_cursor": null},
+  "tool_calls_before": null
+}
+```
+
+- `content` is the text to show, or a list that holds only text and image parts. `display_commentary` (a list of strings) is present when the assistant commented on its work beside a tool call; `content` can then be empty. `display_kind`, `display_metadata` and `absorbed_message_uids` are present when the row has them.
+- A hidden prompt that began a turn is an entry with `role: "user"`, `display_kind: "hidden"` and `content: null`, so a client can tell the turns before and after it apart. It has only `id`, `session_id`, `role`, `timestamp`, `message_uid`, `display_kind`, `content` and `tool_calls_after`; its text and metadata are never sent. It comes on the page of the message after it and does not count in `limit`, `offset` or `returned`. The calls after it belong to it. If the built-in compressor compacts the chat during such a turn, the entry can be missing and the prompt's text can show.
+- `tool_calls_after` counts the tool calls that ran after the message and before the next entry, the message's own calls included. It is absent when there are none. On the newest message it counts the calls of a turn that still runs.
+- `tool_calls_before` counts the calls before the first entry, on the page that reaches the start of the chat. It is `null` otherwise. The key is always present in this mode, so a client can tell a server that supports it.
+
+### GET /api/sessions/\{session_id\}/tool-calls
+
+Returns the tool calls that a `conversation_only` page counted, oldest first. Send the count's `cursor`. It keeps naming the calls after that message when the turn goes on, a reply arrives or the chat is compacted. `limit` (default and maximum 500) and `offset` page the calls; new calls join at the end. `tool_preview_chars` (1 to 65536) cuts long generic results, and `inline_images=false` replaces images with a placeholder, as on `/messages`.
+
+```json
+{
+  "session_id": "20261225_101500_ab12cd",
+  "profile": "default",
+  "tool_calls": [
+    {"id": "call_1", "name": "terminal", "arguments": "{\"command\": \"df -h\"}", "message_id": 42, "timestamp": 1798215303.0,
+     "result": {"message_id": 43, "timestamp": 1798215304.0, "content": "{\"output\": \"/dev/sda1 100%\"}"}}
+  ],
+  "pagination": {"limit": 1, "offset": 0, "returned": 1, "total": 3, "has_more": true}
+}
+```
+
+- `arguments` is the JSON text the model sent. `labels` is present for a call that ran other tools.
+- `result` is `null` when the chat shows no result: the call still runs, it was interrupted, or its result was undone.
+- A cut result has `content_truncated`, `content_bytes` and `content_chars`. Load it whole with `GET /api/sessions/{session_id}/messages/{result.message_id}`.
+- A malformed cursor or one from another chat gives 400. 404 means that the chat no longer shows the message, for example after an undo; reload the page.
+
+<!-- FORK-END messages-only-page-docs -->
 ### GET /api/sessions/search
 
 Full-text search across message content. Query parameter: `q`. Returns matching session IDs with highlighted snippets.
