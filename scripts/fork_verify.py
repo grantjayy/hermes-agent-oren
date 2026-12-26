@@ -59,14 +59,18 @@ def git_executable(search_path: str | None) -> str:
 
 
 def git_command(*args: str) -> list[str]:
-    if any(name.startswith("GIT_") for name in os.environ):
-        raise ValueError("Git environment overrides are forbidden")
     return [git_executable(os.environ.get("PATH")), *args]
+
+
+def git_env() -> dict[str, str]:
+    """The environment without Git's own variables. One like GIT_DIR points Git at another
+    repository, and Hermes sets GIT_PAGER in every agent shell, so none of them reaches Git."""
+    return {name: value for name, value in os.environ.items() if not name.startswith("GIT_")}
 
 
 def git(root: Path, *args: str, stdin: bytes | None = None) -> bytes:
     return subprocess.check_output(
-        git_command("-C", str(root), *args), stderr=subprocess.PIPE, input=stdin
+        git_command("-C", str(root), *args), stderr=subprocess.PIPE, input=stdin, env=git_env()
     )
 
 
@@ -616,6 +620,7 @@ def probe_interpreter(interpreter: str, home: Path) -> dict[str, object]:
 def is_commit(root: Path, sha: str) -> bool:
     found = subprocess.run(
         git_command("-C", str(root), "cat-file", "-t", sha),
+        env=git_env(),
         check=False,
         capture_output=True,
         text=True,
