@@ -124,7 +124,7 @@ def test_limit_and_offset_count_visible_messages(chat):
                   _user("question"), _assistant("Checking.", "c"), _result("c"),
                   _user("internal", display_kind="hidden"), _assistant("answer"))
     oldest = _get(client, conversation_only=True, limit=2, offset=1)
-    assert _texts(oldest) == ["Checking.", "answer"]
+    assert _texts(oldest) == ["Checking.", None, "answer"] and oldest["pagination"]["returned"] == 2
     latest = _get(client, conversation_only=True, limit=2, offset=1, order="latest")
     assert _texts(latest) == ["question", "Checking."]
     assert latest["pagination"]["has_more"] is False and latest["pagination"]["next_cursor"] is None
@@ -232,7 +232,7 @@ def test_a_result_that_a_compaction_moved_behind_its_summary_is_found_from_every
 
 def test_calls_before_the_first_message_are_counted_at_the_start_of_the_chat(chat):
     store, client = chat
-    seed_messages(store, "chat", _user("wake", display_kind="hidden"), _assistant("", "a", "b"), _result("a"), _result("b"))
+    seed_messages(store, "chat", _assistant("", "a", "b"), _result("a"), _result("b"))
     running = _get(client, **LATEST, limit=1)
     assert running["messages"] == [] and _loaded(client, running["tool_calls_before"]) == ["a", "b"]
     seed_messages(store, "chat", _assistant("Found one problem."), _user("fix it"))
@@ -323,6 +323,53 @@ def test_a_cursor_that_names_nothing_here_is_refused(chat):
     assert _loaded(client, one["tool_calls_after"]) == ["a"]
 
 
+def _marks(messages):
+    """Each entry's text, or the calls of a marker."""
+    return [m["content"] if m.get("display_kind") != "hidden" else ("turn", (m.get("tool_calls_after") or {}).get("count", 0))
+            for m in messages]
+
+
+@pytest.mark.parametrize("limit", [1, 2, 3, 10])
+def test_a_hidden_prompt_that_began_a_turn_leaves_a_marker(chat, limit):
+    store, client = chat
+    hidden = {"display_kind": "hidden", "display_metadata": {"k": "SECRET"}, "api_content": "SECRET"}
+    seed_messages(store, "chat", _user("SECRET first", **hidden), _assistant("", "z"), _result("z"), _assistant("one"),
+                  _user("ask"), _assistant("two", "a"), _result("a"), _user("SECRET explain", **hidden),
+                  _assistant("", "b"), _result("b"), _assistant("three", "c"), _result("c"),
+                  _user("[System: SECRET nudge]"), _assistant("four"), _user("SECRET last", **hidden), _assistant("", "d"))
+    expected = [("turn", 1), "one", "ask", "two", ("turn", 1), "three", "four", ("turn", 1)]
+    pages, cursor = [], {}
+    while True:
+        body = _get(client, **LATEST, limit=limit, **cursor)
+        pages.insert(0, body)
+        assert body["pagination"]["returned"] == sum(m.get("display_kind") != "hidden" for m in body["messages"]) <= limit
+        if not body["pagination"]["has_more"]:
+            break
+        cursor = {"before_cursor": body["pagination"]["next_cursor"]}
+    shown = [m for body in pages for m in body["messages"]]
+    assert _marks(shown) == expected and "SECRET" not in json.dumps(pages)
+    assert pages[0]["tool_calls_before"] is None
+    explain = shown[4]
+    assert set(explain) == {"id", "session_id", "role", "timestamp", "message_uid", "display_kind", "content", "tool_calls_after"}
+    assert explain["role"] == "user" and explain["content"] is None
+    loaded = [_loaded(client, m.get("tool_calls_after")) for m in shown]
+    assert loaded == [["z"], [], [], ["a"], ["b"], ["c"], [], ["d"]]
+    # Counted by offset, from either end, a marker comes with the message after it, once.
+    for order in ("latest", "oldest"):
+        parts = [_get(client, conversation_only=True, order=order, limit=limit, offset=offset)["messages"]
+                 for offset in range(0, 6, limit)]
+        assert _marks([m for part in (parts if order == "oldest" else parts[::-1]) for m in part]) == expected
+
+
+def test_a_compaction_summary_leaves_no_marker(chat):
+    store, client = chat
+    seed_messages(store, "chat", _user("ask"), _assistant("one"))
+    store.messages.compact("chat", [NewMessage.from_live({**SUMMARY, "display_kind": "hidden"})],
+                           watermark=store.messages.active_watermark("chat"))
+    seed_messages(store, "chat", _assistant("two"))
+    assert _marks(_get(client, **LATEST, limit=10)["messages"]) == ["ask", "one", "two"]
+
+
 @pytest.mark.parametrize("hides", [True, False])
 @pytest.mark.parametrize("limit", [1, 2, 10])
 def test_internal_events_stay_hidden(tmp_path, chat, limit, hides):
@@ -338,9 +385,9 @@ def test_internal_events_stay_hidden(tmp_path, chat, limit, hides):
         assert [m["content"] for m in shown] == ["ship it", "On it.", "[Kanban] Card finished", "[SILENT]",
                                                  "status?", "Shipped."]
         return
-    assert [m["content"] for m in shown] == ["ship it", "On it.", "status?", "Shipped."]
-    # The full transcript shows a hidden wake's tool calls, so the count does too, under the message before it.
-    calls = _get(client, TOOL_CALLS, cursor=shown[1]["tool_calls_after"]["cursor"])
+    assert _marks(shown) == ["ship it", "On it.", ("turn", 1), "status?", "Shipped."]
+    # The full transcript shows a hidden wake's tool calls, so the count does too, under the wake's marker.
+    calls = _get(client, TOOL_CALLS, cursor=shown[2]["tool_calls_after"]["cursor"])
     assert [call["id"] for call in calls["tool_calls"]] == ["a"]
     assert "Kanban" not in json.dumps([pages, calls]) and "SILENT" not in json.dumps([pages, calls])
 

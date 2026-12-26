@@ -36,6 +36,7 @@ from hermes_cli.web_models import (
 # FORK-BEGIN messages-only-page-import
 from hermes_cli.web_routers._conversation import (
     ROW_PAGE, ToolCallCursor, conversation_page, tool_calls_after, without_image_data)
+from persistence.core.identity import MessageId
 # FORK-END messages-only-page-import
 from hermes_cli.web_routers._common import (
     CORRUPT_STORE_DETAIL, corrupt_store_as_status, corrupt_store_status, log as _log, destructive_profile, http_failure,
@@ -1221,6 +1222,7 @@ async def get_session_messages(
 # FORK-BEGIN messages-only-page-start
     if conversation_only:
         payload["tool_calls_before"] = messages.tool_calls_before
+        pagination["returned"] = messages.returned
 # FORK-END messages-only-page-start
     return payload if request is None else _conditional_list_response(request, payload)
 
@@ -1367,7 +1369,7 @@ async def get_session_tool_calls(
                     view=TranscriptView.ALL, after_id=row["id"], limit=left, tool_preview_chars=1))
                 left, last = left - len(stored), max([last, *(int(other.id) for other in stored)])
                 if not left:
-                    return TranscriptCursor.for_lineage(position=last + 1, durable_id=last + 1,
+                    return TranscriptCursor.for_lineage(position=last + 1, durable_id=MessageId(last + 1),
                                                         view=TranscriptView.DISPLAY, lineage_root=lineage[0])
             return None
         return sid, tool_calls_after(

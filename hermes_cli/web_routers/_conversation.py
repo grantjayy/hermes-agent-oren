@@ -7,6 +7,9 @@ tool calls that ran after a message are only counted; the count comes with a cur
 serves, as the profile shows them, so a hidden row is hidden here too and its calls are not counted. That is
 always the display transcript, compacted turns included.
 
+A hidden prompt that began a turn leaves a marker without its text: an app has to know that the answers before and
+after it belong to different turns. It comes with the message after it and does not count towards a page's size.
+
 A cursor names the message, not the calls, so it still answers after more calls or a reply arrived. It works only
 in the chat that gave it.
 
@@ -24,8 +27,12 @@ from typing import Any, Optional
 from persistence.conversation.messages import (
     TranscriptCursor, TranscriptOutline, TranscriptPage, TranscriptRead, TranscriptRow, TranscriptView,
 )
+from gateway.internal_event_display import _lcm_summary
 from session_rules.recovery import _call_names, _matching_call_indices
-from session_rules.turns import TOOL_CALL_UID, coalesce_tool_call_id, ordered_tool_call_uids, tool_call_id_variants
+from session_rules.turns import (
+    TOOL_CALL_UID, coalesce_tool_call_id, is_compaction_summary_message, restates_inflight_request, ordered_tool_call_uids,
+    tool_call_id_variants,
+)
 
 #: The most rows one page of the transcript route reads; a walk over tool rows asks for no larger page.
 ROW_PAGE = 500
@@ -42,6 +49,8 @@ _CHAT_ROLES = frozenset({"user", "assistant"})
 # column (reasoning, provider replay data) never reaches this page unnoticed.
 _MESSAGE_KEYS = ("id", "session_id", "role", "timestamp", "active", "compacted", "message_uid",
                  "absorbed_message_uids", "display_kind", "display_metadata")
+# What a marker says of the hidden prompt it stands for.
+_MARKER_KEYS = ("id", "session_id", "role", "timestamp", "message_uid")
 _CUT_KEYS = ("content_truncated", "content_bytes", "content_chars")
 _TEXT_TYPES = frozenset({"text", "input_text", "output_text"})
 _IMAGE_TYPES = frozenset({"image", "image_url", "input_image"})
@@ -89,7 +98,10 @@ class ToolCallCursor:
 
 @dataclass(frozen=True, slots=True)
 class ConversationPage:
+    #: The messages, and the markers of hidden prompts between them.
     messages: list[dict[str, Any]]
+    #: How many of them are messages.
+    returned: int = 0
     #: The calls before the first message, on the page that reaches the start of the chat.
     tool_calls_before: Optional[dict[str, Any]] = None
     has_more: bool = False
@@ -103,6 +115,8 @@ class _Step:
     row: dict[str, Any]
     page: TranscriptPage
     before: Optional[TranscriptCursor]
+    #: The row is a hidden prompt that began a turn.
+    marker: bool = False
 
 
 @dataclass(slots=True)
@@ -157,6 +171,18 @@ def _readable(row: dict[str, Any]) -> bool:
     return bool(row.get("display_commentary") or (content.strip() if isinstance(content, str) else content))
 
 
+def _began_turn(stored: TranscriptRow, shown: dict[str, Any]) -> bool:
+    """Whether *shown* is a hidden prompt that began a turn, and not text the agent's own machinery wrote into one: a
+    compaction's summary or its re-stated request, a recovery notice, the LCM plugin's context summary."""
+    if stored.role != "user" or shown.get("display_kind") != "hidden":
+        return False
+    row = stored.as_wire_row()
+    if stored.compressed_summary or is_compaction_summary_message(row) or restates_inflight_request(row) or _lcm_summary(row):
+        return False
+    # A prompt stored without a kind is hidden for its text (a notice), or, emptied, as a copy of an internal event.
+    return stored.display_kind is not None or shown.get("display_content") == ""
+
+
 def without_image_data(content: Any) -> Any:
     """*content* of a page with each image part reduced to its type: a client still shows that an image was sent, and
     one photo is larger than the rest of the page."""
@@ -172,11 +198,15 @@ def _calls(row: dict[str, Any]) -> list[dict[str, Any]]:
     return [call for call in calls if isinstance(call, dict)]
 
 
-def _message(row: dict[str, Any], gap: _Gap, chat: str) -> dict[str, Any]:
-    out = {key: row[key] for key in _MESSAGE_KEYS if row.get(key) is not None}
-    out["content"] = _public_content(row)
-    if row.get("display_commentary"):
-        out["display_commentary"] = row["display_commentary"]
+def _message(step: _Step, gap: _Gap, chat: str) -> dict[str, Any]:
+    row = step.row
+    if step.marker:
+        out = {**{key: row[key] for key in _MARKER_KEYS if row.get(key) is not None}, "display_kind": "hidden", "content": None}
+    else:
+        out = {key: row[key] for key in _MESSAGE_KEYS if row.get(key) is not None}
+        out["content"] = _public_content(row)
+        if row.get("display_commentary"):
+            out["display_commentary"] = row["display_commentary"]
     if calls := gap.wire(chat, row):
         out["tool_calls_after"] = calls
     return out
@@ -199,7 +229,8 @@ def _walk(read: ReadPage, show: Show, query: TranscriptRead, roles: frozenset[st
         page = read(batch)
         found = [row for row in page.rows if row.role in roles]
         shown = show(found) if found else []
-        steps = [_Step(row, page, batch.before_cursor) for row in shown]
+        steps = [_Step(row, page, batch.before_cursor, _began_turn(stored, row))
+                 for stored, row in zip(found, shown, strict=True)]
         yield from reversed(steps) if query.latest else steps
         if not page.has_more:
             return
@@ -247,33 +278,42 @@ def conversation_page(read: ReadPage, show: Show, query: TranscriptRead, chat: s
 
 def _latest_page(walk: Iterator[_Step], query: TranscriptRead, chat: str) -> ConversationPage:
     messages: list[dict[str, Any]] = []
-    skip, gap, oldest = query.offset, _Gap(query.before_cursor), None
+    count, skip, gap, oldest = 0, query.offset, _Gap(query.before_cursor), None
     for step in walk:
         gap.add(step)  # a message's own calls run after its text
-        if not _readable(step.row):
+        readable = _readable(step.row)
+        if not readable and not step.marker:
             continue
-        if oldest is not None and len(messages) == query.limit:
+        if readable and oldest is not None and count == query.limit:
             assert isinstance(oldest.page, TranscriptOutline)
-            return ConversationPage(messages[::-1], None, True, oldest.page.cursors[oldest.row["id"]])
-        if skip:
+            return ConversationPage(messages[::-1], count, None, True, oldest.page.cursors[oldest.row["id"]])
+        if readable and skip:
             skip -= 1
-        else:
-            messages.append(_message(step.row, gap, chat))
+        elif readable or messages or not query.offset:  # else the message after the marker was skipped
+            messages.append(_message(step, gap, chat))
+            count += readable
             oldest = step
         gap = _Gap(step.before)
-    return ConversationPage(messages[::-1], gap.wire(chat))
+    return ConversationPage(messages[::-1], count, gap.wire(chat))
 
 
 def _oldest_page(walk: Iterator[_Step], query: TranscriptRead, chat: str) -> ConversationPage:
     end = query.offset + (query.limit or 0)
-    start, found = _Gap(), []  # found: each message with the calls after it
+    count, start = 0, _Gap()
+    found: list[tuple[int, _Step, _Gap]] = []  # each entry with the messages before it and the calls after it
     for step in walk:
-        if _readable(step.row):
-            if len(found) == end:  # the calls after the last message end here
-                break
-            found.append((step.row, _Gap()))
-        (found[-1][1] if found else start).add(step)
-    return ConversationPage([_message(row, gap, chat) for row, gap in found[query.offset:]],
+        readable = _readable(step.row)
+        if readable and count == end:  # the calls after the last message end here
+            break
+        if readable or step.marker:
+            found.append((count, step, _Gap()))
+            count += readable
+        (found[-1][2] if found else start).add(step)
+    else:
+        # Markers after the chat's last message come with the page that has it.
+        end = end + 1 if count > query.offset or not query.offset else 0
+    shown = [entry for entry in found if query.offset <= entry[0] < end]
+    return ConversationPage([_message(step, gap, chat) for _, step, gap in shown], sum(not step.marker for _, step, _ in shown),
                             None if query.offset else start.wire(chat))
 
 
@@ -291,7 +331,7 @@ def tool_calls_after(
         rows.append(step.row)
         if named:
             break
-        if _readable(step.row):  # the calls so far belong to this newer message
+        if step.marker or _readable(step.row):  # the calls so far belong to this newer message
             newer += rows
             rows = []
     else:
