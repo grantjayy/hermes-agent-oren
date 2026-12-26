@@ -1059,6 +1059,22 @@ that is empty or unreadable (as when an editor is mid-save), a `kanban` section 
 mapping, or a cap that is not a whole number. So a `max_spawn: 0` pause holds through a save.
 The interval, failure limit, stale timeout, orphan reconcile and default assignee settings are
 read once at gateway start.
+<!-- FORK-BEGIN kanban-low-memory-turns-docs -->
+
+`kanban.low_memory` keeps memory for the boards that matter most. It is off by default. While less than
+`below_gb` is available, every board that `first_boards` does not name starts one card at a time,
+`seconds_apart`. A card that has waited `max_wait_seconds` starts at the next free tick. Running workers
+are never touched, and an edit applies on the next tick.
+
+```yaml
+kanban:
+  low_memory:
+    below_gb: 16
+    first_boards: ["release-*"]   # these boards never wait for memory
+    seconds_apart: 120            # default
+    max_wait_seconds: 1800        # default
+```
+<!-- FORK-END kanban-low-memory-turns-docs -->
 
 ### Scheduled parks wake on their deadline
 

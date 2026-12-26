@@ -1,3 +1,6 @@
+# FORK-BEGIN kanban-low-memory-turns-size
+# health: allow FILE_LINES -- private fork fences for turns while memory is low (requirement kanban-low-memory-turns), logic in hermes_cli/kanban_low_memory.py; the fork cannot split this upstream file
+# FORK-END kanban-low-memory-turns-size
 """Dispatcher: crash/stale/orphan detection, failure accounting and the respawn circuit breaker, memory-aware concurrency caps, the one-shot ``dispatch_once`` pass, worker spawning (``_default_spawn``), worker-log rotation and the long-lived ``run_daemon`` loop.
 
 Split out of ``hermes_cli.kanban_db``; origin-resident helpers are reached
@@ -2182,6 +2185,17 @@ def _dispatch_once_locked(
     # Review rows are enumerated up front so the budget split can see whether
     # review work exists at all.
     review_rows = _lane_rows(conn, "review") if review_dispatch_enabled() else []
+# FORK-BEGIN kanban-low-memory-turns
+    from hermes_cli import kanban_low_memory
+
+    turns = kanban_low_memory.cards_with_a_turn(
+        conn, board or _kb.get_current_board(), [row["id"] for row in (*ready_rows, *review_rows)],
+        _kanban_config().get("low_memory"), _system_memory_sample)
+    if turns is not None:
+        result.memory_pressure = result.memory_pressure or "low"
+        spawn_budget = 1 if spawn_budget is None else min(spawn_budget, 1)
+        ready_rows, review_rows = ([row for row in rows if row["id"] in turns] for rows in (ready_rows, review_rows))
+# FORK-END kanban-low-memory-turns
     # Per-profile cap. Deferred tasks go to skipped_per_profile_capped, not
     # skipped_unassigned — "busy, retry later" differs from "needs routing".
     # Resolved BEFORE the review reservation so the reservation can see which
