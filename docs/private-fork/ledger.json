@@ -965,7 +965,10 @@
         "tests/forked/meta/test_kanban_idle_board_count.py"
       ],
       "brackets": [
-        "hermes_cli/kanban_db_dispatch.py#kanban-idle-board-count"
+        "hermes_cli/kanban_db_dispatch.py#kanban-idle-board-count",
+        "hermes_cli/kanban_db_dispatch.py#kanban-idle-board-count-argument",
+        "hermes_cli/kanban_db_dispatch.py#kanban-idle-board-count-pass",
+        "hermes_cli/kanban_db_dispatch.py#kanban-idle-board-count-reading"
       ]
     }
   ],
@@ -1544,6 +1547,7 @@
     "gateway/kanban_watchers_notifier.py#completion-wake-batches-contention": "            except WakeNotAccepted:\n",
     "hermes_cli/kanban_db.py#kanban-intentional-resume-claim": "    \"\"\"Atomically transition ``ready -> running``.\n\n    Returns the claimed ``Task`` on success, ``None`` if the task was\n    already claimed (or is not ``ready``, or no longer ``expect_assignee``'s).\n    \"\"\"\n    now = int(time.time())\n    lock = claimer or _claimer_id()\n    expires = now + _resolve_claim_ttl_seconds(ttl_seconds)\n    with write_txn(conn):\n        # Single enforcement point: never ready -> running with an undone\n        # parent, whichever writer set 'ready'. Demote to 'todo';\n        # recompute_ready re-promotes when the parents finish.\n",
     "hermes_cli/kanban_db.py#kanban-intentional-resume-comment": "    now = int(time.time())\n    # ``allow_nested=True``: graph builders (kanban_swarm blackboard seeding)\n    # compose comment writes under one outer commit.\n    with write_txn(conn, allow_nested=True):\n        _require_task(conn, task_id)\n        cur = conn.execute(\n            \"INSERT INTO task_comments (task_id, author, body, created_at) \"\n            \"VALUES (?, ?, ?, ?)\", (task_id, author.strip(), body.strip(), now),\n        )\n        _append_event(conn, task_id, \"commented\", {\"author\": author, \"len\": len(body)})\n",
+    "hermes_cli/kanban_db_dispatch.py#kanban-idle-board-count-reading": "    pressure = _memory_pressure_level()\n",
     "hermes_cli/kanban_db_dispatch.py#kanban-worker-reaping": "    \"\"\"Reap exited workers without blocking; returns reaped PIDs. POSIX reaps\n    every child via ``waitpid(-1)``; Windows polls the ``Popen`` handles\n    parked by ``_default_spawn`` (the only way to learn a child's exit code\n    there), so the rate-limit sentinel exit is classified on both hosts.\"\"\"\n    reaped: list[int] = []\n    if _kb._IS_WINDOWS:\n        for pid, proc in list(_live_worker_procs.items()):\n            returncode = proc.poll()\n            if returncode is None:\n                continue\n            _record_worker_exit(pid, _wait_status_from_returncode(returncode))\n            _live_worker_procs.pop(pid, None)\n            reaped.append(pid)\n        return reaped\n    try:\n        while True:\n            try:\n                pid, status = os.waitpid(-1, os.WNOHANG)\n            except ChildProcessError:\n                break\n            if pid == 0:\n                break\n            _record_worker_exit(pid, status)\n            reaped.append(pid)\n    except Exception:\n        pass\n",
     "hermes_cli/kanban_db_dispatch.py#kanban-worker-reaping-handles": "# Windows has no ``waitpid(-1)``: a child's exit code is only recoverable\n# through a live handle, so ``_default_spawn`` parks each worker's ``Popen``\n# here (Windows only) and ``reap_worker_zombies`` polls it. Entry: ``pid -> Popen``.\n_live_worker_procs: dict[int, subprocess.Popen] = {}\n",
     "hermes_cli/kanban_db_dispatch.py#kanban-worker-reaping-spawn": "    except FileNotFoundError:\n        log_f.close()\n        raise RuntimeError(\n            \"`hermes` executable not found on PATH. \"\n            \"Install Hermes Agent or activate its venv before running the kanban dispatcher.\"\n        )\n    # Intentionally NOT closing log_f: the child keeps writing after return;\n    # the OS-level FD stays open in the child until it exits.\n    if _kb._IS_WINDOWS:\n        _live_worker_procs[proc.pid] = proc\n",
@@ -1970,6 +1974,9 @@
     "persistence/sqlite/conversation/_store/search.py#newest-session-search-import": "newest-session-search",
     "persistence/sqlite/conversation/_store/search.py#newest-session-search": "newest-session-search",
     "hermes_cli/kanban_db_dispatch.py#kanban-idle-board-count": "kanban-idle-board-count",
+    "hermes_cli/kanban_db_dispatch.py#kanban-idle-board-count-argument": "kanban-idle-board-count",
+    "hermes_cli/kanban_db_dispatch.py#kanban-idle-board-count-pass": "kanban-idle-board-count",
+    "hermes_cli/kanban_db_dispatch.py#kanban-idle-board-count-reading": "kanban-idle-board-count",
     "gateway/run_busy.py#archive-result-native-join": "gateway-human-turn-unarchive",
     "gateway/run_busy.py#archive-result-slash-steer": "gateway-human-turn-unarchive",
     "gateway/run_inbound.py#archive-result-priority-result": "gateway-human-turn-unarchive",

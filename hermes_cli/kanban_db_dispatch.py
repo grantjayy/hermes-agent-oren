@@ -2018,6 +2018,9 @@ def _tick_spawn_budget(
     max_spawn: Optional[int],
     max_in_progress: Optional[int],
     board: Optional[str],
+# FORK-BEGIN kanban-idle-board-count-argument
+    pressure: Optional[str] = None,
+# FORK-END kanban-idle-board-count-argument
 ) -> tuple[bool, Optional[int]]:
     """``(may_spawn, spawn_budget)`` for this tick; ``budget None`` = uncapped.
 
@@ -2053,7 +2056,9 @@ def _tick_spawn_budget(
     # critical -> spawn nothing this tick; elevated -> at most one new worker.
     # Reclaim/promotion already ran, so bookkeeping stays live; deferred tasks
     # wait for a later tick. "unknown" imposes no restriction.
-    pressure = _memory_pressure_level()
+# FORK-BEGIN kanban-idle-board-count-reading
+    pressure = pressure or _memory_pressure_level()  # one reading decides and reports
+# FORK-END kanban-idle-board-count-reading
     if pressure == "critical":
         result.memory_pressure = pressure
         _kb._log.warning(
@@ -2157,15 +2162,18 @@ def _dispatch_once_locked(
         failure_limit=failure_limit, reconcile_orphans=reconcile_orphans, board=board,
     )
 # FORK-BEGIN kanban-idle-board-count
-    if max_in_progress is not None and not _lane_rows(conn, "ready") and not (
-            review_dispatch_enabled() and _lane_rows(conn, "review")):
-        # The host-wide cap opens every other board's database. A board with no card to start has no use for it;
-        # a card that arrives after this look waits for the next tick, so nothing starts uncounted.
-        _tick_spawn_budget(conn, result, max_spawn=max_spawn, max_in_progress=None, board=board)
+    # Nothing to start and no memory pressure to report: skip the host-wide count, which opens every other board's
+    # database. A card that arrives after this look waits for the next tick, so nothing starts uncounted.
+    waiting = _lane_rows(conn, "ready") or (review_dispatch_enabled() and _lane_rows(conn, "review"))
+    pressure = None if waiting else _memory_pressure_level()
+    if pressure not in (None, "elevated", "critical"):
         return result
 # FORK-END kanban-idle-board-count
     may_spawn, spawn_budget = _tick_spawn_budget(
         conn, result, max_spawn=max_spawn, max_in_progress=max_in_progress, board=board,
+# FORK-BEGIN kanban-idle-board-count-pass
+        pressure=pressure,
+# FORK-END kanban-idle-board-count-pass
     )
     if not may_spawn:
         return result
