@@ -4,8 +4,11 @@
 The messages-only page walks hundreds of tool rows to find a few messages. Read whole, each row costs its reasoning,
 its provider reasoning items and its tool result, and the page then needs one more read for the cursor of the
 message it stops at. This read leaves those in the store and names the cursor of every row a page can stop at. Which
-rows a page has, their order and their cursors come from the helpers of the full read (``transcript_paging``,
-``lineage_tail``), so tool results take part until the page is cut and are dropped after that.
+of the other rows a chat shows, their order and their cursors come from the helpers of the full read
+(``_display_rows_from_conn``, ``lineage_tail``); a tool result never decides any of that for them.
+
+From a cold disk nearly every row is a random read. A tool result is dropped by its role, which is stored before its
+body, while the columns that say whether a row shows come after it.
 """
 
 from __future__ import annotations
@@ -28,6 +31,7 @@ from persistence.sqlite.conversation._store.tool_preview import OUTLINE, outline
 #: The most rows of a lineage one outline hands out, in sizes of its request: a wider search than asked for (the
 #: search grows by this factor too) is not read again for the next page, and a whole lineage is not decoded.
 _WINDOW = 4
+_SPOKEN_CLAUSE = f" AND role <> 'tool'{_DISPLAY_ACTIVE_CLAUSE}"
 
 
 class _Rows(NamedTuple):
@@ -61,15 +65,14 @@ def get_outline(holder: StoreHolder, session_id: str, request: TranscriptRead) -
         for row_id, (position, durable) in found.keys.items()}
     next_cursor = cursors[found.rows[0]["id"]] if found.has_more else None
     rows = [_row_to_message_dict(holder, row, warn_context="get_outline", summary_flag=True)
-            for row in found.rows if row["role"] != "tool"]
+            for row in found.rows]
     return rows, found.has_more, next_cursor, cursors
 
 
 def _only_calls(row: Any) -> bool:
     content = row["content"]
     blank = content is None or isinstance(content, str) and not content.strip()
-    return row["role"] == "tool" or bool(
-        row["role"] == "assistant" and row["tool_calls"] and blank and not row["codex_message_items"])
+    return bool(row["role"] == "assistant" and row["tool_calls"] and blank and not row["codex_message_items"])
 
 
 def _ends(rows: list[Any]) -> list[Any]:
@@ -96,8 +99,7 @@ def _indexed_rows(holder: StoreHolder, session_id: str, request: TranscriptRead,
 
 def _lineage_rows(holder: StoreHolder, session_ids: list[str], request: TranscriptRead, limit: int) -> _Rows:
     cursor = request.before_cursor
-    # The display key of a tool result holds its body, so this read still needs the bodies.
-    columns = holder._read_retrying_ioerr(lambda conn: outline_columns(conn, "messages", tool_bodies=True))
+    columns = holder._read_retrying_ioerr(lambda conn: outline_columns(conn, "messages"))
 
     def page(rows: list[Any], size: int) -> tuple[list[Any], bool]:
         return slice_lineage_rows(rows, first_ids, positions, limit=size, offset=0, latest=True, before_cursor=cursor)
@@ -106,7 +108,7 @@ def _lineage_rows(holder: StoreHolder, session_ids: list[str], request: Transcri
         return _Rows(rows, has_more, {row["id"]: (positions[row["id"]], first_ids[row["id"]]) for row in _ends(rows)})
 
     for start, since in _suffix_starts(holder, session_ids, limit, cursor):
-        suffix = _read_suffix(holder, session_ids, start, display=True, active_clause=_DISPLAY_ACTIVE_CLAUSE, since=since,
+        suffix = _read_suffix(holder, session_ids, start, display=True, active_clause=_SPOKEN_CLAUSE, since=since,
                               columns=columns)
         if suffix is None:
             break
@@ -122,6 +124,6 @@ def _lineage_rows(holder: StoreHolder, session_ids: list[str], request: Transcri
             if more or len(shown) > 1:
                 return keyed(shown if more else shown[1:], True)  # the first one proves that older rows follow
     first_ids, positions = {}, {}
-    whole = _display_set(holder, _lineage_rows_sql(columns, session_ids, _DISPLAY_ACTIVE_CLAUSE), session_ids)
+    whole = _display_set(holder, _lineage_rows_sql(columns, session_ids, _SPOKEN_CLAUSE), session_ids)
     return keyed(*page(_dedupe_display_generations(holder, whole, drop_removed=True, first_ids=first_ids,
                                                    sort_positions=positions), _WINDOW * limit))

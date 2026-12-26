@@ -182,11 +182,12 @@ def _message(row: dict[str, Any], gap: _Gap, chat: str) -> dict[str, Any]:
     return out
 
 
-def _next_size(batch: TranscriptRead, first: int, seen: int, found: int, wanted: int) -> int:
+def _next_size(batch: TranscriptRead, seen: int, found: int, wanted: int) -> int:
     """How many rows to read next: as many as the *wanted* messages take when they lie as far apart as the *found*
-    ones of the *seen* rows. A guess: a walk that falls short reads again."""
+    ones of the *seen* rows, but no fewer than *wanted*. A guess: a walk that falls short reads again, which costs less
+    than rows read for nothing, each a random read on a cold disk."""
     size = seen * (wanted - found) // found if found else (batch.limit or ROW_PAGE) * _GROWTH
-    return min(ROW_PAGE, max(first, size))
+    return min(ROW_PAGE, max(wanted, size))
 
 
 def _walk(read: ReadPage, show: Show, query: TranscriptRead, roles: frozenset[str],
@@ -206,7 +207,7 @@ def _walk(read: ReadPage, show: Show, query: TranscriptRead, roles: frozenset[st
         if wanted is not None:
             seen += batch.limit or 0
             found_messages += sum(map(_readable, shown))
-            size = _next_size(batch, query.limit or ROW_PAGE, seen, found_messages, wanted)
+            size = _next_size(batch, seen, found_messages, wanted)
         batch = replace(batch, limit=size, before_cursor=page.next_cursor,
                         offset=0 if query.latest else batch.offset + len(page.rows))
 

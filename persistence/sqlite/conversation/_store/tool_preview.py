@@ -41,11 +41,9 @@ OUTLINE = 0
 _REPLAY_ONLY = frozenset({"reasoning", "reasoning_content", "reasoning_details", "codex_reasoning_items"})
 
 
-def outline_columns(conn, alias: str, *, tool_bodies: bool = False) -> str:
-    """The column list without the reasoning a replay needs and, unless *tool_bodies*, without tool result bodies."""
-    body = f"CASE WHEN {alias}.role = 'tool' THEN '' ELSE {alias}.content END AS content"
-    return ", ".join(body if name == "content" and not tool_bodies else f"{alias}.{name}"
-                     for name in _table_columns(conn) if name not in _REPLAY_ONLY)
+def outline_columns(conn, alias: str) -> str:
+    """The column list without the reasoning a replay needs."""
+    return ", ".join(f"{alias}.{name}" for name in _table_columns(conn) if name not in _REPLAY_ONLY)
 
 
 # FORK-END messages-only-page-columns
