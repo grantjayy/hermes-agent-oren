@@ -18,11 +18,16 @@ from collections.abc import Callable, Iterable, Iterator, Sequence
 from dataclasses import dataclass, replace
 from typing import Any, Optional
 
-from persistence.conversation.messages import TranscriptCursor, TranscriptPage, TranscriptRead, TranscriptRow, TranscriptView
+from persistence.conversation.messages import (
+    TranscriptCursor, TranscriptOutline, TranscriptPage, TranscriptRead, TranscriptRow, TranscriptView,
+)
 from persistence.core.conventions import RowVisibility
 
-#: The most rows one page of the transcript route reads; a walk over tool rows reads no larger page.
+#: The most rows one page of the transcript route reads; a walk over tool rows asks for no larger page.
 ROW_PAGE = 500
+#: Rows read for each message a page still wants before the walk knows how many tool rows the chat has, and how much
+#: larger a read is after one without a message. The store searches for a page in the same steps (``lineage_tail``).
+_GROWTH = 4
 
 ReadPage = Callable[[TranscriptRead], TranscriptPage]
 #: Stored rows as the profile's clients are shown them, one for one.
@@ -40,7 +45,7 @@ _CUT_KEYS = ("content_truncated", "content_bytes", "content_chars")
 class ToolCallCursor:
     """Names the tool calls that ran after one message, or before the first one (no message).
 
-    ``before`` is where a backward read meets them soonest (None: at the newest row). A compaction can give the
+    ``before`` is where a backward read that meets them all can start (None: at the newest row). A compaction can give the
     message a new row id, so its ``message_uid`` names it too.
     """
 
@@ -92,6 +97,8 @@ class _Step:
 
     def cursor(self, read: ReadPage) -> Optional[TranscriptCursor]:
         """The store's own cursor for this row: the next page starts right before it."""
+        if isinstance(self.page, TranscriptOutline) and self.page.cursors:
+            return self.page.cursors[self.row["id"]]
         if self.index == 0:
             return self.page.next_cursor
         return read(replace(self.batch, limit=len(self.page.rows) - self.index)).next_cursor
@@ -99,16 +106,14 @@ class _Step:
 
 @dataclass(slots=True)
 class _Gap:
-    """The tool calls between two messages."""
+    """The tool calls between two messages. *before*: the start of the read that met the newer message, so a read
+    from there meets the results too, wherever the walk went on to its next read."""
 
-    count: int = 0
     before: Optional[TranscriptCursor] = None
+    count: int = 0
 
     def add(self, step: _Step) -> None:
-        calls = len(_calls(step.row))
-        if calls and not self.count:
-            self.before = step.batch.before_cursor
-        self.count += calls
+        self.count += len(_calls(step.row))
 
     def wire(self, view: TranscriptView, message: Optional[dict[str, Any]] = None) -> Optional[dict[str, Any]]:
         if not self.count:
@@ -153,34 +158,70 @@ def _message(row: dict[str, Any], gap: _Gap, view: TranscriptView) -> dict[str, 
     return out
 
 
-def _walk(read: ReadPage, show: Show, query: TranscriptRead, roles: frozenset[str]) -> Iterator[_Step]:
-    """Every row of *roles* from the start of *query* on, newest first for a ``latest`` query."""
-    batch = query
+def _next_size(batch: TranscriptRead, first: int, seen: int, found: int, wanted: int) -> int:
+    """How many rows to read next: as many as the *wanted* messages take when they lie as far apart as the *found*
+    ones of the *seen* rows. A guess: a walk that falls short reads again."""
+    size = seen * (wanted - found) // found if found else (batch.limit or ROW_PAGE) * _GROWTH
+    return min(ROW_PAGE, max(first, size))
+
+
+def _walk(read: ReadPage, show: Show, query: TranscriptRead, roles: frozenset[str],
+          wanted: Optional[int] = None) -> Iterator[_Step]:
+    """Every row of *roles* from the start of *query* on, newest first for a ``latest`` query. *wanted*: the caller
+    stops at that many readable messages, so read no more rows than they probably take."""
+    batch, seen, found_messages = query, 0, 0
     while True:
         page = read(batch)
         found = [(index, row) for index, row in enumerate(page.rows) if row.role in roles]
         shown = show([row for _, row in found]) if found else []
         steps = [_Step(row, batch, page, index) for (index, _), row in zip(found, shown, strict=True)]
         yield from reversed(steps) if query.latest else steps
-        if not page.has_more or not page.rows:
+        if not page.has_more:
             return
-        batch = replace(batch, limit=ROW_PAGE, before_cursor=page.next_cursor,
+        size = ROW_PAGE
+        if wanted is not None:
+            seen += batch.limit or 0
+            found_messages += sum(map(_readable, shown))
+            size = _next_size(batch, query.limit or ROW_PAGE, seen, found_messages, wanted)
+        batch = replace(batch, limit=size, before_cursor=page.next_cursor,
                         offset=0 if query.latest else batch.offset + len(page.rows))
 
 
+def _only_calls(row: TranscriptRow) -> bool:
+    """*row* calls tools and says nothing: no display rule changes it, and a page needs only its number of calls."""
+    return (row.role == "assistant" and isinstance(row.tool_calls, list) and bool(row.tool_calls)
+            and (row.content is None or isinstance(row.content, str) and not row.content.strip())
+            and not row.codex_message_items and not row.compressed_summary)
+
+
+def _counting(show: Show) -> Show:
+    """*show* for a page that counts tool calls: most rows of a chat only call tools, and drawing their labels costs
+    more than the rest of the page."""
+    def shown(rows: Sequence[TranscriptRow]) -> list[dict[str, Any]]:
+        speaking = [row for row in rows if not _only_calls(row)]
+        drawn = iter(show(speaking) if speaking else [])
+        return [{"id": row.id, "role": row.role, "display_kind": row.display_kind, "tool_calls": row.tool_calls}
+                if _only_calls(row) else next(drawn) for row in rows]
+    return shown
+
+
 def conversation_page(read: ReadPage, show: Show, query: TranscriptRead) -> ConversationPage:
-    """The page *query* asks for, its ``limit`` and ``offset`` counted in readable messages."""
+    """The page *query* asks for, its ``limit`` and ``offset`` counted in readable messages. *read* can be the
+    store's outline read for a ``latest`` query: the page shows no reasoning and no tool result."""
     if not query.limit:
         return ConversationPage([])
     # The page never shows a tool result, so the shortest preview keeps their bodies out of the read.
     rows = replace(query, offset=0, tool_preview_chars=1)
-    walk = _walk(read, show, rows, _CHAT_ROLES)
-    return (_latest_page if query.latest else _oldest_page)(read, walk, query)
+    if not query.latest:
+        return _oldest_page(_walk(read, _counting(show), rows, _CHAT_ROLES), query)
+    last = query.offset + query.limit
+    rows = replace(rows, limit=min(ROW_PAGE, _GROWTH * last))
+    return _latest_page(read, _walk(read, _counting(show), rows, _CHAT_ROLES, wanted=last + 1), query)
 
 
 def _latest_page(read: ReadPage, walk: Iterator[_Step], query: TranscriptRead) -> ConversationPage:
     messages: list[dict[str, Any]] = []
-    skip, gap, oldest = query.offset, _Gap(), None
+    skip, gap, oldest = query.offset, _Gap(query.before_cursor), None
     for step in walk:
         gap.add(step)  # a message's own calls run after its text
         if not _readable(step.row):
@@ -192,11 +233,11 @@ def _latest_page(read: ReadPage, walk: Iterator[_Step], query: TranscriptRead) -
         else:
             messages.append(_message(step.row, gap, query.view))
             oldest = step
-        gap = _Gap()
+        gap = _Gap(step.batch.before_cursor)
     return ConversationPage(messages[::-1], gap.wire(query.view))
 
 
-def _oldest_page(_read: ReadPage, walk: Iterator[_Step], query: TranscriptRead) -> ConversationPage:
+def _oldest_page(walk: Iterator[_Step], query: TranscriptRead) -> ConversationPage:
     end = query.offset + (query.limit or 0)
     start, found = _Gap(), []  # found: each message with the calls after it
     for step in walk:

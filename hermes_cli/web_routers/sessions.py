@@ -1061,14 +1061,15 @@ def _project_for_display(messages: list, *, home=None, inline_images: bool = Tru
 
 
 # FORK-BEGIN messages-only-page-rows
-def _chat_reader(store, read_sid: str, profile, *, inline_images: bool) -> tuple[Callable, Callable]:
-    """``(read, show)`` for ``_conversation``: pages of *read_sid*'s lineage, and their rows as the full
-    transcript serves them."""
+def _chat_reader(store, read_sid: str, profile, *, inline_images: bool, outline: bool = False) -> tuple[Callable, Callable]:
+    """``(read, show)`` for ``_conversation``: pages of *read_sid*'s lineage (*outline*: without reasoning and tool
+    results), and their rows as the full transcript serves them."""
     home = _history_profile_home(profile)
 
     def show(rows) -> list:
         return _project_for_display(_shown_wire_rows(store, read_sid, rows, profile), home=home, inline_images=inline_images)
-    return functools.partial(store.messages.read_transcript_page, read_sid), show
+    read = store.messages.read_transcript_outline if outline else store.messages.read_transcript_page
+    return functools.partial(read, read_sid), show
 
 
 # FORK-END messages-only-page-rows
@@ -1164,9 +1165,9 @@ async def get_session_messages(
         # (#51058).
 # FORK-BEGIN messages-only-page-read
         if conversation_only:
-            chat = conversation_page(*_chat_reader(store, read_sid, profile, inline_images=inline_images), TranscriptRead(
-                view=view, limit=_limit, offset=offset, latest=latest_page, before_cursor=parsed_cursor,
-                include_lineage=True))
+            reader = _chat_reader(store, read_sid, profile, inline_images=inline_images, outline=latest_page)
+            chat = conversation_page(*reader, TranscriptRead(
+                view=view, limit=_limit, offset=offset, latest=latest_page, before_cursor=parsed_cursor, include_lineage=True))
             return sid, _limit, latest_page, chat, chat.has_more, chat.next_cursor, heal and (store.scope.profile_dir, heal)
 # FORK-END messages-only-page-read
         page = store.messages.read_transcript_page(read_sid, TranscriptRead(

@@ -28,6 +28,9 @@ from persistence.conversation.messages import (
     SessionTimeline,
     TimelineEntry,
     TranscriptCursor,
+# FORK-BEGIN messages-only-page-outline-import
+    TranscriptOutline,
+# FORK-END messages-only-page-outline-import
     TranscriptPage,
     TranscriptRead,
     TranscriptRow,
@@ -185,6 +188,22 @@ class MessageReadsMixin(MessageBase):
             )
         return TranscriptPage(rows=rows, has_more=has_more, next_cursor=next_cursor)
 
+# FORK-BEGIN messages-only-page-outline-verb
+    def read_transcript_outline(self, session_id: SessionId, request: TranscriptRead) -> TranscriptOutline:
+        if not request.latest or request.offset or not request.limit or request.limit < 0:
+            raise ValueError("an outline is a latest read with a positive limit and no offset")
+        page = self.read_transcript_page(session_id, replace(request, tool_preview_chars=None))
+        cursors = {}
+        for index, row in enumerate(page.rows):
+            only_calls = bool(row.role == "assistant" and row.tool_calls) and not row.content and not row.codex_message_items
+            if row.role != "tool" and not only_calls:
+                start = self.read_transcript_page(session_id, replace(request, limit=len(page.rows) - index)).next_cursor
+                cursors.update({} if start is None else {row.id: start})
+        rows = tuple(replace(row, reasoning=None, reasoning_content=None, reasoning_details=None, codex_reasoning_items=None)
+                     for row in page.rows if row.role != "tool")
+        return TranscriptOutline(rows, page.has_more, page.next_cursor, cursors)
+
+# FORK-END messages-only-page-outline-verb
     def active_message_ids(self, session_id: SessionId) -> tuple[MessageId, ...]:
         scope = self._backend.scope
         transcript = self._transcript(scope, session_id)

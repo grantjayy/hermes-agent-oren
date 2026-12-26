@@ -8,6 +8,7 @@ comes from (YichengQiao/hermes-agent, ``fix/session-conversation-paging``).
 from __future__ import annotations
 
 import json
+from contextlib import contextmanager
 from pathlib import Path
 
 import pytest
@@ -16,6 +17,7 @@ from fastapi.testclient import TestClient
 
 from persistence.conversation.lineage import CompressionChild
 from persistence.conversation.messages import NewMessage
+from persistence.sqlite._holder import StoreHolder
 from persistence_assembly import open_persistence, profile_scope
 from session_rules.turns import SUMMARY_PREFIX
 from tests.fixtures.storage_seed import seed_messages, seed_session
@@ -213,6 +215,21 @@ def test_a_prompt_queued_while_a_tool_runs_does_not_hide_the_result(chat):
     assert "tool_calls_after" not in hurry
 
 
+@pytest.mark.parametrize("limit", [1, 2, 3, 40])
+def test_a_result_that_a_compaction_moved_behind_its_summary_is_found_from_every_page(chat, limit):
+    store, client = chat
+    seed_messages(store, "chat", _user("one"), _assistant("Checking.", "a"), _result("a"), _assistant("two", "b"),
+                  _result("b"), _user("three"))
+    carried = [row.as_wire_row() for row in store.messages.read_transcript("chat")[-4:]]
+    store.messages.compact("chat", [NewMessage.from_live(row) for row in (SUMMARY, *carried)], carried_tail_count=4,
+                           watermark=store.messages.active_watermark("chat"))
+    shown = {message["content"]: message for body in _pages(client, limit) for message in body["messages"]}
+    assert set(shown) == {"one", "Checking.", "two", "three"}
+    for text in ("Checking.", "two"):
+        [call] = _get(client, TOOL_CALLS, cursor=shown[text]["tool_calls_after"]["cursor"])["tool_calls"]
+        assert call["result"]["content"] == "done"
+
+
 def test_calls_before_the_first_message_are_counted_at_the_start_of_the_chat(chat):
     store, client = chat
     seed_messages(store, "chat", _user("wake", display_kind="hidden"), _assistant("", "a", "b"), _result("a"), _result("b"))
@@ -333,6 +350,46 @@ def test_the_calls_of_a_hidden_reply_are_not_offered(chat):
                   _assistant("", "b"), _result("b"), _assistant("ok"))
     [go, _] = _get(client, **LATEST, limit=10)["messages"]
     assert _loaded(client, go["tool_calls_after"]) == ["b"]
+
+
+def _sqlite_steps(monkeypatch, read) -> int:
+    """SQLite VM instructions *read* spends, in hundreds, whichever connection it opens."""
+    steps, borrow = [0], StoreHolder._read_ctx
+
+    def tick():
+        steps[0] += 1
+        return 0
+
+    @contextmanager
+    def counted(self, *args, **kwargs):
+        with borrow(self, *args, **kwargs) as conn:
+            conn.set_progress_handler(tick, 100)
+            try:
+                yield conn
+            finally:
+                conn.set_progress_handler(None, 0)
+
+    with monkeypatch.context() as patched:
+        patched.setattr(StoreHolder, "_read_ctx", counted)
+        read()
+    return steps[0]
+
+
+@pytest.mark.parametrize("rotated", [False, True])
+def test_a_page_reads_about_the_rows_it_spans(chat, monkeypatch, rotated):
+    store, client = chat
+    seed_messages(store, "chat", *[row for i in range(60) for row in (
+        _user(f"ask-{i}"), *[row for j in range(10) for row in (_assistant("", f"c{i}-{j}"), _result(f"c{i}-{j}", "x" * 500))],
+        _assistant(f"reply-{i}"))])
+    if rotated:
+        _rotate(store, "chat", "chat-2", carried=3)
+    page = _get(client, **LATEST, limit=10)
+    assert _texts(page) == [text for i in range(55, 60) for text in (f"ask-{i}", f"reply-{i}")]
+    spanned = 5 * 22  # rows from ask-55 on
+    whole = _sqlite_steps(monkeypatch, lambda: _get(client, include_compacted=True, order="latest", limit=spanned))
+    # The walk reads ahead in steps, so a little more than those rows; a second read of the last step, or a jump
+    # to the largest one, takes more than four times as much.
+    assert 0 < _sqlite_steps(monkeypatch, lambda: _get(client, **LATEST, limit=10)) < 2 * whole
 
 
 def test_a_request_without_the_parameter_still_reads_every_row(chat):

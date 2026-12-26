@@ -934,7 +934,9 @@
       "status": "implemented",
       "paths": [
         "hermes_cli/web_routers/_conversation.py",
-        "tests/forked/meta/test_messages_only_page.py"
+        "tests/forked/meta/test_messages_only_page.py",
+        "persistence/sqlite/conversation/_store/transcript_outline.py",
+        "tests/contracts/conversation/test_transcript_outline_contract.py"
       ],
       "brackets": [
         "apps/docs/content/en/user-guide/features/web-dashboard.md#messages-only-page-docs",
@@ -948,7 +950,18 @@
         "persistence/sqlite/conversation/_store/messages.py#messages-only-page-seek",
         "tests/hermes_cli/test_session_cursor_paging.py#messages-only-page-seek-test",
         "tests/hermes_cli/test_session_cursor_paging.py#messages-only-page-seek-statement",
-        "tests/hermes_cli/test_session_cursor_paging.py#messages-only-page-seek-plan"
+        "tests/hermes_cli/test_session_cursor_paging.py#messages-only-page-seek-plan",
+        "persistence/conversation/messages.py#messages-only-page-outline-name",
+        "persistence/conversation/messages.py#messages-only-page-outline",
+        "persistence/conversation/messages.py#messages-only-page-outline-verb",
+        "persistence/sqlite/conversation/_store/lineage_tail.py#messages-only-page-suffix-columns",
+        "persistence/sqlite/conversation/_store/lineage_tail.py#messages-only-page-suffix-rows",
+        "persistence/sqlite/conversation/_store/tool_preview.py#messages-only-page-columns",
+        "persistence/sqlite/conversation/_store/tool_preview.py#messages-only-page-select",
+        "persistence/sqlite/conversation/messages.py#messages-only-page-outline-import",
+        "persistence/sqlite/conversation/messages.py#messages-only-page-outline-verb",
+        "tests/contracts/_reference/conversation/messages_reads.py#messages-only-page-outline-import",
+        "tests/contracts/_reference/conversation/messages_reads.py#messages-only-page-outline-verb"
       ]
     }
   ],
@@ -1045,7 +1058,9 @@
     "tests/forked/meta/test_newest_session_search.py": "newest-session-search",
     "tests/forked/meta/test_kanban_idle_board_count.py": "kanban-idle-board-count",
     "hermes_cli/web_routers/_conversation.py": "messages-only-page",
-    "tests/forked/meta/test_messages_only_page.py": "messages-only-page"
+    "tests/forked/meta/test_messages_only_page.py": "messages-only-page",
+    "persistence/sqlite/conversation/_store/transcript_outline.py": "messages-only-page",
+    "tests/contracts/conversation/test_transcript_outline_contract.py": "messages-only-page"
   },
   "deletions": {},
   "external": {
@@ -1544,7 +1559,9 @@
     "tests/hermes_cli/test_session_cursor_paging.py#messages-only-page-seek-statement": "    page_queries = [stmt for stmt in traced if \"WITH page AS\" in stmt and \"display_order <\" in stmt]\n    assert page_queries, f\"expected keyset display_order query in traced statements: {traced}\"\n",
     "tests/hermes_cli/test_session_cursor_paging.py#messages-only-page-seek-plan": "    assert any(\"idx_messages_display_page\" in line and \"display_order<\" in line for line in plan_lines), plan_lines\n",
     "hermes_cli/web_routers/sessions.py#messages-only-page-parameter": "    before_cursor: Optional[str] = None, request: Request = None):  # type: ignore[assignment]  # None when awaited in-process\n",
-    "hermes_cli/web_routers/sessions.py#messages-only-page-projected": "    projected_messages = await _on_transcript_pool(\n        _project_for_display, messages, home=_history_profile_home(profile),\n        inline_images=inline_images)\n"
+    "hermes_cli/web_routers/sessions.py#messages-only-page-projected": "    projected_messages = await _on_transcript_pool(\n        _project_for_display, messages, home=_history_profile_home(profile),\n        inline_images=inline_images)\n",
+    "persistence/sqlite/conversation/_store/lineage_tail.py#messages-only-page-suffix-columns": "                 since: int = 0) -> Optional[_Suffix]:\n",
+    "persistence/sqlite/conversation/_store/lineage_tail.py#messages-only-page-suffix-rows": "        rows = conn.execute(_lineage_rows_sql(\"*\", suffix, f\"{active_clause} AND id >= {int(since)}\"),\n"
   },
   "bracket_owners": {
     "gateway/run_notifications.py#completion-wake-batches-flush-identity": "completion-wake-batches",
@@ -1925,6 +1942,17 @@
     "persistence/sqlite/conversation/_store/messages.py#messages-only-page-seek": "messages-only-page",
     "tests/hermes_cli/test_session_cursor_paging.py#messages-only-page-seek-test": "messages-only-page",
     "tests/hermes_cli/test_session_cursor_paging.py#messages-only-page-seek-statement": "messages-only-page",
-    "tests/hermes_cli/test_session_cursor_paging.py#messages-only-page-seek-plan": "messages-only-page"
+    "tests/hermes_cli/test_session_cursor_paging.py#messages-only-page-seek-plan": "messages-only-page",
+    "persistence/conversation/messages.py#messages-only-page-outline-name": "messages-only-page",
+    "persistence/conversation/messages.py#messages-only-page-outline": "messages-only-page",
+    "persistence/conversation/messages.py#messages-only-page-outline-verb": "messages-only-page",
+    "persistence/sqlite/conversation/_store/lineage_tail.py#messages-only-page-suffix-columns": "messages-only-page",
+    "persistence/sqlite/conversation/_store/lineage_tail.py#messages-only-page-suffix-rows": "messages-only-page",
+    "persistence/sqlite/conversation/_store/tool_preview.py#messages-only-page-columns": "messages-only-page",
+    "persistence/sqlite/conversation/_store/tool_preview.py#messages-only-page-select": "messages-only-page",
+    "persistence/sqlite/conversation/messages.py#messages-only-page-outline-import": "messages-only-page",
+    "persistence/sqlite/conversation/messages.py#messages-only-page-outline-verb": "messages-only-page",
+    "tests/contracts/_reference/conversation/messages_reads.py#messages-only-page-outline-import": "messages-only-page",
+    "tests/contracts/_reference/conversation/messages_reads.py#messages-only-page-outline-verb": "messages-only-page"
   }
 }
