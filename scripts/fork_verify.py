@@ -604,6 +604,7 @@ def probe_interpreter(interpreter: str, home: Path) -> dict[str, object]:
             capture_output=True,
             text=True,
             timeout=60,
+            check=False,
         )
         if result.returncode:
             raise ValueError("exit " + str(result.returncode))
@@ -1054,7 +1055,7 @@ def junit_root(xml: Path) -> ElementTree.Element:
     except FileNotFoundError:
         raise ValueError("missing JUnit result: " + str(xml)) from None
     try:
-        return ElementTree.parse(xml).getroot()
+        return ElementTree.parse(xml).getroot()  # noqa: S314 -- the gate runs on a bare Python and parses what its own pytest wrote
     except (ElementTree.ParseError, OSError) as exc:
         raise ValueError("invalid JUnit result: " + str(exc)) from None
 
@@ -1564,7 +1565,7 @@ validation={
 print(json.dumps({'errors':errors,'venv':sys.prefix!=sys.base_prefix,'executables':executables,'validation':validation, 'live_gateway_verified':False}))
 """
     result = subprocess.run(
-        [sys.executable, "-c", code], cwd=root, env=env, capture_output=True, text=True
+        [sys.executable, "-c", code], cwd=root, env=env, capture_output=True, text=True, check=False
     )
     if result.returncode:
         return {"errors": ["preflight subprocess failed"], "exit": result.returncode}
@@ -1617,7 +1618,7 @@ def selected_preflight(
             if isinstance(value, dict):
                 for key, child in obj(value).items():
                     if re.search(
-                        r"credential|password|secret|token|api.?key", key, re.I
+                        r"credential|password|secret|token|api.?key", key, re.IGNORECASE
                     ):
                         raise ValueError(
                             "credential-shaped selected config is forbidden"
@@ -1647,6 +1648,7 @@ def selected_preflight(
             env=env,
             capture_output=True,
             text=True,
+            check=False,
         )
         if result.returncode:
             raise ValueError(
