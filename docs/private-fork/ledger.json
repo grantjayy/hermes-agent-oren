@@ -1007,20 +1007,6 @@
       ]
     },
     {
-      "id": "kanban-low-memory-turns",
-      "status": "implemented",
-      "paths": [
-        "hermes_cli/kanban_low_memory.py",
-        "tests/forked/meta/test_kanban_low_memory_turns.py"
-      ],
-      "brackets": [
-        "apps/docs/content/en/user-guide/features/kanban.md#kanban-low-memory-turns-docs",
-        "hermes_cli/config_defaults.py#kanban-low-memory-turns",
-        "hermes_cli/kanban_db_dispatch.py#kanban-low-memory-turns",
-        "hermes_cli/kanban_db_dispatch.py#kanban-low-memory-turns-size"
-      ]
-    },
-    {
       "id": "messages-only-page",
       "status": "implemented",
       "paths": [
@@ -1154,8 +1140,6 @@
     "tests/forked/meta/test_skill_lookup_one_scan.py": "skill-lookup-one-scan",
     "tests/forked/meta/test_gateway_short_lock_turns.py": "gateway-short-lock-turns",
     "tests/forked/meta/test_kanban_finished_run_no_nudge.py": "kanban-finished-run-no-nudge",
-    "tests/forked/meta/test_kanban_low_memory_turns.py": "kanban-low-memory-turns",
-    "hermes_cli/kanban_low_memory.py": "kanban-low-memory-turns",
     "hermes_cli/web_routers/_conversation.py": "messages-only-page",
     "tests/forked/meta/test_messages_only_page.py": "messages-only-page",
     "persistence/sqlite/conversation/_store/transcript_outline.py": "messages-only-page",
@@ -2105,10 +2089,6 @@
     "agent/kanban_stop.py#kanban-finished-run-no-nudge": "kanban-finished-run-no-nudge",
     "agent/kanban_stop.py#kanban-finished-run-no-nudge-check": "kanban-finished-run-no-nudge",
     "agent/kanban_stop.py#kanban-finished-run-no-nudge-imports": "kanban-finished-run-no-nudge",
-    "hermes_cli/config_defaults.py#kanban-low-memory-turns": "kanban-low-memory-turns",
-    "hermes_cli/kanban_db_dispatch.py#kanban-low-memory-turns": "kanban-low-memory-turns",
-    "hermes_cli/kanban_db_dispatch.py#kanban-low-memory-turns-size": "kanban-low-memory-turns",
-    "apps/docs/content/en/user-guide/features/kanban.md#kanban-low-memory-turns-docs": "kanban-low-memory-turns",
     "apps/docs/content/en/user-guide/features/web-dashboard.md#messages-only-page-docs": "messages-only-page",
     "hermes_cli/web_routers/sessions.py#messages-only-page-import": "messages-only-page",
     "hermes_cli/web_routers/sessions.py#messages-only-page-rows": "messages-only-page",
