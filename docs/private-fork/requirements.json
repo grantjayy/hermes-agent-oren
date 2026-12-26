@@ -448,6 +448,22 @@
       ]
     },
     {
+      "id": "skill-lookup-one-scan",
+      "outcome": "Looking up a skill by name reads the skill library in child processes, so a busy gateway does not wait for the interpreter lock at every file. The result is the same as from the walk in Python: the same skill, precedence, collision refusal, exclusions and quarantine. One difference is intended: a folder named like a flat skill file no longer counts as a skill. Every lookup reads the library again, so an added, edited, moved or deleted skill counts at once. The walk still runs when ripgrep is missing or fails, or when the name is not plain. Retire when upstream's lookup no longer opens every skill file from Python.",
+      "mode": "core",
+      "tests": [
+        "tests/forked/meta/test_skill_lookup_one_scan.py"
+      ]
+    },
+    {
+      "id": "gateway-short-lock-turns",
+      "outcome": "A gateway process asks a running thread to give up the interpreter lock after 0.5 ms instead of 5 ms, from before its first background work until it exits, so that chats and tools with many small waits are not held up by busy threads. Command-line, worker and cron processes keep Python's default. Retire when upstream sets a gateway switch interval.",
+      "mode": "core",
+      "tests": [
+        "tests/forked/meta/test_gateway_short_lock_turns.py"
+      ]
+    },
+    {
       "id": "kanban-finished-run-no-nudge",
       "outcome": "A Kanban worker whose own run the board has ended is not told to hand in its card again, also when the call that ended it ran inside Code Mode, went through a tool bridge or was compressed out of the transcript, and also when another worker already has the card. A worker whose run is open, or whose board cannot be read, is told as before. Retire when upstream asks the board about the worker's own run before it tells the worker (upstream issue 165251).",
       "mode": "core",

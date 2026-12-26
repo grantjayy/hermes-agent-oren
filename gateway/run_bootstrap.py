@@ -1062,6 +1062,12 @@ async def _start_gateway_runtime(config: Optional[GatewayConfig] = None, replace
         threading,
     )
     _refuse_profile_run_elsewhere()
+# FORK-BEGIN gateway-short-lock-turns
+    # A thread that wants the interpreter lock waits this long before the running thread must yield. Every
+    # chat, tool and watcher shares one lock here, and code with many small file or database calls waits at
+    # each of them. Python's default is 5 ms. Set before MCP discovery saves and restores the value.
+    sys.setswitchinterval(0.0005)
+# FORK-END gateway-short-lock-turns
     _start_gateway_own_process_env()
     from hermes_cli.update_proxy_env import restore_user_proxy_env
     restore_user_proxy_env()  # a gateway an update restarted keeps the user's proxy env, not the update's
