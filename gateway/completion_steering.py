@@ -291,7 +291,9 @@ async def _take(authority, ref, generation, agent, room, ticket):
 def _here(authority, ref, live):
     """The conversation still owns its chat's route (no ``/new`` moved it on) and the chat is not closed."""
     from gateway.completion_batches import _closed_unwatched
-    return not getattr(live, 'detached', False) and not _closed_unwatched(authority, ref)
+    from gateway.session_completion_notes import archive_notes
+    return (not getattr(live, 'detached', False) and not archive_notes(authority, ref.session_id)
+            and not _closed_unwatched(authority, ref))
 
 
 async def _eligible(authority, ref, live, record, row, claim_payload):

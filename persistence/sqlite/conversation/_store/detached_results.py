@@ -72,6 +72,28 @@ _DELEGATION_DELIVERY_MATCH = ("m.display_kind IN ('async_delegation_complete', '
                               "'$.delegation_id') = ? AND coalesce(json_extract(m.display_metadata, '$.delivery_notice'), '') = ?")
 
 
+# FORK-BEGIN archive-result-visibility
+import sqlite3
+
+
+def reveal_result(conn: sqlite3.Connection, session_id: str, text: object) -> None:
+    """Only the first durable write of a reply or note may undo a deliberate archive."""
+    if not isinstance(text, str) or not text.strip() or text.strip() == "(empty)":
+        return
+    if not conn.execute("SELECT 1 FROM sessions WHERE id=? AND archived=1 AND auto_archived=0",
+                        (session_id,)).fetchone():
+        return
+    from gateway.response_filters import is_intentional_silence_response
+    if is_intentional_silence_response(text):
+        return
+    from .sessions import _LINEAGE_CTE_SQL
+    conn.execute(_LINEAGE_CTE_SQL + """
+        UPDATE sessions SET archived=0, auto_archived=0, last_read_at=0
+        WHERE id IN (SELECT id FROM lineage)
+        """, (session_id, session_id))
+
+
+# FORK-END archive-result-visibility
 def append_delegation_delivery(holder: StoreHolder, session_id: str, content: str, metadata: dict[str, Any]) -> int:
     """Record a detached API result once, keyed by the event's unit id (not its text or active flag)."""
     delegation_id = metadata.get("delegation_id")
@@ -108,9 +130,22 @@ def _append_detached_result(holder: StoreHolder, session_id: str, content: str, 
         existing = _first_lineage_match(conn, session_id, match_sql, params, newer_than=horizon, read=read)
         if existing is not None:
             return existing[0]
-        _check_transcript_write_guards(holder, conn, session_id, None, reject_active_turn_lease=True)
+# FORK-BEGIN archive-result-mirror
+        # Only a cron mirror is an ordinary concurrent append: its text was already sent.
+        # Keep the completion key and reveal in this same transaction, even during a turn.
+        mirror = metadata.get('completion_admission', '').startswith('cron-delivered:')
+        _check_transcript_write_guards(holder, conn, session_id, None, reject_active_turn_lease=not mirror)
+# FORK-END archive-result-mirror
         msg_id = conn.execute(_INSERT_MESSAGE_SQL, row).lastrowid
         _bump_session_counters(conn, session_id, 1, 0, unit=True)
+# FORK-BEGIN archive-result-note
+        import json
+        # An early diagnostic is progress. A failed cron run is that run's only result.
+        if (display_kind not in ('hidden', 'plugin_card') and not metadata.get('delivery_notice')
+                and (metadata.get('notification_category') != 'diagnostic' or metadata.get('gave_up')
+                     or any(json.loads(identity)[0] == 'cron' for identity in metadata.get('completion_note', ())))):
+            reveal_result(conn, session_id, content)
+# FORK-END archive-result-note
         return msg_id
 
     return holder._execute_write(_do, patience_s=holder._TRANSCRIPT_WRITE_PATIENCE_S)
