@@ -970,6 +970,29 @@
         "hermes_cli/kanban_db_dispatch.py#kanban-idle-board-count-pass",
         "hermes_cli/kanban_db_dispatch.py#kanban-idle-board-count-reading"
       ]
+    },
+    {
+      "id": "skill-lookup-one-scan",
+      "status": "implemented",
+      "paths": [
+        "tools/skills_tool_narrow.py",
+        "tests/forked/meta/test_skill_lookup_one_scan.py"
+      ],
+      "brackets": [
+        "tools/skills_tool.py#skill-lookup-one-scan-import",
+        "tools/skills_tool.py#skill-lookup-one-scan-files",
+        "tools/skills_tool.py#skill-lookup-one-scan-flat"
+      ]
+    },
+    {
+      "id": "gateway-short-lock-turns",
+      "status": "implemented",
+      "paths": [
+        "tests/forked/meta/test_gateway_short_lock_turns.py"
+      ],
+      "brackets": [
+        "gateway/run_bootstrap.py#gateway-short-lock-turns"
+      ]
     }
   ],
   "files": {
@@ -1064,7 +1087,10 @@
     "tests/forked/meta/test_archived_chat_results.py": "gateway-human-turn-unarchive",
     "persistence/sqlite/conversation/_store/newest_search.py": "newest-session-search",
     "tests/forked/meta/test_newest_session_search.py": "newest-session-search",
-    "tests/forked/meta/test_kanban_idle_board_count.py": "kanban-idle-board-count"
+    "tests/forked/meta/test_kanban_idle_board_count.py": "kanban-idle-board-count",
+    "tools/skills_tool_narrow.py": "skill-lookup-one-scan",
+    "tests/forked/meta/test_skill_lookup_one_scan.py": "skill-lookup-one-scan",
+    "tests/forked/meta/test_gateway_short_lock_turns.py": "gateway-short-lock-turns"
   },
   "deletions": {},
   "external": {
@@ -1582,7 +1608,9 @@
     "tests/gateway/test_unviewed_completion_resumes_parent.py#archive-result-close-test": "        assert len(seen) == 2 and len(_notes(authority, target, 'r_closing')) == 1\n",
     "tests/gateway/test_unviewed_completion_resumes_parent.py#archive-result-closed-test": "        assert bool(row['archived']) is archived\n",
     "tests/gateway/test_unviewed_completion_resumes_parent.py#archive-result-note-test": "            assert session_row(authority.persistence, target)['archived'], 'the note leaves the chat archived'\n",
-    "tests/gateway/test_unviewed_completion_resumes_parent.py#archive-result-resume-test": "        assert len(seen) == 2 and 'r_reopened' in seen[1][0]\n"
+    "tests/gateway/test_unviewed_completion_resumes_parent.py#archive-result-resume-test": "        assert len(seen) == 2 and 'r_reopened' in seen[1][0]\n",
+    "tools/skills_tool.py#skill-lookup-one-scan-files": "        for found_skill_md in iter_skill_index_files(search_dir, \"SKILL.md\"):\n",
+    "tools/skills_tool.py#skill-lookup-one-scan-flat": "        for found_md in _iter_legacy_flat_md(search_dir, f\"{name}.md\"):\n"
   },
   "bracket_owners": {
     "cron/scheduler_delivery.py#archive-result-refusal": "gateway-human-turn-unarchive",
@@ -1992,6 +2020,10 @@
     "tests/gateway/test_unviewed_completion_resumes_parent.py#archive-result-close-test": "gateway-human-turn-unarchive",
     "tests/gateway/test_unviewed_completion_resumes_parent.py#archive-result-closed-test": "gateway-human-turn-unarchive",
     "tests/gateway/test_unviewed_completion_resumes_parent.py#archive-result-note-test": "gateway-human-turn-unarchive",
-    "tests/gateway/test_unviewed_completion_resumes_parent.py#archive-result-resume-test": "gateway-human-turn-unarchive"
+    "tests/gateway/test_unviewed_completion_resumes_parent.py#archive-result-resume-test": "gateway-human-turn-unarchive",
+    "tools/skills_tool.py#skill-lookup-one-scan-files": "skill-lookup-one-scan",
+    "tools/skills_tool.py#skill-lookup-one-scan-flat": "skill-lookup-one-scan",
+    "gateway/run_bootstrap.py#gateway-short-lock-turns": "gateway-short-lock-turns",
+    "tools/skills_tool.py#skill-lookup-one-scan-import": "skill-lookup-one-scan"
   }
 }
