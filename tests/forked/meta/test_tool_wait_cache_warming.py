@@ -3,12 +3,14 @@
 price of its own. Its prompt cache is kept warm at the model's list price while a tool runs, and only then."""
 
 import time
+from collections import OrderedDict
 from types import SimpleNamespace
 
 import pytest
 
 import agent.prompt_cache_lifecycle as pcw
 from agent.prompt_cache_clock import attempt_facts, record_cache_response
+from agent.prompt_cache_lifecycle import warmer as warmer_module
 from agent.prompt_cache_lifecycle.warmer import _Spent
 from agent.usage_pricing import estimate_usage_cost, get_pricing_entry, normalize_usage
 from providers import register_provider
@@ -38,6 +40,7 @@ def route(monkeypatch):
     import providers
 
     monkeypatch.setattr(providers, "_REGISTRY", dict(providers._REGISTRY))
+    monkeypatch.setattr(warmer_module, "_MISSED_ROUTES", OrderedDict())  # misses are remembered per process
     profile = _Profile(name=ROUTE, base_url=URL, auth_type="external_process", api_mode="chat_completions")
     profile.prompt_cache_spec = "anthropic_spec"
     register_provider(profile)
@@ -132,6 +135,44 @@ def test_keep_alives_never_cost_more_than_the_rewrite_they_prevent():
         _timer_fires(warmer)
     assert warmer._run is None, "keep-alives must end"
     assert 1 < len(client.calls) <= rewrite / read
+
+
+@pytest.mark.parametrize("survived", [0, 3_000])
+def test_a_keep_alive_that_finds_the_cache_gone_ends_that_wait_only(survived):
+    client = _Client()
+    agent = _agent(client)
+    warmer, _ = _reply_arrives(agent)
+    client.reply, client.cost = (survived, PREFIX - survived), 1.0
+
+    _timer_fires(warmer)
+
+    assert len(client.calls) == 1
+    assert warmer._run is None, "one tool wait never pays for a second rewrite"
+    _, refused = _reply_arrives(agent)
+    assert refused is None, "the next tool wait of the same turn is kept warm again"
+    warmer._run.timer.cancel()
+
+
+def test_two_missed_waits_in_a_row_end_keep_alives_for_the_session():
+    client = _Client(read=0, write=PREFIX)
+    agent = _agent(client)
+    for _ in range(2):
+        warmer, _ = _reply_arrives(agent)
+        _timer_fires(warmer)
+    _, refused = _reply_arrives(agent)
+    assert refused is not None
+    assert len(client.calls) == 2
+
+
+def test_a_keep_alive_stuck_in_the_client_queue_gives_up_before_the_cache_expires():
+    client = _Client()
+    warmer, _ = _reply_arrives(_agent(client))
+    run = warmer._run
+    left = run.refresh_deadline_at - time.time()
+    run.timer.cancel()
+    warmer._send(run)
+    assert 0 < client.calls[0]["timeout"] <= left
+    assert run.refresh_deadline_at < run.deadline_at
 
 
 @pytest.mark.parametrize("waiting", ["idle", "reply"])

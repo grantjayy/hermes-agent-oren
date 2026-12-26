@@ -940,6 +940,7 @@
         "agent/prompt_cache_lifecycle/edge.py#tool-wait-cache-warming-edge",
         "agent/prompt_cache_lifecycle/warmer.py#tool-wait-cache-warming-import",
         "agent/prompt_cache_lifecycle/warmer.py#tool-wait-cache-warming-admit",
+        "agent/prompt_cache_lifecycle/warmer.py#tool-wait-cache-warming-miss",
         "agent/prompt_cache_lifecycle/warmer.py#tool-wait-cache-warming-header",
         "agent/prompt_cache_lifecycle/warmer.py#tool-wait-cache-warming-known",
         "agent/prompt_cache_lifecycle/warmer.py#tool-wait-cache-warming-price"
@@ -1908,6 +1909,7 @@
     "agent/prompt_cache_lifecycle/warmer.py#tool-wait-cache-warming-admit": "tool-wait-cache-warming",
     "agent/prompt_cache_lifecycle/warmer.py#tool-wait-cache-warming-header": "tool-wait-cache-warming",
     "agent/prompt_cache_lifecycle/warmer.py#tool-wait-cache-warming-known": "tool-wait-cache-warming",
-    "agent/prompt_cache_lifecycle/warmer.py#tool-wait-cache-warming-price": "tool-wait-cache-warming"
+    "agent/prompt_cache_lifecycle/warmer.py#tool-wait-cache-warming-price": "tool-wait-cache-warming",
+    "agent/prompt_cache_lifecycle/warmer.py#tool-wait-cache-warming-miss": "tool-wait-cache-warming"
   }
 }

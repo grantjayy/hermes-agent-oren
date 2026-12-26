@@ -656,6 +656,17 @@ class PromptCacheWarmer:
         if miss is not None and not miss.startswith("cache refresh missed"):
             self._stop_if_current(run, miss)
             return
+# FORK-BEGIN tool-wait-cache-warming-miss
+        if miss is not None and tool_waits_only(self.agent):
+            # The rewrite is paid and stays on this wait's account: no retry could still save it. The next tool
+            # wait starts afresh, unless two waits in a row found the cache gone.
+            if self._miss_ends_warming(run, message):
+                self._disable_warming(run)
+            with self._lock:
+                run.budget.last_warm_usd = 0.0
+            self._stop_if_current(run, miss)
+            return
+# FORK-END tool-wait-cache-warming-miss
         if miss is not None and self._miss_ends_warming(run, message):
             # The entry was gone again and this send re-wrote it: the cache does not live as long as the
             # clock assumed on this route, so no keep-alive goes out again this session; the budget is
@@ -838,7 +849,9 @@ class PromptCacheWarmer:
             # A byte-identical replay inside OpenRouter's response-cache TTL would be answered
             # from that cache and never reach (or refresh) the prompt cache upstream.
 # FORK-BEGIN tool-wait-cache-warming-header
-            if not tool_waits_only(self.agent):  # an external process refuses headers it does not know
+            if tool_waits_only(self.agent):  # its client queues for a process slot: never past this refresh's deadline
+                kwargs["timeout"] = max(1.0, run.refresh_deadline_at - time.time())
+            else:  # and it refuses headers it does not know
                 kwargs["extra_headers"] = {**(kwargs.get("extra_headers") or {}), "X-OpenRouter-Cache": "false"}
 # FORK-END tool-wait-cache-warming-header
             return self._with_aux_hooks(run, client, kwargs, lambda: client.chat.completions.create(**kwargs))
