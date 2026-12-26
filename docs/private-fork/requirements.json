@@ -448,7 +448,7 @@
     },
     {
       "id": "tool-wait-cache-warming",
-      "outcome": "On a route whose external process places its own Anthropic cache markers, the prompt cache stays warm while a tool runs. Hermes weighs each keep-alive at the model's Anthropic list price, and the keep-alives of one tool wait never cost more than the rewrite they prevent. Such a route sends no keep-alive while a chat is idle or a reply generates, is not compacted at the cache edge, and shows the same session prices as before. Retire when upstream keeps the cache of these routes warm during tool calls.",
+      "outcome": "On a route whose external process places its own Anthropic cache markers, the prompt cache stays warm while a tool runs. Hermes weighs each keep-alive at the model's Anthropic list price, sends no more of them in one tool wait than the rewrite they prevent is worth, and stops that wait at the first one that finds the cache gone. Such a route sends no keep-alive while a chat is idle or a reply generates, is not compacted at the cache edge, and shows the same session prices as before. Retire when upstream keeps the cache of these routes warm during tool calls.",
       "mode": "core",
       "tests": [
         "tests/forked/meta/test_tool_wait_cache_warming.py"
