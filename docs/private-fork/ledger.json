@@ -1073,6 +1073,16 @@
         "agent/conversation_compression_reply_anchor.py#compaction-reply-budget-apply",
         "agent/conversation_compression.py#compaction-reply-budget-call"
       ]
+    },
+    {
+      "id": "x-search-parallel",
+      "status": "implemented",
+      "paths": [
+        "tests/forked/meta/test_x_search_parallel.py"
+      ],
+      "brackets": [
+        "agent/tool_dispatch_helpers.py#x-search-parallel"
+      ]
     }
   ],
   "files": {
@@ -1177,7 +1187,8 @@
     "persistence/sqlite/conversation/_store/transcript_outline.py": "messages-only-page",
     "tests/contracts/conversation/test_transcript_outline_contract.py": "messages-only-page",
     "tests/forked/meta/test_tool_wait_cache_warming.py": "tool-wait-cache-warming",
-    "tests/forked/meta/test_compaction_reply_budget.py": "compaction-reply-budget"
+    "tests/forked/meta/test_compaction_reply_budget.py": "compaction-reply-budget",
+    "tests/forked/meta/test_x_search_parallel.py": "x-search-parallel"
   },
   "deletions": {},
   "external": {
@@ -2160,6 +2171,7 @@
     "agent/conversation_compression_reply_anchor.py#compaction-reply-budget-arguments": "compaction-reply-budget",
     "agent/conversation_compression_reply_anchor.py#compaction-reply-budget-floor": "compaction-reply-budget",
     "agent/conversation_compression_reply_anchor.py#compaction-reply-budget-apply": "compaction-reply-budget",
-    "agent/conversation_compression.py#compaction-reply-budget-call": "compaction-reply-budget"
+    "agent/conversation_compression.py#compaction-reply-budget-call": "compaction-reply-budget",
+    "agent/tool_dispatch_helpers.py#x-search-parallel": "x-search-parallel"
   }
 }
