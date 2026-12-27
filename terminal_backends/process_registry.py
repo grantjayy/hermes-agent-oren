@@ -197,6 +197,9 @@ class ProcessSession:
     # The last stop of ``systemd_unit`` failed, so its descendants may still be alive; bulk
     # cleanup retries the stop even after the session finished.
     _scope_stop_pending: bool = field(default=False, repr=False)
+# FORK-BEGIN long-job-completion-wake-read-mark
+    _read_before_eviction: bool = field(default=False, repr=False)  # its result was read (wait/log) before pruning forgot the id
+# FORK-END long-job-completion-wake-read-mark
     _lock: threading.Lock = field(default_factory=threading.Lock)
     # Readers cut ``output_buffer``; a cut through a registered secret leaves a fragment no exact scrub
     # matches, so values are masked on the way in. Built in the spawning tool's profile, not the reader's.
@@ -2065,7 +2068,10 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
         now = time.time()
         prunable = {sid: s for sid, s in self._finished.items()
                     if not getattr(s, "_scope_stop_pending", False) and not retained_for_delivery(s)}
-        expired = [sid for sid, s in prunable.items() if (now - s.started_at) > FINISHED_TTL_SECONDS]
+# FORK-BEGIN long-job-completion-wake-retention
+        # Counted from the end: a job that ran longer than the retention time is not expired the moment it ends.
+        expired = [sid for sid, s in prunable.items() if (now - (s.exited_at or s.started_at)) > FINISHED_TTL_SECONDS]
+# FORK-END long-job-completion-wake-retention
         over_cap = len(self._running) + len(self._finished) - len(expired) >= MAX_PROCESSES
         if over_cap and (survivors := [sid for sid in prunable if sid not in expired]):
             expired.append(min(survivors, key=lambda sid: self._finished[sid].started_at))
@@ -2077,7 +2083,10 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
             # otherwise carry its OS handles to the grave unreleased. The
             # release is idempotent, so double-closing is safe.
             self._release_finished_handles(self._finished[sid])
-            del self._finished[sid]
+# FORK-BEGIN long-job-completion-wake-evict
+            # A gateway watcher can still hold the session, and the id's consumed mark is dropped below.
+            self._finished.pop(sid)._read_before_eviction = sid in self._completion_consumed
+# FORK-END long-job-completion-wake-evict
         # Belt-and-suspenders against module-lifetime growth: forget consumed /
         # poll-observed marks for any session no longer tracked at all.
         tracked = self._running.keys() | self._finished.keys()

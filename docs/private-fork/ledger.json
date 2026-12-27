@@ -1083,6 +1083,28 @@
       "brackets": [
         "agent/tool_dispatch_helpers.py#x-search-parallel"
       ]
+    },
+    {
+      "id": "long-job-completion-wake",
+      "status": "implemented",
+      "paths": [
+        "tests/forked/meta/test_long_job_completion_wake.py"
+      ],
+      "brackets": [
+        "terminal_backends/process_registry.py#long-job-completion-wake-read-mark",
+        "terminal_backends/process_registry.py#long-job-completion-wake-retention",
+        "terminal_backends/process_registry.py#long-job-completion-wake-evict",
+        "gateway/run_notifications.py#long-job-completion-wake-watcher-size",
+        "gateway/run_notifications.py#long-job-completion-wake-helpers",
+        "gateway/run_notifications.py#long-job-completion-wake-last-seen-start",
+        "gateway/run_notifications.py#long-job-completion-wake-last-seen",
+        "gateway/run_notifications.py#long-job-completion-wake-unread",
+        "gateway/run_notifications.py#long-job-completion-wake-unread-plain",
+        "tests/terminal_backends/test_process_registry_completion_races.py#long-job-completion-wake-aged-scope-stop",
+        "tests/tui_gateway/test_detached_process_notify_keepalive.py#long-job-completion-wake-aged-unpublished",
+        "tests/tui_gateway/test_detached_process_notify_keepalive.py#long-job-completion-wake-aged-unpublished-exit",
+        "tests/tui_gateway/test_detached_process_notify_keepalive.py#long-job-completion-wake-aged-queued"
+      ]
     }
   ],
   "files": {
@@ -1188,7 +1210,8 @@
     "tests/contracts/conversation/test_transcript_outline_contract.py": "messages-only-page",
     "tests/forked/meta/test_tool_wait_cache_warming.py": "tool-wait-cache-warming",
     "tests/forked/meta/test_compaction_reply_budget.py": "compaction-reply-budget",
-    "tests/forked/meta/test_x_search_parallel.py": "x-search-parallel"
+    "tests/forked/meta/test_x_search_parallel.py": "x-search-parallel",
+    "tests/forked/meta/test_long_job_completion_wake.py": "long-job-completion-wake"
   },
   "deletions": {},
   "external": {
@@ -1717,7 +1740,15 @@
     "hermes_cli/web_routers/sessions.py#messages-only-page-projected": "    projected_messages = await _on_transcript_pool(\n        _project_for_display, messages, home=_history_profile_home(profile),\n        inline_images=inline_images)\n",
     "persistence/sqlite/conversation/_store/lineage_tail.py#messages-only-page-suffix-columns": "                 since: int = 0) -> Optional[_Suffix]:\n",
     "persistence/sqlite/conversation/_store/lineage_tail.py#messages-only-page-suffix-rows": "        rows = conn.execute(_lineage_rows_sql(\"*\", suffix, f\"{active_clause} AND id >= {int(since)}\"),\n",
-    "agent/prompt_cache_lifecycle/warmer.py#tool-wait-cache-warming-header": "            kwargs[\"extra_headers\"] = {**(kwargs.get(\"extra_headers\") or {}), \"X-OpenRouter-Cache\": \"false\"}\n"
+    "agent/prompt_cache_lifecycle/warmer.py#tool-wait-cache-warming-header": "            kwargs[\"extra_headers\"] = {**(kwargs.get(\"extra_headers\") or {}), \"X-OpenRouter-Cache\": \"false\"}\n",
+    "terminal_backends/process_registry.py#long-job-completion-wake-retention": "        expired = [sid for sid, s in prunable.items() if (now - s.started_at) > FINISHED_TTL_SECONDS]\n",
+    "terminal_backends/process_registry.py#long-job-completion-wake-evict": "            del self._finished[sid]\n",
+    "gateway/run_notifications.py#long-job-completion-wake-last-seen": "            session = process_registry.get(session_id)\n            if session is None:\n                break\n",
+    "gateway/run_notifications.py#long-job-completion-wake-unread": "                if agent_notify and not process_registry.is_completion_consumed(session_id):\n",
+    "gateway/run_notifications.py#long-job-completion-wake-unread-plain": "                if process_registry.is_completion_consumed(session_id):\n",
+    "tests/terminal_backends/test_process_registry_completion_races.py#long-job-completion-wake-aged-scope-stop": "    session.started_at -= module.FINISHED_TTL_SECONDS + 1\n    registry._finish_exited(session, 0)\n",
+    "tests/tui_gateway/test_detached_process_notify_keepalive.py#long-job-completion-wake-aged-unpublished": "    proc.started_at = time.time() - FINISHED_TTL_SECONDS - 1\n    proc.mark_exited(0)\n    publish = registry._publish_finished\n",
+    "tests/tui_gateway/test_detached_process_notify_keepalive.py#long-job-completion-wake-aged-queued": "    proc.started_at = time.time() - FINISHED_TTL_SECONDS - 1\n    proc.mark_exited(0)\n    registry._move_to_finished(proc)\n"
   },
   "bracket_owners": {
     "cron/scheduler_delivery.py#archive-result-refusal": "gateway-human-turn-unarchive",
@@ -2172,6 +2203,19 @@
     "agent/conversation_compression_reply_anchor.py#compaction-reply-budget-floor": "compaction-reply-budget",
     "agent/conversation_compression_reply_anchor.py#compaction-reply-budget-apply": "compaction-reply-budget",
     "agent/conversation_compression.py#compaction-reply-budget-call": "compaction-reply-budget",
-    "agent/tool_dispatch_helpers.py#x-search-parallel": "x-search-parallel"
+    "agent/tool_dispatch_helpers.py#x-search-parallel": "x-search-parallel",
+    "terminal_backends/process_registry.py#long-job-completion-wake-read-mark": "long-job-completion-wake",
+    "terminal_backends/process_registry.py#long-job-completion-wake-retention": "long-job-completion-wake",
+    "terminal_backends/process_registry.py#long-job-completion-wake-evict": "long-job-completion-wake",
+    "gateway/run_notifications.py#long-job-completion-wake-watcher-size": "long-job-completion-wake",
+    "gateway/run_notifications.py#long-job-completion-wake-last-seen-start": "long-job-completion-wake",
+    "gateway/run_notifications.py#long-job-completion-wake-last-seen": "long-job-completion-wake",
+    "gateway/run_notifications.py#long-job-completion-wake-unread": "long-job-completion-wake",
+    "gateway/run_notifications.py#long-job-completion-wake-unread-plain": "long-job-completion-wake",
+    "tests/terminal_backends/test_process_registry_completion_races.py#long-job-completion-wake-aged-scope-stop": "long-job-completion-wake",
+    "tests/tui_gateway/test_detached_process_notify_keepalive.py#long-job-completion-wake-aged-unpublished": "long-job-completion-wake",
+    "tests/tui_gateway/test_detached_process_notify_keepalive.py#long-job-completion-wake-aged-unpublished-exit": "long-job-completion-wake",
+    "tests/tui_gateway/test_detached_process_notify_keepalive.py#long-job-completion-wake-aged-queued": "long-job-completion-wake",
+    "gateway/run_notifications.py#long-job-completion-wake-helpers": "long-job-completion-wake"
   }
 }
