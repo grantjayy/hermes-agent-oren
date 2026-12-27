@@ -494,6 +494,14 @@
       "tests": [
         "tests/forked/meta/test_compaction_reply_budget.py"
       ]
+    },
+    {
+      "id": "x-search-parallel",
+      "outcome": "X searches (x_search) that the model asks for in one reply run at the same time, directly or through tool_call, instead of one after another. Each search is a separate read-only request, so results, their order and every other tool's admission are unchanged. Retire when upstream lists x_search as parallel-safe or lets its registration say so.",
+      "mode": "core",
+      "tests": [
+        "tests/forked/meta/test_x_search_parallel.py"
+      ]
     }
   ]
 }
