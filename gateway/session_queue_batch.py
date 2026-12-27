@@ -95,7 +95,11 @@ async def ready_batch(authority, ref, live, pending):
             # A native reply needs its own delivery envelope. Closing a chat also
             # makes results notes; a disconnected viewer alone does not.
             from gateway.session_completion_notes import _closed_by_user
-            if live.source.platform != Platform.LOCAL or (not watched(live) and _closed_by_user(authority, ref.session_id)):
+# FORK-BEGIN archive-result-batch
+            from gateway.session_completion_notes import archive_notes
+            if (live.source.platform != Platform.LOCAL or archive_notes(authority, ref.session_id)
+                    or (not watched(live) and _closed_by_user(authority, ref.session_id))):
+# FORK-END archive-result-batch
                 break
         if keys.setdefault(name, key) != key:
             break

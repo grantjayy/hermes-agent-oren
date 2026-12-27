@@ -84,6 +84,25 @@ def test_filters_hold(tmp_path, filters):
     assert page is None or page == plain
 
 
+def test_two_pages_over_two_sessions_split_a_tie_like_the_plain_statement(tmp_path, monkeypatch):
+    """With several sessions SQLite can take another plan under the id bound and order a full tie differently."""
+    db = _store(tmp_path, [])
+    with closing(sqlite3.connect(db)) as conn:
+        conn.executemany("INSERT INTO messages(session_id, role, content, timestamp) VALUES (?, 'user', ?, ?)",
+                         [(f"s{1 - i % 2}", f"needle {i}", 1000.0 + i // 2) for i in range(40)])
+        conn.commit()
+
+    def pages():
+        with open_persistence(profile_scope(home=tmp_path)) as store:
+            return [store.search.search_messages(
+                "needle", sort=SearchSort.NEWEST, session_ids=["s0", "s1"], limit=limit, offset=offset)
+                for limit, offset in ((5, 0), (5, 5), (2**63 - 1, 0))]
+
+    fast = pages()
+    monkeypatch.setattr(store_search, "read_newest_page", lambda *a, **k: None)
+    assert fast == pages()
+
+
 def test_few_matches_are_left_to_the_plain_statement(tmp_path):
     page, plain = _both(_store(tmp_path, [1000.0 + i for i in range(30)]))
     assert page is None and len(plain) == 10

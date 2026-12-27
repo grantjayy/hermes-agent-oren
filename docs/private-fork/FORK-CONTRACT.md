@@ -260,7 +260,8 @@ The verifier and its tests run the git that `PATH` selects. On macOS, Apple's
 call, so when `PATH` selects it the verifier asks `/usr/bin/xcrun --find git` once per
 process and runs the git it names. If that lookup fails, the verifier fails with its
 error. Any other git, and every other platform, is used exactly as found. A `GIT_*`
-variable in the environment still stops every Git call.
+variable of the shell never reaches Git, so none can point the verifier at another
+repository.
 
 Exit 0 alone is never a pass. The probe receipt must hold exactly the nine fields the
 probe prints, with a real executable path, existing prefixes and encodings file, and a

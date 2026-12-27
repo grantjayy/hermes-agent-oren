@@ -37,11 +37,12 @@ def _tick(conn, spawns, cap):
         conn, spawn_fn=lambda task, *a, **k: spawns.append(task.id), max_in_progress=cap)
 
 
-def test_an_idle_board_opens_no_other_board(counts):
+def test_an_idle_board_opens_no_other_board(counts, monkeypatch):
     spawns = []
     with kbc.connect() as conn:
-        assert not _tick(conn, spawns, 2).spawned
-    assert counts == [] and spawns == []
+        monkeypatch.setattr(kbd, "_memory_pressure_level", iter(["ok"]).__next__)
+        result = _tick(conn, spawns, 1)
+    assert counts == [] and spawns == [] and result.memory_pressure is None
 
 
 @pytest.mark.parametrize("cap, started", [(1, 0), (2, 1), (3, 2)])
@@ -65,8 +66,9 @@ def test_a_waiting_review_counts_as_a_card_to_start(counts, monkeypatch, enabled
     assert len(counts) == enabled
 
 
-def test_an_idle_board_still_reports_memory_pressure(counts, monkeypatch):
-    monkeypatch.setattr(kbd, "_memory_pressure_level", lambda: "critical")
+@pytest.mark.parametrize("cap, reported", [(1, None), (2, "critical")])
+def test_an_idle_board_reports_memory_pressure_unless_the_host_is_full(counts, monkeypatch, cap, reported):
+    # A tick decides and reports from one reading; a second one would raise StopIteration.
+    monkeypatch.setattr(kbd, "_memory_pressure_level", iter(["critical"]).__next__)
     with kbc.connect() as conn:
-        assert _tick(conn, [], 2).memory_pressure == "critical"
-    assert counts == []
+        assert _tick(conn, [], cap).memory_pressure == reported

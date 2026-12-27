@@ -1330,12 +1330,12 @@ def _display_rows_from_conn(conn, session_id: str, *, limit: Optional[int] = Non
     else:
         select_cols, preview_params = "chosen.*", []
     filters = f"{DISPLAY_VISIBLE_SQL}{not_a_later_copy_sql('messages')}{uid_admit_sql(conn, 'messages')}{keyset} AND {slot} = id"
-    source = "SELECT display_order, id AS position FROM messages INDEXED BY {} WHERE session_id = ?1 AND (active = 1 OR compacted = 1)"
-    candidates = source.format("idx_messages_session_id") + filters
-    if after is not None and latest:
-        # Seek ordinary slots and include anchors whose forward link crosses the cursor.
-        candidates = (source.format("idx_messages_display_page") + " AND display_order < ?2" + filters + " UNION ALL "
-                      + source.format("idx_messages_session_id") + " AND display_order >= ?2" + filters)
+# FORK-BEGIN messages-only-page-seek
+    # Slot anchors are ordered and bounded by id: a forward link can put display_order beyond the cursor. An outline
+    # (preview 0) drops a tool result by its role, stored before its body; the other columns checked come after it.
+    candidates = ("SELECT display_order, id AS position FROM messages INDEXED BY idx_messages_session_id WHERE session_id = ?1"
+                  + (" AND role <> 'tool'" if tool_preview_chars == 0 else "") + " AND (active = 1 OR compacted = 1)" + filters)
+# FORK-END messages-only-page-seek
     rows = conn.execute(
         f"""WITH page AS (
                    {candidates} ORDER BY position {direction}

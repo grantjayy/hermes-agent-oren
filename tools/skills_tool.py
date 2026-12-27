@@ -35,6 +35,9 @@ from tools.skills_tool_plugin import (
     _mark_background_review_read, _preprocess_skill, _read_skill_text, _safe_frontmatter,
     _serve_plugin_skill, _serve_skill_file, _truncate_description)
 from tools.skills_tool_dedup import dedup_skill_view, reset_skill_view_dedup
+# FORK-BEGIN skill-lookup-one-scan-import
+from tools.skills_tool_narrow import narrowed_skill_files
+# FORK-END skill-lookup-one-scan-import
 from tools.gateway_skills import list_gateway_skills, resolve_gateway_skill_view
 from tools.skill_provenance import is_background_review
 from hermes_cli.profile_env import load_env_file
@@ -537,7 +540,7 @@ def _relative_skill_path(path: Path, roots) -> str:
     return str(Path(path.parent.name) / path.name)
 
 
-def _skill_reference_documents(name: str, skill_dir: Optional[Path]) -> List[Tuple[str, str]]:
+def _skill_reference_documents(name: str, skill_dir: Optional[Path]) -> list[tuple[str, str]]:
     """``(skill-relative path, text)`` for each textual file under ``skill_dir/references``.
 
     Enumeration fails closed. A missing ``references/`` directory legitimately contributes
@@ -583,7 +586,7 @@ def _skill_reference_documents(name: str, skill_dir: Optional[Path]) -> List[Tup
         raise failure("Skill reference directory is unreadable", exc.filename,
                       type(exc).__name__) from exc
 
-    documents: List[Tuple[str, str]] = []
+    documents: list[tuple[str, str]] = []
     for directory, _subdirs, filenames in os.walk(base, onerror=walk_failed, followlinks=False):
         for filename in filenames:
             candidate = Path(directory) / filename
@@ -627,7 +630,7 @@ def _fresh_unambiguous_resolver(project_dirs, directories):
     candidate set, so a fast answer is only ever given where native would give the same one.
     """
     from agent.skill_utils import iter_skill_index_files
-    by_name: dict[str, dict[Path, Tuple[Path, Path]]] = {}
+    by_name: dict[str, dict[Path, tuple[Path, Path]]] = {}
     flat_stems: set[str] = set()
     for root in directories:
         for skill_md in iter_skill_index_files(root, "SKILL.md"):
@@ -704,7 +707,7 @@ def _fresh_skill_metadata(category: str | None) -> list[dict[str, object]]:
     roots, _ = skill_search_dirs()
     directories = [directory for _tier, directory in roots]
     project_dirs = [directory for tier, directory in roots if tier == TIER_PROJECT]
-    located: dict[str, Tuple[Optional[Path], Path]] = {}
+    located: dict[str, tuple[Optional[Path], Path]] = {}
     _is_skill_disabled = _fresh_disabled_predicate()
     fast = _fresh_unambiguous_resolver(project_dirs, directories)
     for root in directories:
@@ -982,13 +985,18 @@ def _collect_skill_candidates(name, local_category_name, all_dirs):
             _record_direct(search_dir / direct, search_dir)
         # Recursive by directory name plus frontmatter `name:` — skills_list()
         # exposes the frontmatter name, so skill_view(name) must accept it too.
-        for found_skill_md in iter_skill_index_files(search_dir, "SKILL.md"):
+# FORK-BEGIN skill-lookup-one-scan-files
+        narrowed = narrowed_skill_files(search_dir, name)
+        for found_skill_md in iter_skill_index_files(search_dir, "SKILL.md") if narrowed is None else narrowed[0]:
+# FORK-END skill-lookup-one-scan-files
             if (found_skill_md.parent.name == name
                     or _declared_skill_name(found_skill_md, name) == name):
                 _record(found_skill_md.parent, found_skill_md)
         # Legacy flat <name>.md anywhere under the dir. Markdown owned by an ancestor
         # directory skill loads through file_path and must not shadow a real skill.
-        for found_md in _iter_legacy_flat_md(search_dir, f"{name}.md"):
+# FORK-BEGIN skill-lookup-one-scan-flat
+        for found_md in _iter_legacy_flat_md(search_dir, f"{name}.md") if narrowed is None else narrowed[1]:
+# FORK-END skill-lookup-one-scan-flat
             if (found_md.name != "SKILL.md" and not _is_skill_support_path(found_md)
                     and not _is_package_owned_markdown(found_md, search_dir)):
                 _record(None, found_md)

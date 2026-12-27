@@ -35,6 +35,18 @@ def _table_columns(conn) -> tuple[str, ...]:
     return tuple(str(row[1]) for row in conn.execute("PRAGMA table_info(messages)").fetchall())
 
 
+# FORK-BEGIN messages-only-page-columns
+#: The preview length of a read without tool results and reasoning (``transcript_outline``).
+OUTLINE = 0
+_REPLAY_ONLY = frozenset({"reasoning", "reasoning_content", "reasoning_details", "codex_reasoning_items"})
+
+
+def outline_columns(conn, alias: str) -> str:
+    """The column list without the reasoning a replay needs."""
+    return ", ".join(f"{alias}.{name}" for name in _table_columns(conn) if name not in _REPLAY_ONLY)
+
+
+# FORK-END messages-only-page-columns
 def _json_scalar_expr(col: str, key: str, max_str_expr: str) -> str:
     path = f"'$.{key}'"
     return (
@@ -195,6 +207,10 @@ def build_tool_preview_select(
     named parameters; otherwise it is a positional list matching the ``?`` placeholders in
     *columns_sql* (placed in the SELECT list before any WHERE/LIMIT placeholders).
     """
+# FORK-BEGIN messages-only-page-select
+    if limit == OUTLINE and not named:
+        return outline_columns(conn, alias), []
+# FORK-END messages-only-page-select
     if type(limit) is not int or limit <= 0:
         raise ValueError("tool_preview_chars must be a positive int")
 

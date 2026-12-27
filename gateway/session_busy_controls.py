@@ -405,6 +405,11 @@ async def correct(connection, ref, params, *, verb):
                 'authority_epoch': authority.epoch}
 
     result = await authority.with_running_generation_async(ref.session_id, generation, apply)
+# FORK-BEGIN archive-result-correction
+    if result['status'] in ('queued', 'redirected'):
+        from gateway.session_completion_notes import record_joined_message
+        await record_joined_message(authority, ref.session_id)
+# FORK-END archive-result-correction
     if result['status'] in ('queued', 'redirected') and not voice:
         await pause_interrupted_goal(authority, ref, interrupted_at)
     return result

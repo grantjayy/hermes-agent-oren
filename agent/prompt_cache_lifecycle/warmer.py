@@ -24,6 +24,9 @@ from agent.prompt_cache_lifecycle.edge import (
     _offload_reason,
     _Spent,
     human_paced,
+# FORK-BEGIN tool-wait-cache-warming-import
+    tool_waits_only,
+# FORK-END tool-wait-cache-warming-import
 )
 from agent.prompt_cache_lifecycle.replay import (
     WARMABLE_API_MODES,
@@ -589,6 +592,11 @@ class PromptCacheWarmer:
         with self._lock:
             if not self._may_send(run):
                 return None
+# FORK-BEGIN tool-wait-cache-warming-admit
+            if tool_waits_only(self.agent) and not self._tool_running():
+                self._stop("this route is warmed only while a tool runs", lifecycle=True)
+                return None
+# FORK-END tool-wait-cache-warming-admit
             budget = run.budget
             run.inflight_tool = self._booked_on_run(run)
             if run.inflight_tool:
@@ -648,6 +656,17 @@ class PromptCacheWarmer:
         if miss is not None and not miss.startswith("cache refresh missed"):
             self._stop_if_current(run, miss)
             return
+# FORK-BEGIN tool-wait-cache-warming-miss
+        if miss is not None and tool_waits_only(self.agent):
+            # The rewrite is paid and stays on this wait's account: no retry could still save it. The next tool
+            # wait starts afresh, unless two waits in a row found the cache gone, whatever part of it survived.
+            if self._miss_ends_warming(run, message) or self._miss_streak[1] >= REAL_MISSES_TO_STOP:
+                self._disable_warming(run)
+            with self._lock:
+                run.budget.last_warm_usd = 0.0
+            self._stop_if_current(run, miss)
+            return
+# FORK-END tool-wait-cache-warming-miss
         if miss is not None and self._miss_ends_warming(run, message):
             # The entry was gone again and this send re-wrote it: the cache does not live as long as the
             # clock assumed on this route, so no keep-alive goes out again this session; the budget is
@@ -829,7 +848,12 @@ class PromptCacheWarmer:
             kwargs = bounded_chat_replay(kwargs, run.model)
             # A byte-identical replay inside OpenRouter's response-cache TTL would be answered
             # from that cache and never reach (or refresh) the prompt cache upstream.
-            kwargs["extra_headers"] = {**(kwargs.get("extra_headers") or {}), "X-OpenRouter-Cache": "false"}
+# FORK-BEGIN tool-wait-cache-warming-header
+            if tool_waits_only(self.agent):  # its client queues for a process slot: never past this refresh's deadline
+                kwargs["timeout"] = max(0.05, run.refresh_deadline_at - time.time())
+            else:  # and it refuses headers it does not know
+                kwargs["extra_headers"] = {**(kwargs.get("extra_headers") or {}), "X-OpenRouter-Cache": "false"}
+# FORK-END tool-wait-cache-warming-header
             return self._with_aux_hooks(run, client, kwargs, lambda: client.chat.completions.create(**kwargs))
         from agent.anthropic_adapter import create_anthropic_message
 
@@ -1019,6 +1043,11 @@ class PromptCacheWarmer:
         from agent.usage_pricing import CanonicalUsage, estimate_usage_cost
 
         agent = self.agent
+# FORK-BEGIN tool-wait-cache-warming-known
+        if tool_waits_only(agent):  # its runtime names a cost only in a finished reply; the list price decides
+            price = self._pricing()
+            return bool(price and price.cache_read_cost_per_million and price.cache_write_cost_per_million)
+# FORK-END tool-wait-cache-warming-known
         route = dict(provider=agent.provider, base_url=agent.base_url, api_key=getattr(agent, "api_key", ""))
         cap = replay_output_cap(agent.model)
         refresh = CanonicalUsage(input_tokens=uncached_tokens, output_tokens=cap, cache_read_tokens=cached_tokens)
@@ -1037,6 +1066,10 @@ class PromptCacheWarmer:
         try:
             from agent.usage_pricing import get_pricing_entry
 
+# FORK-BEGIN tool-wait-cache-warming-price
+            if tool_waits_only(agent):  # weighs a keep-alive against the rewrite; never shown or billed
+                return get_pricing_entry(agent.model.removesuffix("[1m]"), provider="anthropic")
+# FORK-END tool-wait-cache-warming-price
             return get_pricing_entry(
                 agent.model, provider=agent.provider, base_url=agent.base_url,
                 api_key=getattr(agent, "api_key", ""),
