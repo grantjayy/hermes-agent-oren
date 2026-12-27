@@ -36,7 +36,9 @@ _NOTED_PRODUCERS = frozenset({'async_delegation', 'completion', 'watch_match', '
 _ALWAYS_NOTED = frozenset({'cron', 'plugin-card'})
 _NATIVE_NOTED = frozenset({'plugin-card'})
 # A finished card a local chat subscribed to (``gateway/wake.py``) is a turn with or without a viewer,
-# except in a chat the user archived (``_archived_by_user``). Exit, /new and a TUI close do not stop it.
+# FORK-BEGIN archive-result-comment
+# except in a chat the user archived (``archive_notes``). Exit, /new and a TUI close do not stop it.
+# FORK-END archive-result-comment
 _RESUMING_PRODUCERS = frozenset({'kanban-wake'})
 # Failed-delegation wakes one session may run in a row with nobody watching. A woken parent that
 # re-dispatches into the same failure (billing, a usage limit) would otherwise wake itself forever; past
@@ -60,6 +62,54 @@ def _noted_descriptor(row):
     return native if native is not None and _producer(native['identity']) in _NATIVE_NOTED else None
 
 
+# FORK-BEGIN archive-result-policy
+def archive_notes(authority, session_id: str) -> bool:
+    """Only a message accepted after the last deliberate archive resumes results."""
+    from gateway.session_persistence import authority_persistence
+    return _parked(authority_persistence(authority).state_meta, session_id)
+
+
+def _parked(meta, session_id):
+    archived = meta.get('last-archive:' + session_id)
+    if archived is None:
+        return False
+    accepted = meta.get('last-own-message:' + session_id)
+    return accepted is None or int(archived) >= int(accepted)
+
+
+async def record_joined_message(authority, session_id: str) -> None:
+    """The agent or its pre-adoption latch accepted text without a FIFO admission."""
+    import time
+    from gateway.session_persistence import authority_persistence
+    from gateway.session_runtime_workers import tracked_write
+    store = authority_persistence(authority)
+    await tracked_write(authority, partial(store.state_meta.set, 'last-own-message:' + session_id,
+                                           str(time.time_ns())), ordered=True)
+
+
+async def record_native_join(runner, route: str, event) -> None:
+    from gateway.session_authorities import active_authority
+    authority = active_authority(runner)
+    if (authority is not None and not event.internal and not event.source.is_bot
+            and not event.inherit_channel_pin and not getattr(event, '_claimed_owner', None)):
+        for owner, live in authority.sessions.items():
+            if live.route == route:
+                await record_joined_message(authority, owner)
+                return
+
+
+async def resumes_archive(store, event, claim, source, session_id: str) -> bool:
+    """An earlier queued prompt leaves the chat hidden until its answer lands unread."""
+    row = await store.aio.sessions.get(session_id)
+    if row is None or not row.archived:
+        return False
+    if row.auto_archived or getattr(event, '_goal_reply', None) is None:
+        return True
+    owner = claim[0] if claim else source.chat_id
+    return not await store.aio.call(_parked, store.state_meta, owner)
+
+
+# FORK-END archive-result-policy
 def reopens_at_claim(authority, ref, row):
     """Whether *row*'s claim reopens the finalized conversation it lands in, under the claim's storage retry.
     A note leaves it closed, and most completions decide note or turn only when they run
@@ -70,9 +120,9 @@ def reopens_at_claim(authority, ref, row):
         return True
     if _producer(descriptor['identity']) not in _RESUMING_PRODUCERS:
         return False
-    from gateway.session_viewer_close import watched
-    live = authority.sessions.get(ref.session_id)
-    return (live is not None and watched(live)) or not _archived_by_user(_session_row(authority, ref.session_id))
+# FORK-BEGIN archive-result-claim
+    return not archive_notes(authority, ref.session_id)
+# FORK-END archive-result-claim
 
 
 def _closed_by_user(authority, session_id):
@@ -91,8 +141,9 @@ def _closed_by_user(authority, session_id):
         return True
     from persistence.conversation.sessions import RECOVERABLE_END_REASONS
     row = _session_row(authority, session_id)
-    return row is not None and ((bool(row.ended_at) and row.end_reason not in RECOVERABLE_END_REASONS)
-                                or _archived_by_user(row))
+# FORK-BEGIN archive-result-closed
+    return row is not None and bool(row.ended_at) and row.end_reason not in RECOVERABLE_END_REASONS
+# FORK-END archive-result-closed
 
 
 def _session_row(authority, session_id):
@@ -101,11 +152,8 @@ def _session_row(authority, session_id):
     return authority_persistence(authority).sessions.get(_physical_target(authority, session_id))
 
 
-def _archived_by_user(row):
-    """A deliberate archive, not the idle sweep's ``auto_archived`` (#173667)."""
-    return row is not None and bool(row.archived) and not row.auto_archived
-
-
+# FORK-BEGIN archive-result-obsolete
+# FORK-END archive-result-obsolete
 def _wakes_unviewed_parent(authority, session_id, live, descriptor):
     """A result the parent carries on from (``resumes_parent``) or a failed async delegation
     (``wakes_parent``) with no viewer attached: the parent dispatched that work and is waiting on it,
@@ -116,7 +164,9 @@ def _wakes_unviewed_parent(authority, session_id, live, descriptor):
     kanban = _producer(descriptor['identity']) in _RESUMING_PRODUCERS
     if not (failed or kanban or descriptor.get('resumes_parent')):
         return False
-    if _archived_by_user(_session_row(authority, session_id)) if kanban else _closed_by_user(authority, session_id):
+# FORK-BEGIN archive-result-kanban
+    if not kanban and _closed_by_user(authority, session_id):
+# FORK-END archive-result-kanban
         return False
     if not failed:
         return True
@@ -146,13 +196,22 @@ async def note_if_unviewed(authority, ref, row):
     descriptor = _noted_descriptor(row)
     from gateway.session_viewer_close import watched
     live = authority.sessions.get(ref.session_id)
+# FORK-BEGIN archive-result-native
+    native = row['payload'].get('native_text_v1', {}).get('automation')
+    parked = (descriptor is not None or native is not None) and archive_notes(authority, ref.session_id)
+    if parked and native and _producer(native['identity']) in _NOTED_PRODUCERS | _RESUMING_PRODUCERS | {'cron'}:
+        descriptor = native
+# FORK-END archive-result-native
     if live is not None and (watched(live) or (descriptor is None and 'local_automation_v1' not in row['payload'])):
         live.unattended_wakes = 0  # someone is watching, or the user sent this: recoveries count afresh
     if descriptor is None:
         return None
     from gateway.session_runtime_workers import tracked_write
-    if (live is None or (watched(live) and _producer(descriptor['identity']) not in _ALWAYS_NOTED)
-            or _wakes_unviewed_parent(authority, ref.session_id, live, descriptor)):
+# FORK-BEGIN archive-result-guard
+    if live is None or (not parked and (
+            (watched(live) and _producer(descriptor['identity']) not in _ALWAYS_NOTED)
+            or _wakes_unviewed_parent(authority, ref.session_id, live, descriptor))):
+# FORK-END archive-result-guard
         # The claim left a closed row closed for a note; the turn reopens it as any first turn does, except
         # a Kanban wake's row its claim already reopened, and a finished cron run about to refuse this input.
         from gateway.session_cron import refuses_input
@@ -168,6 +227,11 @@ async def note_if_unviewed(authority, ref, row):
     metadata = notice_presentation({'completion_note': sorted(set(descriptor.get('identities') or ()) | {descriptor['identity']})})
     metadata.update({key: descriptor[key] for key in ('display_text', 'notification_category', 'plugin_card')
                      if key in descriptor})
+# FORK-BEGIN archive-result-terminal
+    # Keep the diagnostic category (muted delivery), but distinguish a final failure from a retry.
+    if any(member.get('gave_up') for member in descriptor.get('batch', ())):
+        metadata['gave_up'] = True
+# FORK-END archive-result-terminal
     target = _physical_target(authority, ref.session_id)
     # Keyed by its admission: a claim is never replayed, and this keeps a write retry exact.
     await tracked_write(authority, partial(

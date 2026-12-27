@@ -149,7 +149,19 @@ def admit_session_input(holder, *, epoch: int, principal_id: str, session_id: st
             target_session_id,lineage_json,payload_json,payload_digest,intent,status,owner_epoch)
             VALUES(?,?,?,?,?,?,?,?,'queued',?)''',
             (admission_id, request_id, principal_id, session_id, json.dumps([session_id]), stored_payload, digest, intent, epoch))
-        return _row(_admission(conn, admission_id)), True
+# FORK-BEGIN archive-result-person
+        import time
+        from gateway.session_operator import is_viewer_input
+        from gateway.session_unattended_unknown import is_chat_message, is_unattended
+        row = _row(_admission(conn, admission_id))
+        native = payload.get('native_text_v1', {})
+        if (not is_unattended(row) and not payload.get('unattended') and not payload.get('cli_turn_v1', {}).get('turn_author')
+                and not native.get('source', {}).get('is_bot') and not native.get('event', {}).get('inherit_channel_pin')
+                and (is_chat_message(row) or is_viewer_input(row))):
+            # Only a fresh admission is new input. Transfers, retries and settlement keep its order.
+            holder.set_meta('last-own-message:' + session_id, str(time.time_ns()), cursor=conn.cursor())
+        return row, True
+# FORK-END archive-result-person
     return holder._execute_write(write)
 
 
@@ -359,9 +371,24 @@ def settle_session_input(holder, *, epoch: int, admission_id: str, generation: i
 def _store_result(conn, row, result) -> None:
     """``result`` stored for ``row``: compacted against the row's own text, encoded, under its result key."""
     from ._runtime import RESULT_PREFIX
+# FORK-BEGIN archive-result-delivery
+    failure_reply = result.get('_failure_reply')
+    if failure_reply is not None:
+        result = {k: v for k, v in result.items() if k != '_failure_reply'}
+# FORK-END archive-result-delivery
     encoded = _json(encode_result(compact_result(result, user_message=json.loads(row['payload_json']).get('text'))))
     conn.execute('INSERT INTO state_meta(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value',
                  (RESULT_PREFIX + row['admission_id'], _sqlite_text(encoded)))
+# FORK-BEGIN archive-result-reply
+    from ..conversation._store.detached_results import reveal_result
+    reply = result.get('result')
+    if (isinstance(reply, Mapping) and 'cron_result' not in reply and not reply.get('silenced')
+            and not reply.get('interrupted') and not reply.get('_notification_reply_muted')):
+        from ._local import local_physical_target
+        text = failure_reply or reply.get('final_response')
+        if text:
+            reveal_result(conn, local_physical_target(conn, row['target_session_id']), text)
+# FORK-END archive-result-reply
 
 
 def _current_claim(conn, epoch: int, admission_id: str, generation: int):
@@ -606,6 +633,16 @@ def recover_session_inputs(holder, *, epoch: int) -> int:
         from ..workers._runtime_workers import retire_stale_children, transfer_detached_workers
         transfer_detached_workers(conn, epoch)
         retire_stale_children(conn, epoch)
+# FORK-BEGIN archive-result-prior
+        # Import earlier deliberate archives before a recovered reply can make them visible.
+        # Zero precedes every acceptance recorded by this build, including interrupted ones.
+        from ..conversation._store.compression import _session_turn_lease_key_on_conn
+        from ..conversation._store.local import local_lineage_owner
+        for (sid,) in conn.execute('SELECT id FROM sessions WHERE archived=1 AND auto_archived=0'):
+            root = _session_turn_lease_key_on_conn(holder, conn, sid)
+            conn.execute("INSERT OR IGNORE INTO state_meta(key,value) VALUES(?, '0')",
+                         ('last-archive:' + local_lineage_owner(conn, root),))
+# FORK-END archive-result-prior
         conn.execute("UPDATE worker_executions SET status='unknown' WHERE status IN ('registered','running') AND owner_epoch!=?", (epoch,))
         # A steer handed to a lost claim may or may not have reached its agent: never replayed.
         conn.execute("UPDATE session_admissions SET outcome='interrupted' WHERE status='terminal' AND outcome=? "

@@ -12,6 +12,14 @@ import os
 from typing import Any, Iterable, Optional
 
 from agent.delegation_context import owned_kanban_task
+# FORK-BEGIN kanban-finished-run-no-nudge-imports
+import logging
+import sqlite3
+from contextlib import closing
+from pathlib import Path
+
+logger = logging.getLogger(__name__)
+# FORK-END kanban-finished-run-no-nudge-imports
 
 
 # Every tool that ends this worker's responsibility for the card, not just the two that
@@ -61,6 +69,27 @@ def session_called_kanban_terminal(messages: Iterable[dict] | None) -> bool:
     return False
 
 
+# FORK-BEGIN kanban-finished-run-no-nudge
+def worker_run_ended() -> bool:
+    """True when the board already ended this worker's own run.
+
+    The transcript misses a handoff that ran inside ``execute_code``, went through a tool bridge or was
+    compressed away. An ended run has nothing left to hand in, and the board refuses a second terminal
+    call. It asks for this run and not for the newest one of the card, because after a review request
+    another worker can already have it. A board that cannot be read keeps the nudge.
+    """
+    try:
+        board = Path(os.environ["HERMES_KANBAN_DB"]).absolute().as_uri()
+        with closing(sqlite3.connect(f"{board}?mode=ro", uri=True)) as conn:
+            run = conn.execute(
+                "SELECT ended_at FROM task_runs WHERE id = ?", (os.environ["HERMES_KANBAN_RUN_ID"],)).fetchone()
+    except (KeyError, sqlite3.Error) as exc:
+        logger.warning("kanban stop check: cannot read this worker's run (%r); keeping the nudge", exc)
+        return False
+    return run is not None and run[0] is not None
+
+
+# FORK-END kanban-finished-run-no-nudge
 def build_kanban_stop_nudge(
     *,
     messages: Iterable[dict] | None = None,
@@ -74,6 +103,9 @@ def build_kanban_stop_nudge(
         not kanban_stop_nudge_enabled()
         or attempts >= max_attempts
         or session_called_kanban_terminal(messages)
+# FORK-BEGIN kanban-finished-run-no-nudge-check
+        or worker_run_ended()
+# FORK-END kanban-finished-run-no-nudge-check
     ):
         return None
 

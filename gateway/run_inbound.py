@@ -769,7 +769,9 @@ class GatewayInboundMixin(
     def _hm_text_only(event: MessageEvent) -> bool:
         return event.message_type == MessageType.TEXT and not event.media_urls and not event.media_types
 
-    def _hm_busy_steer(self, event: MessageEvent, running_agent: Any, _quick_key: str) -> None:
+# FORK-BEGIN archive-result-priority-result
+    def _hm_busy_steer(self, event: MessageEvent, running_agent: Any, _quick_key: str) -> bool:
+# FORK-END archive-result-priority-result
         """Steer mode: inject text mid-run via ``agent.steer()``, else fall back to queue semantics."""
         steer_text = (event.text or "").strip()
         steered = False
@@ -781,9 +783,12 @@ class GatewayInboundMixin(
         if steered:
             self._fold_into_running_turn(running_agent, _quick_key, event)
             logger.debug("PRIORITY steer for session %s", _quick_key)
-            return
+# FORK-BEGIN archive-result-priority-accepted
+            return True
         logger.debug("PRIORITY steer-fallback-to-queue for session %s", _quick_key)
         self._queue_or_replace_pending_event(_quick_key, event)
+        return False
+# FORK-END archive-result-priority-accepted
 
     async def _hm_busy_interrupt(
         self, event: MessageEvent, source: SessionSource, running_agent: Any, _quick_key: str
@@ -794,6 +799,10 @@ class GatewayInboundMixin(
         _can_redirect = getattr(running_agent, "_supports_active_turn_redirect", False) is True
         if self._hm_text_only(event) and _can_redirect and hasattr(running_agent, "redirect"):
             if self._redirect_active_turn(running_agent, (event.text or "").strip(), _quick_key, event):
+# FORK-BEGIN archive-result-priority-redirect
+                from gateway.session_completion_notes import record_native_join
+                await record_native_join(self, _quick_key, event)
+# FORK-END archive-result-priority-redirect
                 logger.debug("PRIORITY redirect for session %s", _quick_key)
                 return
         logger.debug("PRIORITY interrupt for session %s", _quick_key)
@@ -881,7 +890,11 @@ class GatewayInboundMixin(
             self._queue_or_replace_pending_event(_quick_key, event)
             return None
         if effective_busy_input_mode == "steer":
-            self._hm_busy_steer(event, running_agent, _quick_key)
+# FORK-BEGIN archive-result-priority-steer
+            if self._hm_busy_steer(event, running_agent, _quick_key):
+                from gateway.session_completion_notes import record_native_join
+                await record_native_join(self, _quick_key, event)
+# FORK-END archive-result-priority-steer
             return None
         # Subagent protection: an interrupt cascades through ``_active_children`` and aborts
         # in-flight delegate_task work (/stop reached its handler above — still an escape hatch).

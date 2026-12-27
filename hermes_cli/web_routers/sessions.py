@@ -33,6 +33,11 @@ from hermes_cli.web_server_gateway import _strip_session_list_rows
 from hermes_cli.web_server_sessions import _session_count, _session_latest_descendant, _session_rows
 from hermes_cli.web_models import (
     BulkDeleteSessions, SessionImport, SessionOwnerBackfill, SessionPrune, SessionRename)
+# FORK-BEGIN messages-only-page-import
+from hermes_cli.web_routers._conversation import (
+    ROW_PAGE, ToolCallCursor, conversation_page, tool_calls_after, without_image_data)
+from persistence.core.identity import MessageId
+# FORK-END messages-only-page-import
 from hermes_cli.web_routers._common import (
     CORRUPT_STORE_DETAIL, corrupt_store_as_status, corrupt_store_status, log as _log, destructive_profile, http_failure,
     is_transient_store_error,
@@ -1057,6 +1062,26 @@ def _project_for_display(messages: list, *, home=None, inline_images: bool = Tru
     return project_history_commentary(projected_messages, home=home)
 
 
+# FORK-BEGIN messages-only-page-rows
+def _chat_reader(store, read_sid: str, profile, *, inline_images: bool, outline: bool = False) -> tuple[Callable, Callable]:
+    """``(read, show)`` for ``_conversation``: pages of *read_sid*'s lineage (*outline*: without reasoning and tool
+    results), and their rows as the full transcript serves them."""
+    home = _history_profile_home(profile)
+
+    def show(rows) -> list:
+        shown = _project_for_display(_shown_wire_rows(store, read_sid, rows, profile), home=home, inline_images=inline_images)
+        # A compaction's copy of an internal event keeps its uid but not its metadata, which says if it began a turn.
+        copied = {row.message_uid: out for row, out in zip(rows, shown, strict=True)
+                  if row.message_uid and row.display_kind is None and out.get("display_kind") == "hidden"}
+        for original in store.messages.read_message_copies(read_sid, sorted(copied)) if copied else ():
+            if metadata := original.as_wire_row().get("display_metadata"):
+                copied[original.message_uid]["display_metadata"] = metadata
+        return shown
+    read = store.messages.read_transcript_outline if outline else store.messages.read_transcript_page
+    return functools.partial(read, read_sid), show
+
+
+# FORK-END messages-only-page-rows
 def _parse_before_cursor(
     before_cursor: Optional[str],
     *,
@@ -1119,9 +1144,15 @@ async def get_session_messages(
     offset: int = Query(0, ge=0), order: Optional[str] = Query(None),
     include_compacted: bool = Query(False), inline_images: bool = Query(True),
     tool_preview_chars: _ToolPreviewChars = None,
-    before_cursor: Optional[str] = None, request: Request = None):  # type: ignore[assignment]  # None when awaited in-process
+# FORK-BEGIN messages-only-page-parameter
+    before_cursor: Optional[str] = None, request: Request = None,  # type: ignore[assignment]  # None when awaited in-process
+    conversation_only: bool = False):
+# FORK-END messages-only-page-parameter
     if order not in (None, "oldest", "latest"):
         raise HTTPException(status_code=400, detail="order must be one of: oldest, latest")
+# FORK-BEGIN messages-only-page-view
+    include_compacted = include_compacted or conversation_only  # that page is always the display transcript
+# FORK-END messages-only-page-view
     view = TranscriptView.DISPLAY if include_compacted else TranscriptView.ACTIVE
     parsed_cursor = _parse_before_cursor(before_cursor, order=order, offset=offset, view=view)
 
@@ -1144,6 +1175,17 @@ async def get_session_messages(
         # prefetch only shows the child continuation's messages after a
         # compression rotation, hiding the pre-compaction transcript
         # (#51058).
+# FORK-BEGIN messages-only-page-read
+        if conversation_only:
+            reader = _chat_reader(store, read_sid, profile, inline_images=True, outline=latest_page)
+            chat = conversation_page(*reader, TranscriptRead(
+                view=view, limit=_limit, offset=offset, latest=latest_page, before_cursor=parsed_cursor, include_lineage=True),
+                TranscriptCursor.lineage_tag_for(store.lineage.resume_lineage_ids(read_sid)[0]))
+            if not inline_images:
+                for message in chat.messages:
+                    message["content"] = without_image_data(message["content"])
+            return sid, _limit, latest_page, chat, chat.has_more, chat.next_cursor, heal and (store.scope.profile_dir, heal)
+# FORK-END messages-only-page-read
         page = store.messages.read_transcript_page(read_sid, TranscriptRead(
             view=view, limit=_limit, offset=offset, latest=latest_page,
             before_cursor=parsed_cursor, include_lineage=True,
@@ -1162,9 +1204,11 @@ async def get_session_messages(
     sid, _limit, latest_page, messages, has_more, next_cursor, heal = result
     if heal:
         _queue_display_index_heal(request, profile, *heal)
-    projected_messages = await _on_transcript_pool(
+# FORK-BEGIN messages-only-page-projected
+    projected_messages = messages.messages if conversation_only else await _on_transcript_pool(
         _project_for_display, messages, home=_history_profile_home(profile),
         inline_images=inline_images)
+# FORK-END messages-only-page-projected
     pagination = {
         "limit": _limit,
         "offset": offset,
@@ -1182,6 +1226,11 @@ async def get_session_messages(
         "messages": projected_messages,
         "pagination": pagination,
     }
+# FORK-BEGIN messages-only-page-start
+    if conversation_only:
+        payload["tool_calls_before"] = messages.tool_calls_before
+        pagination["returned"] = messages.returned
+# FORK-END messages-only-page-start
     return payload if request is None else _conditional_list_response(request, payload)
 
 
@@ -1297,6 +1346,65 @@ async def get_session_message(
         "profile": _serving_profile(profile),
         "message": projected[0],
     }
+# FORK-BEGIN messages-only-page-tool-calls
+
+
+@manage_router.get("/api/sessions/{session_id}/tool-calls")
+async def get_session_tool_calls(
+    session_id: str, cursor: str, profile: Optional[str] = None,
+    limit: int = Query(ROW_PAGE, ge=1, le=ROW_PAGE), offset: int = Query(0, ge=0),
+    tool_preview_chars: _ToolPreviewChars = None, inline_images: bool = Query(True),
+    request: Request = None,  # type: ignore[assignment]  # None when awaited in-process
+):
+    """The tool calls a ``conversation_only`` page counted, oldest first, with their arguments and results.
+
+    New calls only join at the end, so ``offset`` keeps its place while a turn runs. A call without a stored
+    result has ``result: null``.
+    """
+    def _read(store):
+        sid = _resolve_session_id(store, session_id)
+        if not sid:
+            raise HTTPException(status_code=404, detail=_NOT_FOUND)
+        sid, read_sid = _history_session_id(store, sid, _serving_profile(profile))
+        lineage = store.lineage.resume_lineage_ids(read_sid)
+        named = ToolCallCursor.decode(cursor, lineage)
+
+        def later(row) -> Optional[TranscriptCursor]:
+            left, last = ROW_PAGE, row["id"]
+            for segment in lineage[lineage.index(row["session_id"]):]:
+                stored = store.messages.read_transcript(segment, TranscriptRead(
+                    view=TranscriptView.ALL, after_id=row["id"], limit=left, tool_preview_chars=1))
+                left, last = left - len(stored), max([last, *(int(other.id) for other in stored)])
+                if not left:
+                    return TranscriptCursor.for_lineage(position=last + 1, durable_id=MessageId(last + 1),
+                                                        view=TranscriptView.DISPLAY, lineage_root=lineage[0])
+            return None
+        return sid, tool_calls_after(
+            *_chat_reader(store, read_sid, profile, inline_images=True), later,
+            TranscriptRead(view=TranscriptView.DISPLAY, include_lineage=True, tool_preview_chars=tool_preview_chars), named)
+
+    try:
+        sid, calls = await _on_transcript_pool(_with_db, profile, _read, read_only=True)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from None
+    if calls is None:
+        raise HTTPException(status_code=404, detail="Message not found")
+    page = calls[offset:offset + limit]
+    if not inline_images:
+        from tui_gateway.session_history import _coerce_message_text
+
+        for result in filter(None, (call["result"] for call in page)):
+            if result["content"] is not None:
+                result["content"] = _coerce_message_text(result["content"], image_urls=False)
+    payload = {
+        "session_id": sid,
+        "profile": _serving_profile(profile),
+        "tool_calls": page,
+        "pagination": {"limit": limit, "offset": offset, "returned": len(page), "total": len(calls),
+                       "has_more": offset + len(page) < len(calls)},
+    }
+    return payload if request is None else _conditional_list_response(request, payload)
+# FORK-END messages-only-page-tool-calls
 
 
 @manage_router.delete("/api/sessions/{session_id}")

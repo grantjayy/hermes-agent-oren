@@ -304,10 +304,11 @@
     },
     {
       "id": "gateway-human-turn-unarchive",
-      "outcome": "A message from a person (not a self-injected internal turn) on a gateway session whose lineage is archived un-archives that lineage, so the session shows in the Hermes app list and `hermes sessions list` again. Closing a Discord thread archives its session with `hermes sessions archive --chat-id`, a deliberate archive that resume and compression never undo, while the next message in that thread resumes the same session. Process completions, cron, wakes and other internal=True turns leave the archive alone. Upstream replaces it when upstream un-archives a deliberately archived gateway session on a new user message, with no hybrid.",
+      "outcome": "A person's message restores the same deliberately archived gateway conversation as before. A new agent reply, origin cron delivery or background result note restores it unread in the session list, including app and Discord histories across compression. Admission alone, silence, blank output, progress, Inbox delivery, old results and replay do not restore it. Background results remain notes without model calls until the person replies, even across restart. No additional notification is sent. Upstream replaces this when it preserves both visibility and note-only behavior.",
       "mode": "core",
       "tests": [
-        "tests/forked/meta/test_gateway_human_turn_unarchive.py"
+        "tests/forked/meta/test_gateway_human_turn_unarchive.py",
+        "tests/forked/meta/test_archived_chat_results.py"
       ]
     },
     {
@@ -440,10 +441,42 @@
     },
     {
       "id": "kanban-idle-board-count",
-      "outcome": "A Kanban dispatcher tick opens the other boards' databases to count their running cards only when its own board has an unclaimed card to start, ready or in an enabled review lane. The host-wide cap on running cards applies to every start as before, and a board without such a card still reclaims, promotes and reports memory pressure. Retire when upstream counts the running cards of all boards at most once per dispatcher pass (upstream issue 150278).",
+      "outcome": "A Kanban dispatcher tick opens the other boards' databases to count their running cards only when its own board has an unclaimed card to start, ready or in an enabled review lane, or when memory pressure is elevated or critical. The host-wide cap on running cards applies to every start as before, and a board without such a card still reclaims, promotes and reports the same memory pressure as before, which is none on a host that is at its cap. Retire when upstream counts the running cards of all boards at most once per dispatcher pass (upstream issue 150278).",
       "mode": "core",
       "tests": [
         "tests/forked/meta/test_kanban_idle_board_count.py"
+      ]
+    },
+    {
+      "id": "skill-lookup-one-scan",
+      "outcome": "Looking up a skill by name reads the skill library in child processes, so a busy gateway does not wait for the interpreter lock at every file. The result is the same as from the walk in Python: the same skill, precedence, collision refusal, exclusions and quarantine. One difference is intended: a folder named like a flat skill file no longer counts as a skill. Every lookup reads the library again, so an added, edited, moved or deleted skill counts at once. The walk still runs when ripgrep is missing or fails, or when the name is not plain. Retire when upstream's lookup no longer opens every skill file from Python.",
+      "mode": "core",
+      "tests": [
+        "tests/forked/meta/test_skill_lookup_one_scan.py"
+      ]
+    },
+    {
+      "id": "gateway-short-lock-turns",
+      "outcome": "A gateway process asks a running thread to give up the interpreter lock after 0.5 ms instead of 5 ms, from before its first background work until it exits, so that chats and tools with many small waits are not held up by busy threads. Command-line, worker and cron processes keep Python's default. Retire when upstream sets a gateway switch interval.",
+      "mode": "core",
+      "tests": [
+        "tests/forked/meta/test_gateway_short_lock_turns.py"
+      ]
+    },
+    {
+      "id": "kanban-finished-run-no-nudge",
+      "outcome": "A Kanban worker whose own run the board has ended is not told to hand in its card again, also when the call that ended it ran inside Code Mode, went through a tool bridge or was compressed out of the transcript, and also when another worker already has the card. A worker whose run is open, or whose board cannot be read, is told as before. Retire when upstream asks the board about the worker's own run before it tells the worker (upstream issue 165251).",
+      "mode": "core",
+      "tests": [
+        "tests/forked/meta/test_kanban_finished_run_no_nudge.py"
+      ]
+    },
+    {
+      "id": "messages-only-page",
+      "outcome": "GET /api/sessions/{id}/messages with conversation_only=true returns only what a person can read: the user and assistant messages with visible text or images, with limit and offset counted in those messages, in one request however many tool rows lie between them. Reasoning, provider replay data, api_content, tool arguments and tool results are never part of that page. Each message says how many tool calls ran after it, before the next message, and names them with a cursor; the page that reaches the start of the chat does the same for the calls before its first message. GET /api/sessions/{id}/tool-calls returns the calls that a cursor names, with their arguments and results, also for a turn that still runs. Only text and image parts of a message are sent, and only they decide what counts as a message. The page always shows the display transcript, compacted turns included. Rows that the profile hides stay hidden, internal events included; a hidden prompt that began a turn, whether an app or the profile hides it, leaves a marker with display_kind hidden and without its text or metadata, which does not count towards limit or offset and owns the calls after it. Known limit: the built-in compressor can fold a hidden prompt of a running turn into its summary or re-stated request; the marker is then missing and the prompt's text can show, as it can on the full transcript. The LCM engine does not write such rows. A result is paired with its call by the shared session rules, from the results the chat shows, and a cursor works only for its own chat. Requests without the parameter return what they returned before; reading back from a cursor no longer sorts every older row of a long session first, which a page over many tool rows needs. The paging and that seek come from the branch fix/session-conversation-paging of YichengQiao/hermes-agent for upstream issue NousResearch/hermes-agent#174644 and keeps its parameter name. When the pinned upstream pages by visible messages, take upstream's page and seek; keep only what upstream still lacks of the smaller rows and the tool calls on request, with no hybrid.",
+      "mode": "core",
+      "tests": [
+        "tests/forked/meta/test_messages_only_page.py"
       ]
     },
     {

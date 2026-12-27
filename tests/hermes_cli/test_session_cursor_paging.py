@@ -263,8 +263,10 @@ def test_invalid_or_cross_session_before_cursor_returns_400(cursor_client):
     assert client.get(f"/api/sessions/cursor-sess/messages?limit=5&order=latest&offset=5&include_compacted=true&before_cursor={valid_cursor}").status_code == 400
 
 
-def test_cursor_paging_uses_indexed_seek_on_display_order(cursor_client, monkeypatch):
-    """The real SQL statement executed for a before_cursor display read seeks idx_messages_display_page on display_order < ?."""
+# FORK-BEGIN messages-only-page-seek-test
+def test_cursor_paging_seeks_the_anchor_id_in_display_order(cursor_client, monkeypatch):
+    """Seek the anchor id directly, without sorting the entire prefix before LIMIT."""
+# FORK-END messages-only-page-seek-test
     import sqlite3
 
     db, client, _ = cursor_client
@@ -288,11 +290,16 @@ def test_cursor_paging_uses_indexed_seek_on_display_order(cursor_client, monkeyp
     assert resp.status_code == 200
     assert [m["content"] for m in resp.json()["messages"]] == [f"row-{i}" for i in range(20, 30)]
 
-    page_queries = [stmt for stmt in traced if "WITH page AS" in stmt and "display_order <" in stmt]
-    assert page_queries, f"expected keyset display_order query in traced statements: {traced}"
+# FORK-BEGIN messages-only-page-seek-statement
+    page_queries = [stmt for stmt in traced if "WITH page AS" in stmt and "AND id <" in stmt]
+    assert page_queries, f"expected keyset anchor query in traced statements: {traced}"
+# FORK-END messages-only-page-seek-statement
     with raw_holder(db)._read_ctx() as conn:
         plan_lines = [str(r[-1]) for r in conn.execute(f"EXPLAIN QUERY PLAN {page_queries[0]}").fetchall()]
-    assert any("idx_messages_display_page" in line and "display_order<" in line for line in plan_lines), plan_lines
+# FORK-BEGIN messages-only-page-seek-plan
+    assert any("idx_messages_session_id" in line and "id<" in line for line in plan_lines), plan_lines
+    assert not any("idx_messages_display_page" in line and "display_order<" in line for line in plan_lines), plan_lines
+# FORK-END messages-only-page-seek-plan
 
 
 def test_profile_scoped_cursor_reads_isolate_secondary_profile(tmp_path, monkeypatch):

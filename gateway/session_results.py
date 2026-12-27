@@ -113,6 +113,12 @@ def finish_result(store, *, epoch, row, response, outcome, result=None, prepared
         notice, display_metadata = refusal
     boundary = None if notice is None else TurnBoundary(
         notice=notice, replace_after=row.get('transcript_mark'), display_metadata=display_metadata)
+# FORK-BEGIN archive-result-failure
+    # A sanitized failure reply can exist only on the delivery path. Give the transaction
+    # that evidence without putting the apology or the private error into final_response.
+    if outcome == 'failed' and isinstance(response, str) and response.strip():
+        stored = {**stored, '_failure_reply': response}
+# FORK-END archive-result-failure
     settled = store.admissions.settle(epoch=epoch, admission_id=row['admission_id'], generation=row['generation'],
                                       outcome=outcome, result=stored, transfers=transfers, boundary=boundary)
     from gateway.reply_delivery import reconcile_local_replies

@@ -221,8 +221,7 @@ def test_plugin_manifest_rejects_wrong_missing_duplicate_and_aliased_entries(
 
 
 def test_verifier_runs_the_git_that_path_selects(tmp_path, monkeypatch):
-    """A custom git on PATH runs as found. No git, or a Git override in the environment,
-    stops the verifier before any Git call."""
+    """A custom git on PATH runs as found. Without a git the verifier stops."""
     module = load()
     custom = tmp_path / "custom"
     custom.mkdir()
@@ -231,15 +230,30 @@ def test_verifier_runs_the_git_that_path_selects(tmp_path, monkeypatch):
     monkeypatch.setenv("PATH", f"{custom}{os.pathsep}{os.environ['PATH']}")
     expected = f"custom -C {tmp_path} rev-parse HEAD\n".encode()
     assert module.git(tmp_path, "rev-parse", "HEAD") == expected
-    monkeypatch.setenv("GIT_DIR", str(tmp_path))
-    with pytest.raises(ValueError, match="Git environment overrides are forbidden"):
-        module.git(tmp_path, "rev-parse", "HEAD")
-    with pytest.raises(ValueError, match="Git environment overrides are forbidden"):
-        module.is_commit(tmp_path, "0" * 40)
-    monkeypatch.delenv("GIT_DIR")
     monkeypatch.setenv("PATH", str(tmp_path / "empty"))
     with pytest.raises(ValueError, match="git not found on PATH"):
         module.git(tmp_path, "rev-parse", "HEAD")
+
+
+def test_git_variables_of_the_shell_cannot_redirect_the_verifier(repo, tmp_path, monkeypatch):
+    """Hermes sets GIT_PAGER in every agent shell, and the others name another repository. The
+    verifier still reads the checkout that it was given, and still reports what nobody owns."""
+    root, reviewed = repo
+    module = load()
+    other = tmp_path / "other"
+    other.mkdir()
+    git(other, "init", "-q")
+    monkeypatch.setenv("GIT_PAGER", "cat")
+    monkeypatch.setenv("GIT_DIR", str(other / ".git"))
+    monkeypatch.setenv("GIT_WORK_TREE", str(other))
+    monkeypatch.setenv("GIT_INDEX_FILE", str(other / "index"))
+    assert module.is_commit(root, reviewed)
+    report = module.verify_structure(root, reviewed)
+    assert report["errors"] == [] and report["structural_ok"] is True
+    (root / "rogue.py").write_text("")
+    report = module.verify_structure(root, reviewed)
+    assert report["errors"] == ["unowned new file: rogue.py"]
+    assert report["structural_ok"] is False
 
 
 @pytest.mark.platforms("macos")
