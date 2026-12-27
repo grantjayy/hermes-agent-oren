@@ -92,7 +92,11 @@ def _run_local_tool_turn(
     authority._api_observers = {}
 
     row = {"admission_id": "adm-1", "request_id": "req-1", "generation": 1, "payload": {"text": "check notes"}}
-    authority._stamp_claim(SimpleNamespace(session_id="sid"), live, row)
+# FORK-BEGIN quiet-client-events-wire-parity-ref
+    from gateway.session_contract import SessionRef
+
+    authority._stamp_claim(SessionRef(authority.profile_id, "sid"), live, row)
+# FORK-END quiet-client-events-wire-parity-ref
 
     runner = _gateway_runner()
     runner.config = SimpleNamespace(

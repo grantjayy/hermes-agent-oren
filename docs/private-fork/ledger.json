@@ -756,7 +756,8 @@
         "persistence/sqlite/conversation/sessions.py#quiet-client-events-telegram",
         "tests/contracts/_reference/conversation/messages_reads.py#quiet-client-events-copies",
         "persistence/sqlite/conversation/_store/timeline.py#quiet-client-events-timeline-projection",
-        "persistence/sqlite/conversation/_store/timeline.py#quiet-client-events-timeline-filter"
+        "persistence/sqlite/conversation/_store/timeline.py#quiet-client-events-timeline-filter",
+        "tests/gateway/test_local_tool_turn_wire_parity.py#quiet-client-events-wire-parity-ref"
       ]
     },
     {
@@ -1541,6 +1542,7 @@
     }
   },
   "replacements": {
+    "tests/gateway/test_local_tool_turn_wire_parity.py#quiet-client-events-wire-parity-ref": "    authority._stamp_claim(SimpleNamespace(session_id=\"sid\"), live, row)\n",
     "agent/tool_snapshot.py#provider-tool-deferral-pin-memory": "            _mem.update(reconciled_mem)\n",
     "agent/tool_snapshot.py#provider-tool-deferral-pin-engine": "                _eng &= merged_names\n",
     "session_rules/turns.py#compaction-live-wake-inflight-join-sources": "            and can_fold_user_sources(prev, msg)\n",
@@ -1763,6 +1765,7 @@
     "agent/compaction/assembly.py#compaction-live-wake-inflight-carried-replay": "        if carrier_text.split(_SUMMARY_END_MARKER, 1)[1].strip():\n            # The _force_user_leading layout keeps the live request on the\n            # carrier itself, after the marker. Already actionable.\n            return compressed\n\n        from agent.compaction.attempt import (\n            _append_text_to_content, _request_text_as_typed, _restated_request_text,\n        )\n\n        # Keep any reply pointer: the restated task still needs its disambiguation.\n        if not _restated_request_text(inflight.get(\"content\")):\n            return compressed\n        task_text = _request_text_as_typed(inflight.get(\"content\"))\n"
   },
   "bracket_owners": {
+    "tests/gateway/test_local_tool_turn_wire_parity.py#quiet-client-events-wire-parity-ref": "quiet-client-events",
     "agent/tool_snapshot.py#provider-tool-deferral-pin-memory": "provider-tool-deferral",
     "agent/tool_snapshot.py#provider-tool-deferral-pin-engine": "provider-tool-deferral",
     "agent/tool_snapshot.py#provider-tool-deferral-pin-restore": "provider-tool-deferral",
