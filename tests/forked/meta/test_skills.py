@@ -106,6 +106,8 @@ class _Embeddings:
         # Jev boundary: request bodies, their Authorization headers, the noul each skill name
         # earns (0.0 if unlisted), and outcomes consumed one per request before answering
         # normally (HTTP status, raised transport error, or a malformed 200 reply body).
+        self.sweeps: list[dict] = []
+        self.sweep_outcomes: list[int] = []
         self.jevs: list[dict] = []
         self.jev_authorizations: list[str | None] = []
         self.nouls: dict[str, float] = {}
@@ -150,19 +152,23 @@ def _embedding_recorder(monkeypatch: pytest.MonkeyPatch) -> _Embeddings:
 
     def jev(request: httpx.Request) -> httpx.Response:
         body = json.loads(request.content)
-        state.jevs.append(body)
+        is_check = "skills" in body["state"]
+        (state.jevs if is_check else state.sweeps).append(body)
         state.jev_authorizations.append(request.headers.get("authorization"))
-        outcome = state.jev_outcomes.pop(0) if state.jev_outcomes else None
+        outcomes = state.jev_outcomes if is_check else state.sweep_outcomes
+        outcome = outcomes.pop(0) if outcomes else None
         if isinstance(outcome, Exception):
             raise outcome
         if isinstance(outcome, dict):
             return httpx.Response(200, json=outcome)
         if outcome is not None:
             return httpx.Response(outcome, json={"error": "fixture"})
-        answers = {
-            key: {"type": "noul", "noul": state.nouls.get(skill["name"], 0.0)}
-            for key, skill in body["state"]["skills"].items()
-        }
+        if is_check:
+            names = {key: skill["name"] for key, skill in body["state"]["skills"].items()}
+        else:
+            names = {key: question["instructions"].split('"', 2)[1]
+                     for key, question in body["questions"].items()}
+        answers = {key: {"type": "noul", "noul": state.nouls.get(name, 0.0)} for key, name in names.items()}
         return httpx.Response(200, json={
             "model": body["model"], "answers": answers, "usage": {"input_tokens": 1, "output_tokens": 0},
         })
@@ -474,9 +480,10 @@ def _jev_library(home: Path, monkeypatch: pytest.MonkeyPatch):
     """Six skills a build query matches. charlie's best document is a reference file. Rerank is
     on at its default floor (0.5): foxtrot reranks under it. Jev is off until a test enables it."""
     for name in _JEV_SKILLS:
-        _write_skill(home, name, "BUILD steps.\n", (
-            {"references/deep.md": "BUILD charlie deep notes\n"} if name == "charlie" else None
-        ))
+        if name == "charlie":
+            _write_skill(home, name, "Overview.\n", {"references/deep.md": "BUILD charlie deep notes\n"})
+        else:
+            _write_skill(home, name, "BUILD steps.\n")
     embeddings, query = _ready(home, monkeypatch, refresh=_QUIET_REFRESH)
     # The plugin ships rerank and Jev on. The first recommendation must come from embeddings alone,
     # because the fixture sets no rerank or Jev scores until it returns.
@@ -492,13 +499,10 @@ def _jev_library(home: Path, monkeypatch: pytest.MonkeyPatch):
     return embeddings, query
 
 
-def test_jev_checks_the_top_reranked_skills_and_orders_by_its_answer(
+def test_jev_sweeps_the_catalog_then_checks_and_orders_candidates(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture,
 ) -> None:
-    """With Jev on, the top jev.candidates skills by rerank score go to TypeSafe in one request:
-    the raw current message, the retrieval query as topic, and each skill's best document capped at
-    jev.doc_chars. Skills must clear both the rerank floor and jev.min_score, are ordered by the
-    composite sqrt(relevance x noul) (ties by rerank score), and are capped at semantic.top_k."""
+    """The real hook sends the user's words, screens the catalog, then checks candidate text."""
     from agent.retrieval_query import RetrievalQuery
     from hermes_constants import get_hermes_home
 
@@ -506,67 +510,52 @@ def test_jev_checks_the_top_reranked_skills_and_orders_by_its_answer(
     embeddings, query = _jev_library(home, monkeypatch)
     _set_jev(home, enabled=True, doc_chars=11)
     message = "[ann] earlier channel chatter\n\n[New message]\n" + _BUILD_MESSAGE
-    expanded = RetrievalQuery("session", "turn", 1, message, "build steps for the deploy", "expanded")
+    previous = "I can build the deploy fixture."
+    expanded = RetrievalQuery("session", "turn", 1, message, "obsolete rewrite for the deploy", "expanded")
+    expected = ["foxtrot", "charlie", "delta", "echo"]
 
     before = len(embeddings.requests)
     with caplog.at_level("INFO"):
-        context = _turn(message, retrieval_query=expanded, history=(
-            {"role": "assistant", "content": "I can build the deploy fixture."},
-        ))
-    # alpha fails jev.min_score (0.3 < 0.4); foxtrot fails the rerank floor (0.3 < 0.5).
-    assert _recommended(context) == ["charlie", "delta", "echo", "bravo"]
-    assert "- charlie (score 0.82, semantic): charlie notes" in context.splitlines()
-    assert embeddings.requests[before:] == [["build steps for the deploy"]]
-    [request] = embeddings.jevs
-    assert embeddings.jev_authorizations == ["Bearer fixture-jev"]
-    keys = [f"s{index}" for index in range(len(_JEV_SKILLS))]
-    assert request["model"] == "jev-1.13.0"
-    assert request["state"] == {
-        "message": _BUILD_MESSAGE,
-        "previous_assistant_message": "I can build the deploy fixture.",
-        "conversation_topic": "build steps for the deploy",
-        "skills": {
-            key: {
-                "name": name, "description": f"{name} notes",
-                "matched_file": "references/deep.md" if name == "charlie" else "main skill file",
-                "matched_text": "BUILD charl" if name == "charlie" else "BUILD steps",
-            }
-            for key, name in zip(keys, _JEV_SKILLS)
-        },
-    }
-    assert list(request["questions"]) == keys
-    for key, question in request["questions"].items():
-        assert question["type"] == "noul"
-        instructions = question["instructions"]
-        assert set(instructions["inspect"]) == {
-            f"skills.{key}", "message", "conversation_topic", "previous_assistant_message",
-        }
-        assert f"skills.{key}" in instructions["question"]
-        assert "message" in instructions["question"]
-        assert "previous_assistant_message" in instructions["question"]
-        assert "approval" in instructions["note"].lower()
-        assert "current message overrides" in instructions["note"].lower()
-        assert set(question["criteria"]) == {"true", "false"}
-        assert "action requested now" in question["criteria"]["true"]["what"]
-        assert "rejects" in question["criteria"]["false"]["what"]
+        context = _turn(message, retrieval_query=expanded, history=({"role": "assistant", "content": previous},))
+    # The check is authoritative: foxtrot wins despite its low rerank; alpha and bravo are below the Jev floor.
+    assert _recommended(context) == expected
+    assert "- foxtrot (score 0.99, semantic): foxtrot notes" in context.splitlines()
+    assert embeddings.requests[before:] == [[previous + "\n\n" + _BUILD_MESSAGE, _BUILD_MESSAGE]]
+    assert "obsolete rewrite" not in json.dumps([embeddings.jevs, embeddings.sweeps, embeddings.reranks])
+    [sweep], [check] = embeddings.sweeps, embeddings.jevs
+    assert embeddings.jev_authorizations == ["Bearer fixture-jev", "Bearer fixture-jev"]
+    assert sweep["model"] == check["model"] == "jev-1.16.0"
+    assert sweep["state"]["message"] == check["state"]["message"] == _BUILD_MESSAGE
+    assert sweep["state"]["previous_assistant_message"] == check["state"]["previous_assistant_message"] == previous
+    assert "skills" not in sweep["state"] and len(sweep["questions"]) == len(_JEV_SKILLS)
+    assert {question["instructions"].split('"', 2)[1] for question in sweep["questions"].values()} == set(_JEV_SKILLS)
+    skills = check["state"]["skills"]
+    assert set(check["questions"]) == set(skills)
+    assert [skill["name"] for skill in skills.values()] == ["foxtrot", "charlie", "delta", "echo", "bravo", "alpha"]
+    for key, skill in skills.items():
+        assert skill["skill_text"] == ("Overview.\n" if skill["name"] == "charlie" else "BUILD steps")
+        question = check["questions"][key]
+        assert question["type"] == "noul" and f"skills.{key}" in question["instructions"]
+    charlie = next(skill for skill in skills.values() if skill["name"] == "charlie")
+    assert charlie["matched_reference"] == {"file": "references/deep.md", "text": "BUILD charl"}
     log = _turn_log(caplog)
-    assert "jev=ok" in log and "jev_ms=" in log and "rerank=ok" in log
+    assert all(field in log for field in ("path=jev", "sweep=ok", "jev=ok", "rerank=ok"))
 
-    # skill_query asks about its own query argument, which is also the topic.
-    assert [row["name"] for row in query("build")["semantic"]] == ["charlie", "delta", "echo", "bravo"]
-    assert embeddings.jevs[-1]["state"]["message"] == embeddings.jevs[-1]["state"]["conversation_topic"] == "build"
+    assert [row["name"] for row in query("build")["semantic"]] == expected
+    assert embeddings.jevs[-1]["state"]["message"] == embeddings.sweeps[-1]["state"]["message"] == "build"
 
     _set_semantic(home, top_k=2)
-    assert _recommended(_turn(_BUILD_MESSAGE)) == ["charlie", "delta"]
+    assert _recommended(_turn(_BUILD_MESSAGE)) == ["foxtrot", "charlie"]
     _set_semantic(home)
     _set_jev(home, enabled=True, candidates=2)
-    assert _recommended(_turn(_BUILD_MESSAGE)) == ["bravo"]
-    assert [skill["name"] for skill in embeddings.jevs[-1]["state"]["skills"].values()] == ["alpha", "bravo"]
+    # The indexed pool can still add candidates beyond the two the sweep contributes.
+    assert _recommended(_turn(_BUILD_MESSAGE)) == expected
+    assert {skill["name"] for skill in embeddings.jevs[-1]["state"]["skills"].values()} == set(_JEV_SKILLS)
 
-    # One 429 or 529 is retried inside the budget.
     _set_jev(home, enabled=True)
     for status in (429, 529):
+        embeddings.sweep_outcomes.append(status)
         embeddings.jev_outcomes.append(status)
-        requests = len(embeddings.jevs)
-        assert _recommended(_turn(_BUILD_MESSAGE)) == ["charlie", "delta", "echo", "bravo"]
-        assert len(embeddings.jevs) == requests + 2
+        sweeps, checks = len(embeddings.sweeps), len(embeddings.jevs)
+        assert _recommended(_turn(_BUILD_MESSAGE)) == expected
+        assert (len(embeddings.sweeps), len(embeddings.jevs)) == (sweeps + 2, checks + 2)
