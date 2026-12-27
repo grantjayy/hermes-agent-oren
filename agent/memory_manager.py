@@ -433,40 +433,11 @@ class MemoryManager:
             self._external_prefetch_spill_config = spill_config
             self._has_external = True
 # FORK-BEGIN honcho-prefetch-spill-floor
-            # External memory prefetch is spilled through the generic hook cap like any plugin
-            # hook, and above that cap the payload becomes a 500/500 head+tail preview. An
-            # external memory provider whose recall is character-accounted and ends in a
-            # completeness receipt loses BOTH the recall and the receipt that way, so when the
-            # deployment has expressed NO opinion about the hook cap this lane starts from the
-            # accounted ceiling such a provider already enforces on itself instead of the generic
-            # default. `hooks.output_spill` has no entry in DEFAULT_CONFIG, so a `max_chars` key
-            # present in the loaded config was put there by a real configuration source (user
-            # file or managed scope) and is never a merged default: an explicitly configured cap
-            # is therefore preserved verbatim, including one LOWER than the generic default, and
-            # `enabled`, `directory`, `preview_head` and `preview_tail` are always carried through
-            # untouched. Every other hook lane keeps the configured value, and a provider above
-            # the resulting bound still spills.
-            spill = get_spill_config()
-            # Honor native opt-in without changing the fork's accounted default ceiling.
-            native_spill_enabled = isinstance(memory, dict) and memory.get("prefetch_spill_enabled") is True
-            if native_spill_enabled:
-                spill = spill_config.copy()
-            try:
-                from hermes_cli.config import load_config
-
-                hooks = (load_config() or {}).get("hooks")
-                section = hooks.get("output_spill") if isinstance(hooks, dict) else None
-                configured = isinstance(section, dict) and "max_chars" in section
-            except Exception:
-                # Provenance unreadable: keep the host's own cap rather than assume consent.
-                logger.debug("hook output-spill provenance unreadable", exc_info=True)
-                configured = True
-            if not configured and not native_spill_enabled:
-                # 18000 is the accounted ceiling such a provider's own assembly enforces before
-                # this lane ever sees the payload, not a new budget invented here.
-                accounted_ceiling = 18000
-                spill["max_chars"] = max(int(spill.get("max_chars") or 0), accounted_ceiling)
-            self._external_prefetch_spill_config = spill
+            # The external recall provider accounts for 18,000 characters before the
+            # receipt reaches the prompt. A larger generic hook default must not raise
+            # this lane's bound. An explicit hook cap or the native recall opt-in still wins.
+            if not (isinstance(memory, dict) and memory.get("prefetch_spill_enabled") is True):
+                self._external_prefetch_spill_config = get_spill_config(default_max_chars=18_000)
 # FORK-END honcho-prefetch-spill-floor
 
         self._providers.append(provider)
