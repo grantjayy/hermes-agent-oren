@@ -486,6 +486,14 @@
       "tests": [
         "tests/forked/meta/test_tool_wait_cache_warming.py"
       ]
+    },
+    {
+      "id": "compaction-reply-budget",
+      "outcome": "When compaction folds the previous reply into the summary, the tool rounds of that reply that are put back take at most half of the tokens the compaction freed, and at most half of the room left below the compaction threshold after the summary, the system prompt and the tool schemas. The newest whole rounds come back first, and all gaps in the reply share one budget. The closing answer is exempt from the budget and is put back under the same rules as before; a text-only reply is handled as before. The stored chat a person sees keeps every row. The change follows the open proposal NousResearch/hermes-agent#174191 by YichengQiao for upstream issue NousResearch/hermes-agent#173645. Retire it when the pinned upstream limits how much of the previous reply comes back.",
+      "mode": "core",
+      "tests": [
+        "tests/forked/meta/test_compaction_reply_budget.py"
+      ]
     }
   ]
 }

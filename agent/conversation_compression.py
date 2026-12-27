@@ -4099,6 +4099,9 @@ def compress_context(
         # must not undo the compression it was asked for.
         reinserted_reply = None if verbatim_tail else _ensure_compressed_keeps_last_assistant_reply(
             messages, compressed, session_id=agent.session_id,
+# FORK-BEGIN compaction-reply-budget-call
+            agent=agent, system_message=system_message,
+# FORK-END compaction-reply-budget-call
         )
         if reinserted_reply is not None:
             logger.info(
