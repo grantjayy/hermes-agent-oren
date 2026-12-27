@@ -148,12 +148,16 @@ def test_unpublished_completion_survives_registry_pruning(server, registry, deta
 
     sid, session, _ = detached
     proc = _spawn(registry, session["session_key"], notify_on_complete=True)
-    proc.started_at = time.time() - FINISHED_TTL_SECONDS - 1
+# FORK-BEGIN long-job-completion-wake-aged-unpublished
     proc.mark_exited(0)
     publish = registry._publish_finished
+# FORK-END long-job-completion-wake-aged-unpublished
     seen = []
 
     def prune_mid_publish(s, was_running):
+# FORK-BEGIN long-job-completion-wake-aged-unpublished-exit
+        s.exited_at = time.time() - FINISHED_TTL_SECONDS - 1
+# FORK-END long-job-completion-wake-aged-unpublished-exit
         with registry._lock:
             registry._prune_if_needed()
         seen.append((s.id in registry._finished, server._session_is_reapable(sid, session)))
@@ -215,9 +219,11 @@ def test_queued_notice_survives_registry_pruning(server, registry, detached):
 
     sid, session, _ = detached
     proc = _spawn(registry, session["session_key"], notify_on_complete=True)
-    proc.started_at = time.time() - FINISHED_TTL_SECONDS - 1
+# FORK-BEGIN long-job-completion-wake-aged-queued
     proc.mark_exited(0)
     registry._move_to_finished(proc)
+    proc.exited_at = time.time() - FINISHED_TTL_SECONDS - 1
+# FORK-END long-job-completion-wake-aged-queued
     with registry._lock:
         registry._prune_if_needed()
 

@@ -1,3 +1,6 @@
+# FORK-BEGIN long-job-completion-wake-watcher-size
+# health: allow FILE_LINES -- private fork fences for the completion watcher (requirement long-job-completion-wake); the fork cannot split this upstream file
+# FORK-END long-job-completion-wake-watcher-size
 """Process/completion/update notifications, media delivery and async-delegation delivery for GatewayRunner.
 
 Split out of ``gateway/run.py``; bound onto ``GatewayRunner`` via the MRO.
@@ -86,6 +89,26 @@ def _refusal_retry_at(step: int) -> float:
     return time.monotonic() + jittered_backoff(
         step, base_delay=_WATCH_INJECTION_RETRY_BASE_DELAY,
         max_delay=_COMPLETION_INJECTION_RETRY_MAX_DELAY, jitter_ratio=0.0)
+# FORK-BEGIN long-job-completion-wake-helpers
+
+
+def _watched_process(registry, watcher: dict, last_seen):
+    """The process *watcher* follows, or None when there is nothing left to report. The registry can drop a
+    finished job between two polls (retention, capacity); the one last seen then still holds its result.
+    ``exited_at`` tells it from a recovered job that is gone with no collected exit, which gets no completion."""
+    session = registry.get(watcher["session_id"])
+    if session is None and last_seen is not None and last_seen.exited_at:
+        return last_seen
+    if session is None and watcher.get("notify_on_complete"):
+        logger.warning("Process watcher: %s left the registry with no recorded exit; no completion notice",
+                       watcher["session_id"])
+    return session
+
+
+def _result_was_read(registry, session_id: str, session) -> bool:
+    """Whether the agent read the result through wait/log; pruning moves that mark from the registry to the session."""
+    return registry.is_completion_consumed(session_id) or getattr(session, "_read_before_eviction", False)
+# FORK-END long-job-completion-wake-helpers
 
 # Durable async-delegation claim transitions: kind -> (agent.subagents.background function, failure log).
 _DURABLE_CLAIM_OPS = {
@@ -1900,11 +1923,16 @@ class GatewayNotificationsMixin(GatewayUpdateNotificationsMixin, GatewayNotifica
         last_output_len = 0
         completion_attempts = 0
         retry_interval = interval
+# FORK-BEGIN long-job-completion-wake-last-seen-start
+        last_seen = None
+# FORK-END long-job-completion-wake-last-seen-start
         while True:
             await asyncio.sleep(retry_interval)
-            session = process_registry.get(session_id)
+# FORK-BEGIN long-job-completion-wake-last-seen
+            session = last_seen = _watched_process(process_registry, watcher, last_seen)
             if session is None:
                 break
+# FORK-END long-job-completion-wake-last-seen
             surface = should_surface_notification({
                 "owner_task_id": getattr(session, "owner_task_id", ""),
                 "task_id": getattr(session, "task_id", ""),
@@ -1927,7 +1955,9 @@ class GatewayNotificationsMixin(GatewayUpdateNotificationsMixin, GatewayNotifica
             if session.exited:
                 # Agent-notify: inject a synthetic message unless the agent already consumed the result via
                 # wait/log (poll() is read-only and deliberately does NOT mark consumed).
-                if agent_notify and not process_registry.is_completion_consumed(session_id):
+# FORK-BEGIN long-job-completion-wake-unread
+                if agent_notify and not _result_was_read(process_registry, session_id, session):
+# FORK-END long-job-completion-wake-unread
                     completion_evt = self._build_process_completion_event(watcher, session, session_id)
                     synth_text = format_process_notification(completion_evt)
                     if not synth_text:
@@ -1975,7 +2005,9 @@ class GatewayNotificationsMixin(GatewayUpdateNotificationsMixin, GatewayNotifica
                     )
                 # Text-only notification; skip when already consumed via wait/log (the agent_notify branch
                 # FALLS THROUGH here, hence the re-check).
-                if process_registry.is_completion_consumed(session_id):
+# FORK-BEGIN long-job-completion-wake-unread-plain
+                if _result_was_read(process_registry, session_id, session):
+# FORK-END long-job-completion-wake-unread-plain
                     logger.debug(
                         "Process watcher: completion for %s already consumed "
                         "via wait/log — skipping raw notification (#65379)", session_id,

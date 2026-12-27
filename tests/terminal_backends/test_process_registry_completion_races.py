@@ -481,8 +481,10 @@ def test_bulk_cleanup_does_not_count_a_failed_scope_stop_and_retries_it(monkeypa
 def _failed_scope_stop(registry, monkeypatch, stops) -> ProcessSession:
     """A long-running session whose root just exited and whose scope stop then failed."""
     session = _scoped_session(registry, monkeypatch, "proc_pending_scope", stops)
-    session.started_at -= module.FINISHED_TTL_SECONDS + 1
+# FORK-BEGIN long-job-completion-wake-aged-scope-stop
     registry._finish_exited(session, 0)
+    session.exited_at -= module.FINISHED_TTL_SECONDS + 1
+# FORK-END long-job-completion-wake-aged-scope-stop
     assert "scope_stop_failed" in registry.kill_process(session.id)
     return session
 
