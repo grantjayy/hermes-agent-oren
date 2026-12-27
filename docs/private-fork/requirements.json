@@ -502,6 +502,14 @@
       "tests": [
         "tests/forked/meta/test_x_search_parallel.py"
       ]
+    },
+    {
+      "id": "long-job-completion-wake",
+      "outcome": "A background job that was started with notify_on_complete wakes its gateway conversation once when it ends, however long it ran. A finished job stays in the process registry for the retention time counted from its end, not from its start, and the gateway's completion watcher still delivers the result when the registry dropped the finished job between two polls. A result that the agent already read is not delivered again. A recovered job whose exit nobody collected still gets no completion notice; a warning names it. Retire when the pinned upstream counts retention from the end of a job and its watcher keeps a dropped job's completion.",
+      "mode": "core",
+      "tests": [
+        "tests/forked/meta/test_long_job_completion_wake.py"
+      ]
     }
   ]
 }
