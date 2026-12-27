@@ -1058,6 +1058,21 @@
         "agent/prompt_cache_lifecycle/warmer.py#tool-wait-cache-warming-known",
         "agent/prompt_cache_lifecycle/warmer.py#tool-wait-cache-warming-price"
       ]
+    },
+    {
+      "id": "compaction-reply-budget",
+      "status": "implemented",
+      "paths": [
+        "tests/forked/meta/test_compaction_reply_budget.py"
+      ],
+      "brackets": [
+        "agent/conversation_compression_reply_anchor.py#compaction-reply-budget-import",
+        "agent/conversation_compression_reply_anchor.py#compaction-reply-budget",
+        "agent/conversation_compression_reply_anchor.py#compaction-reply-budget-arguments",
+        "agent/conversation_compression_reply_anchor.py#compaction-reply-budget-floor",
+        "agent/conversation_compression_reply_anchor.py#compaction-reply-budget-apply",
+        "agent/conversation_compression.py#compaction-reply-budget-call"
+      ]
     }
   ],
   "files": {
@@ -1161,7 +1176,8 @@
     "tests/forked/meta/test_messages_only_page.py": "messages-only-page",
     "persistence/sqlite/conversation/_store/transcript_outline.py": "messages-only-page",
     "tests/contracts/conversation/test_transcript_outline_contract.py": "messages-only-page",
-    "tests/forked/meta/test_tool_wait_cache_warming.py": "tool-wait-cache-warming"
+    "tests/forked/meta/test_tool_wait_cache_warming.py": "tool-wait-cache-warming",
+    "tests/forked/meta/test_compaction_reply_budget.py": "compaction-reply-budget"
   },
   "deletions": {},
   "external": {
@@ -2139,6 +2155,11 @@
     "agent/prompt_cache_lifecycle/warmer.py#tool-wait-cache-warming-header": "tool-wait-cache-warming",
     "agent/prompt_cache_lifecycle/warmer.py#tool-wait-cache-warming-known": "tool-wait-cache-warming",
     "agent/prompt_cache_lifecycle/warmer.py#tool-wait-cache-warming-price": "tool-wait-cache-warming",
-    "agent/prompt_cache_lifecycle/warmer.py#tool-wait-cache-warming-miss": "tool-wait-cache-warming"
+    "agent/prompt_cache_lifecycle/warmer.py#tool-wait-cache-warming-miss": "tool-wait-cache-warming",
+    "agent/conversation_compression_reply_anchor.py#compaction-reply-budget-import": "compaction-reply-budget",
+    "agent/conversation_compression_reply_anchor.py#compaction-reply-budget-arguments": "compaction-reply-budget",
+    "agent/conversation_compression_reply_anchor.py#compaction-reply-budget-floor": "compaction-reply-budget",
+    "agent/conversation_compression_reply_anchor.py#compaction-reply-budget-apply": "compaction-reply-budget",
+    "agent/conversation_compression.py#compaction-reply-budget-call": "compaction-reply-budget"
   }
 }

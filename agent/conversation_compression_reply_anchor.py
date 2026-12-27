@@ -20,6 +20,9 @@ from session_rules.turns import (
     tool_result_id_variants,
 )
 from agent.model_metadata import estimate_messages_tokens_rough
+# FORK-BEGIN compaction-reply-budget-import
+from agent.model_metadata import estimate_request_tokens_rough, message_token_weights
+# FORK-END compaction-reply-budget-import
 
 logger = logging.getLogger(__name__)
 
@@ -251,8 +254,49 @@ def _insert_missing_reply_slice(
     return []
 
 
+# FORK-BEGIN compaction-reply-budget
+def _reply_replay_floor(
+    messages: list, compressed: list, missing_runs: list[tuple[int, int]], span_end: int, rough_in: int,
+    *, agent: Any, system_message: str,
+) -> int:
+    """Limit replay of folded tool rounds to half the available savings.
+
+    Charge only missing rows, newest first, across all gaps in the previous reply. Its final
+    answer still gets the ordinary shrink guard even if it alone exceeds this budget. The slice
+    validator picks the next complete assistant/tool group at or beyond the floor.
+    """
+    # Preflight can run before the follow-up calls any tools. Look at what would be
+    # restored, since the compressor may have deliberately split a large tool turn.
+    if not any(
+        isinstance(messages[i], dict) and messages[i].get("tool_calls")
+        for start, end in missing_runs for i in range(start, end)
+    ):
+        return 0
+    # An over-threshold input can save half its excess and still trigger another compaction.
+    # Spend at most half the space left before the trigger, including the current prompt and schemas.
+    ceiling = rough_in
+    threshold = getattr(agent.context_compressor, "threshold_tokens", None) if agent is not None else None
+    if isinstance(threshold, int) and threshold > 0:
+        overhead = estimate_request_tokens_rough(
+            [], system_prompt=agent._cached_system_prompt or system_message, tools=agent.tools or None,
+        )
+        ceiling = min(ceiling, threshold - overhead)
+    remaining = (ceiling - estimate_messages_tokens_rough(compressed)) // 2
+    for start, end in reversed(missing_runs):
+        weights = list(message_token_weights(messages[start:end]))
+        for index in range(end - 1, start - 1, -1):
+            remaining -= weights[index - start]
+            if remaining < 0:
+                return min(index + 1, span_end)
+    return 0
+
+
+# FORK-END compaction-reply-budget
 def _ensure_compressed_keeps_last_assistant_reply(
     original_messages: list, compressed: list, *, session_id: Optional[str] = None,
+# FORK-BEGIN compaction-reply-budget-arguments
+    agent: Any = None, system_message: str = "",
+# FORK-END compaction-reply-budget-arguments
 ) -> Optional[list[dict]]:
     """Keep all visible rows of the latest delivered assistant reply live across compaction (#118900, #166356).
 
@@ -312,8 +356,18 @@ def _ensure_compressed_keeps_last_assistant_reply(
         return None
 
     rough_in = estimate_messages_tokens_rough(original_messages)
+# FORK-BEGIN compaction-reply-budget-floor
+    floor = _reply_replay_floor(
+        original_messages, compressed, missing_runs, span_end, rough_in, agent=agent, system_message=system_message,
+    )
+# FORK-END compaction-reply-budget-floor
     reinserted: list[dict] = []
     for run_start, run_end in reversed(missing_runs):
+# FORK-BEGIN compaction-reply-budget-apply
+        if run_end <= floor:
+            break
+        run_start = max(run_start, floor)
+# FORK-END compaction-reply-budget-apply
         added = _insert_missing_reply_slice(
             original_messages, compressed, run_start, run_end,
             reused_ids=reused_ids, rough_in=rough_in, session_id=session_id, min_pos=region_start,
