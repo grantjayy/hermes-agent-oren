@@ -65,6 +65,31 @@ async def _discord(tmp_path, monkeypatch):
                            live=authority.sessions[owner])
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize('same_audience', [False, True])
+async def test_a_private_process_result_never_folds_into_a_public_turn(tmp_path, monkeypatch, same_audience):
+    from gateway.session_private_reply import result_asker
+
+    s = await _discord(tmp_path, monkeypatch)
+    try:
+        first = dict(s.evt('proc_private'), private_to='42')
+        second = dict(s.evt('proc_followup'), private_to='42') if same_audience else s.evt('proc_followup')
+        assert await s.runner._inject_watch_notification('first result', first) is True
+        assert await s.runner._inject_watch_notification('second result', second) is True
+        queued = [row for row in _automation(s.queued()) if row.status == 'queued']
+        if same_audience:
+            [row] = queued
+            assert result_asker(row.payload) == '42'
+            assert 'first result' in row.payload['text'] and 'second result' in row.payload['text']
+        else:
+            assert [(result_asker(row.payload), 'first result' in row.payload['text']) for row in queued] == [
+                ('42', True), ('', False),
+            ]
+            assert 'second result' in queued[1].payload['text']
+    finally:
+        s.authority.persistence.close()
+
+
 @pytest.fixture
 def board(tmp_path, monkeypatch):
     from hermes_cli import kanban_db as kb
@@ -384,7 +409,7 @@ async def test_the_paging_line_never_skips_an_unlisted_result(tmp_path, monkeypa
 
 @pytest.mark.asyncio
 async def test_the_batch_budget_prices_the_next_request_below_the_compaction_trigger(tmp_path, monkeypatch):
-    from agent.usage_anchor import USAGE_ANCHOR_MODEL_CONFIG_KEY, capture_usage_anchor
+    from agent.compaction.context_accounting import USAGE_ANCHOR_MODEL_CONFIG_KEY, capture_usage_anchor
     from gateway import completion_batches
     from gateway import run as gateway_run
     from tools.results import budget_for_context_window

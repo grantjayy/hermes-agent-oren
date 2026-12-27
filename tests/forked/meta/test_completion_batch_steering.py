@@ -606,7 +606,8 @@ def test_every_compaction_after_taken_results_restates_the_turns_own_request(liv
     handoff, as it does without the row, also when a compaction folds its summary into the results row."""
     from agent.context_compressor import _INFLIGHT_TASK_REPLAY_HEADER, _SUMMARY_END_MARKER, SUMMARY_PREFIX
     from agent.turn_iteration_prep import prepare_iteration
-    from agent.turn_preflight import compress_after_tool_results
+    from agent.compaction.turn.preflight_flow import TurnCompactionGuard
+    from agent.compaction.turn.preflight_flow import compress_after_tool_results
     from persistence.conversation.messages import NewMessage
     from tests.forked.meta.test_compaction_live_wake_inflight import (
         HUMAN_ASK, LIVE_WAKE, _after_handoff, _over_the_threshold, _report_usage, _request, _stamped, _text, _wake)
@@ -618,13 +619,14 @@ def test_every_compaction_after_taken_results_restates_the_turns_own_request(liv
     agent._persist_user_message_idx = len(history)
     messages = [*history, *_stamped([row])]
     conversation_history, idx, folded = history, len(history), []
+    guard = TurnCompactionGuard()
     for n in range(3):
         rounds = _over_the_threshold(agent, messages, start=200 + 400 * n, saves=(n == 0))
         if n == 0 and taken:
             rounds = [*rounds[:-2], *_stamped([_taken_row()]), *rounds[-2:]]
         _report_usage(agent, [*messages, *rounds[:-2]])
         verdict = compress_after_tool_results(
-            agent, messages=[*messages, *rounds], system_message='', user_message=request, active_system_prompt='',
+            agent, turn_compaction_guard=guard, messages=[*messages, *rounds], system_message='', user_message=request, active_system_prompt='',
             conversation_history=conversation_history, compression_attempts=0, max_compression_attempts=3,
             effective_task_id='sid', final_response=None, turn_exit_reason=None, current_turn_user_idx=idx)
         rows = verdict.messages

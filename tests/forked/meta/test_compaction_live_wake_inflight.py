@@ -29,15 +29,16 @@ from agent.context_compressor import (
 from agent.conversation_compression import (
     _ensure_compressed_has_user_turn, _fold_todo_snapshot, finalize_context_engine_compression_notification,
 )
-from agent.conversation_compression_manual import compress_now, parse_compress_args
-from agent.conversation_compression_scaffolding import is_user_role_scaffolding
+from agent.compaction.conversation_compression_manual import compress_now, parse_compress_args
+from agent.compaction._scaffolding import is_user_role_scaffolding
 from agent.message_metadata import MERGED_TURN_PREFIX, stamp_message_timestamp, stamp_message_uid
 from agent.prompt_builder import steer_user_row
 from agent.turn_context import _preflight_request_tokens
-from agent.turn_context_compaction import run_turn_start_compaction
+from agent.compaction.turn.preflight_flow import run_turn_start_compaction
 from agent.turn_empty_response import _notification_turn_without_tool_round
 from agent.turn_iteration_prep import prepare_iteration
-from agent.turn_preflight import compress_after_tool_results
+from agent.compaction.turn.preflight_flow import TurnCompactionGuard
+from agent.compaction.turn.preflight_flow import compress_after_tool_results
 from agent.turn_request_assembly import assemble_api_request
 from gateway.config import Platform
 from gateway.response_filters import display_kind_for_event
@@ -500,7 +501,7 @@ def _wake_turn(agent, db, history: list[dict[str, Any]], wake: dict[str, Any]):
     rounds = _work(18, 200)
     _report_usage(agent, [*first.messages, *rounds[:-2]])
     after = compress_after_tool_results(
-        agent, messages=[*first.messages, *rounds], system_message="", user_message=wake["content"],
+        agent, turn_compaction_guard=TurnCompactionGuard(), messages=[*first.messages, *rounds], system_message="", user_message=wake["content"],
         active_system_prompt="", conversation_history=start.conversation_history, compression_attempts=0,
         max_compression_attempts=3, effective_task_id="sid", final_response=None, turn_exit_reason=None,
         current_turn_user_idx=first.current_turn_user_idx)
@@ -562,7 +563,7 @@ def _answered_then_compacted_twice(db, agent, wake: dict[str, Any]) -> list[dict
     rows = _stamped([*history, wake, *_tool_pairs(160)])
     _report_usage(agent, rows[:-2])
     worked = compress_after_tool_results(
-        agent, messages=rows, system_message="", user_message=wake["content"], active_system_prompt="",
+        agent, turn_compaction_guard=TurnCompactionGuard(), messages=rows, system_message="", user_message=wake["content"], active_system_prompt="",
         conversation_history=history, compression_attempts=0, max_compression_attempts=3, effective_task_id="sid",
         final_response=None, turn_exit_reason=None, current_turn_user_idx=len(history))
     assert worked.compression_attempts == 1
@@ -903,8 +904,9 @@ def _next_task_through_two_commits(db, agent, monkeypatch, follow: str, load: st
     # None means the commit could not name a held row and archived by the watermark instead.
     monkeypatch.setattr(coverage, "_proved_coverage", recorded)
 
+    guard = TurnCompactionGuard()
     after = compress_after_tool_results(
-        agent, messages=worked, system_message="", user_message=text, active_system_prompt="",
+        agent, turn_compaction_guard=guard, messages=worked, system_message="", user_message=text, active_system_prompt="",
         conversation_history=turn.conversation_history, compression_attempts=0, max_compression_attempts=3,
         effective_task_id="sid", final_response=None, turn_exit_reason=None,
         current_turn_user_idx=ready.current_turn_user_idx)
@@ -960,7 +962,7 @@ def _next_task_through_two_commits(db, agent, monkeypatch, follow: str, load: st
         assert agent._flush_messages_to_session_db(again[:-1], previous.conversation_history) is not False
         _report_usage(agent, again[:-2])
         last = compress_after_tool_results(
-            agent, messages=again, system_message="", user_message=text, active_system_prompt="",
+            agent, turn_compaction_guard=guard, messages=again, system_message="", user_message=text, active_system_prompt="",
             conversation_history=previous.conversation_history, compression_attempts=previous.compression_attempts,
             max_compression_attempts=3, effective_task_id="sid", final_response=None, turn_exit_reason=None,
             current_turn_user_idx=ready.current_turn_user_idx)
@@ -1004,7 +1006,7 @@ def test_quoted_list_heading_keeps_the_question_and_the_list(live_agent, load, s
     _report_usage(agent, worked[:-2])
 
     after = compress_after_tool_results(
-        agent, messages=worked, system_message="", user_message=text, active_system_prompt="",
+        agent, turn_compaction_guard=TurnCompactionGuard(), messages=worked, system_message="", user_message=text, active_system_prompt="",
         conversation_history=turn.conversation_history, compression_attempts=0, max_compression_attempts=3,
         effective_task_id="sid", final_response=None, turn_exit_reason=None,
         current_turn_user_idx=ready.current_turn_user_idx)

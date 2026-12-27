@@ -32,14 +32,17 @@ from tools.registry import registry, tool_error
 from hermes_time import get_timezone_name
 from tools.code_execution_env import _child_cwd_ladder, _resolve_child_cwd, _resolve_child_python
 from tools.code_execution_rpc import (
-    RpcLog, _execute_checked, _private_dirs_cmd, _remote_write, _rpc_poll_loop, tool_errors_since,
+    RpcLog, _execute_checked, _private_dirs_cmd, _remote_write, _rpc_poll_loop, in_flight_fields,
+    tool_errors_since,
 )
 # FORK-BEGIN code-mode-bridge-import
 from collections.abc import Callable
 
 from tools import calls as tool_calls
 # FORK-END code-mode-bridge-import
+from agent.redaction.cut import clean_cut
 from tools.results import head_tail_split, truncation_notice
+from tools.code_output_advice import saved_output_advice
 
 logger = logging.getLogger(__name__)
 
@@ -85,8 +88,8 @@ def _truncate_stdout_text(stdout_text: str, env: Any = None) -> tuple[str, dict[
     if spill_path:
         metadata["stdout_spill_path"] = spill_path
         metadata["warning"] = ("execute_code stdout was truncated (head/tail shown); the "
-                               f"script did run. FULL output saved to {spill_path} — page it "
-                               f'with read_file(path="{spill_path}", offset=...) instead of re-running.')
+                               f"script did run. FULL output saved to {spill_path} — "
+                               + saved_output_advice(spill_path, stdout_text))
     return text, metadata
 
 
@@ -105,7 +108,9 @@ def _spill_full_stdout(stdout_text: str, env: Any = None) -> Optional[str]:
         from utils.spill_safety import ensure_spill_dir, write_text_exclusive
         from tools.results import _persist_hosted
         if len(stdout_text) > MAX_SPILLED_STDOUT_BYTES:
-            stdout_text = (stdout_text[:MAX_SPILLED_STDOUT_BYTES]
+            from agent.redact import redact_code_output  # health: allow PLC0415 -- as on main: not loaded with this module
+            end = clean_cut(stdout_text, MAX_SPILLED_STDOUT_BYTES, redact_code_output, keep="head")
+            stdout_text = (stdout_text[:end]
                            + f"\n\n[... spill capped at {MAX_SPILLED_STDOUT_BYTES:,} bytes ...]")
         stdout_text = _sanitize_output_text(stdout_text)
         digest = hashlib.sha256(stdout_text.encode("utf-8", errors="replace")).hexdigest()[:12]
@@ -615,6 +620,7 @@ def _finish_remote_kernel_result(kernel_result: dict[str, Any], *,
                             kernel=kernel_result.get("kernel", {"remote": True}), env=env)
     if kernel_result.get("tool_errors"):
         result["tool_errors"] = kernel_result["tool_errors"]
+    result.update(kernel_result.get("in_flight") or {})
     if result["status"] == "timeout":
         _apply_timeout(result, f"Cell timed out after {timeout}s; the remote session kernel was "
                                "killed and its state was lost. The next call starts fresh.")
@@ -731,6 +737,7 @@ def _run_remote_per_call(env, env_type: str, code: str, effective_task_id: str,
     except Exception as exc:
         return _remote_failure(exc, exec_start, tool_call_counter[0])
     finally:
+        in_flight = in_flight_fields(tool_call_log)
         stop_event.set()
         if rpc_thread is not None:
             rpc_thread.join(timeout=5)
@@ -743,6 +750,8 @@ def _run_remote_per_call(env, env_type: str, code: str, effective_task_id: str,
     tool_errors = tool_errors_since(tool_call_log)
     if tool_errors:
         result["tool_errors"] = tool_errors
+    if status != "success" or exit_code != 0:
+        result.update(in_flight or in_flight_fields(tool_call_log))
     if status == "timeout":
         _apply_timeout(result, f"Script timed out after {timeout}s and was killed.")
         logger.warning("execute_code (remote) timed out after %ss (limit %ss) with %d tool calls",

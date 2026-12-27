@@ -205,7 +205,7 @@ def _room(agent, messages):
     if type(threshold) is not int or threshold <= 0 or type(context_length) is not int or context_length <= 0:
         return None
     from agent.model_metadata import CHARS_PER_TOKEN, estimate_request_tokens_rough
-    from agent.usage_anchor import anchored_context_tokens
+    from agent.compaction.context_accounting import anchored_context_tokens
     from tools.results import budget_for_context_window
     used = anchored_context_tokens(messages, getattr(agent, '_usage_anchor', None))
     if used is None:
@@ -302,7 +302,10 @@ async def _eligible(authority, ref, live, record, row, claim_payload):
     speaks as the running turn's sender (on a shared route another sender's results run as their own turn)."""
     from gateway.completion_batches import _claimable
     from gateway.session_automation import check_local_automation
+    from gateway.session_private_reply import result_asker
     from session_rules.automation import automation_descriptor
+    if result_asker(row['payload']) or result_asker(claim_payload):
+        return False
     descriptor = automation_descriptor(row['payload'])
     carried = set(descriptor.get('carried') or ())
     if all(member['identity'] in carried for member in descriptor['batch']):

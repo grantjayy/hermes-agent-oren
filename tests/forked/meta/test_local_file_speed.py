@@ -2814,11 +2814,11 @@ def _is_rg_argv(argv: object) -> bool:
     shared stdlib module, so every spawn in the process arrives at the wrapper; only the
     native lane's own children are in scope here.
     """
-    return (
-        isinstance(argv, (list, tuple))
-        and bool(argv)
-        and os.path.basename(str(argv[0])).startswith("rg")
-    )
+    if not isinstance(argv, (list, tuple)) or not argv:
+        return False
+    # The native POSIX launcher may lower ripgrep's priority with an exec-in-place prefix.
+    command = argv[3:] if os.path.basename(str(argv[0])) == "nice" and len(argv) >= 4 and argv[1] == "-n" else argv
+    return bool(command) and os.path.basename(str(command[0])).startswith("rg")
 
 
 def _rg_spawns(recorded: list[tuple[object, subprocess.Popen]]) -> list[subprocess.Popen]:

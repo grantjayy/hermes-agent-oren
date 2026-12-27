@@ -42,7 +42,7 @@ from functools import partial
 from gateway.response_filters import (
     MACHINERY_DISPLAY_KINDS, PRODUCER_NOTICE_DISPLAY_KINDS, is_intentional_silence_response,
 )
-from gateway.session_automation import _identity_origin, admission_display
+from gateway.session_automation import _identity_origin
 from gateway.session_local_recovery import stored_transcript_target
 from gateway.session_persistence import authority_persistence
 from hermes_cli.config import InvalidUserConfigError
@@ -187,11 +187,11 @@ def _internal_admission(payload) -> bool:
     return _identity_origin(descriptor) is not None or _watcher_identity(descriptor.get('identity'))
 
 
-def start_display(home, payload):
+def start_display(home, row, card):
     """The claim's ``message.start`` card (``admission_display``). An internal event the profile hides keeps
     its card, kind ``hidden``: a viewer that did not submit the turn (the classic CLI) still adopts and runs
     it by that card, and paints no header for it."""
-    card = admission_display(payload)
+    payload = row.get("payload") or {}
     if card and _internal_admission(payload) and lenient_hides(home):
         return {**card, 'display_kind': HIDDEN}
     return card

@@ -176,6 +176,22 @@ def test_deferred_calls_reach_their_own_handlers(deferred):
     assert [(c[0], c[1]) for c in provider.calls] == [("stub_memory_search", {"query": "y"})]
 
 
+def test_a_resumed_session_routes_the_deferred_catalog_to_its_current_owners(deferred):
+    from agent.tool_snapshot import restore_agent_tool_prefix, tool_pin_version
+
+    agent, engine, provider = deferred
+    pinned_tools = list(reversed(agent.tools))
+    saved = {"version": tool_pin_version(), "tools": pinned_tools,
+             "memory_provider_tool_names": ["stub_memory_search"]}
+    restore_agent_tool_prefix(agent, saved)
+
+    assert agent.tools == pinned_tools and not set(DEFERRED) & _names(agent.tools)
+    _run(agent, _bridge_call("stub_memory_search", {"query": "memory"}))
+    _run(agent, _bridge_call("stub_recall", {"query": "context"}))
+    assert [(call[0], call[1]) for call in provider.calls] == [("stub_memory_search", {"query": "memory"})]
+    assert [(call[0], call[1]) for call in engine.calls] == [("stub_recall", {"query": "context"})]
+
+
 def test_bridge_searches_describes_and_validates_deferred_tools(deferred):
     agent, engine, _ = deferred
     search, describe = _run(agent, _call("tool_search", {"queries": ["stub"]}, "s1"),

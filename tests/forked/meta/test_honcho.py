@@ -171,12 +171,8 @@ SPILL_MARK = "accounted-fixture memory prefetch output truncated"
 def test_unconfigured_deployment_keeps_the_accounted_recall_whole(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """No `hooks.output_spill` opinion: the lane starts from the accounted 18000 ceiling, so a
-    payload above the generic 10000 default arrives byte-identical with its terminal receipt."""
-    from agent.hook_output_spill import DEFAULT_MAX_CHARS
-
+    """With no configured hook cap, recall inside its accounted ceiling arrives with its receipt."""
     payload = accounted_payload(17_000)
-    assert len(payload) > DEFAULT_MAX_CHARS
     delivered = lane_prefetch(tmp_path / "default", monkeypatch, NO_HOOK_OPINION, payload)
     assert delivered == payload
     assert delivered.endswith(RECEIPT)
@@ -276,7 +272,7 @@ def test_generic_hook_output_spill_keeps_the_native_default(
     config = get_spill_config()
     assert config["max_chars"] == DEFAULT_MAX_CHARS
     assert config["enabled"] is True
-    hook_context = "plugin hook context " * 800
-    assert len(hook_context) > DEFAULT_MAX_CHARS
-    assert "hook output truncated" in spill_if_oversized(
-        hook_context, session_id="lane", source="hook", config=config)
+    hook_context = "x" * (DEFAULT_MAX_CHARS + 1)
+    delivered = spill_if_oversized(hook_context, session_id="lane", source="hook", config=config)
+    assert "[hook truncated" in delivered and "full content saved to" in delivered
+    assert len(delivered) < len(hook_context)

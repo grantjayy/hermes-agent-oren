@@ -9,7 +9,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from agent.conversation_compression_reply_anchor import _ensure_compressed_keeps_last_assistant_reply
+from agent.compaction.transcript_anchors import _ensure_compressed_keeps_last_assistant_reply
 from agent.model_metadata import estimate_messages_tokens_rough as cost
 from agent.model_metadata import estimate_request_tokens_rough
 from persistence.conversation.messages import ConversationRequest, TranscriptView

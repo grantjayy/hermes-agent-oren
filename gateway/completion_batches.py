@@ -178,9 +178,12 @@ def compatible(authority, entry, tail, event):
     the same producer, category and card."""
     from gateway.session_automation import _route_owner, wake_route_envelope
     from gateway.session_detached import detached_route_of
+    from gateway.session_private_reply import result_asker
     from session_rules.automation import automation_descriptor as _descriptor
     live = authority.sessions.get(_route_owner(authority, entry))
     if live is not None and tail.request_id in live.held_requests:
+        return False
+    if result_asker(tail.payload) != (event.metadata.get('private_to') or ''):
         return False
     descriptor = _descriptor(tail.payload)
     if (BATCH_KEY not in event.metadata or _producer(tail.request_id) not in BATCH_PRODUCERS
@@ -1162,7 +1165,7 @@ def _request_tokens(runner, session_entry, session_key, history):
     it: the provider's last reading (its prompt and reply) plus every message since (``usage_anchor``),
     else the system prompt and tools (the live agent's, or the frozen prompt and tools pin the session row
     keeps) with the history. ``(None, 'unpriced')`` when neither a reading nor the prompt is known."""
-    from agent.usage_anchor import persisted_anchor_tokens
+    from agent.compaction.context_accounting import persisted_anchor_tokens
     store = getattr(runner, 'persistence', None)
     anchored = persisted_anchor_tokens(store, session_entry.session_id, history, persistence=store)
     if anchored is not None:
@@ -1292,7 +1295,7 @@ def _sent_tokens(text, images=(), image_cost=0):
     *images*, the content list ``build_native_content_parts`` makes of it instead (the stripped text, one
     ``[Image attached at: <path>]`` hint line per image, then one part per image), each image at *image_cost*.
     The text always holds the claim's results, so the builder's default caption never applies."""
-    from agent.image_token_cost import image_cost_context
+    from agent.compaction.context_accounting import image_cost_context
     from agent.model_metadata import estimate_messages_tokens_rough
     content = text
     if images:
@@ -1333,7 +1336,7 @@ async def _sent_pricer(runner, source, session_key):
     media = getattr(persistent, 'native_media', None) or None
     if not images and not media:
         return _sent_tokens
-    from agent.image_token_cost import learned_image_token_cost
+    from agent.compaction.context_accounting import learned_image_token_cost
     hs = await runner._hmwa_hygiene_settings(source, session_key)
     image_cost = learned_image_token_cost(hs.model, hs.base_url)
     if not media:
@@ -1346,7 +1349,7 @@ def _media_tokens(runner, images, media, image_cost, text):
     """The turn's user message with native clips as the run sends it and the agent's preflight prices it: the content
     ``native_media_content`` composes of *text* (the clips' hint lines, their audio at its duration and their sampled
     frames, *images* and the path note of a clip that could not be prepared), each image or frame at *image_cost*."""
-    from agent.image_token_cost import image_cost_context
+    from agent.compaction.context_accounting import image_cost_context
     from agent.model_metadata import estimate_messages_tokens_rough
     from gateway.run_inbound_native_media import native_media_content
     content, _skipped, _failure = native_media_content(runner, text, list(images), media)

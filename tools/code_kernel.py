@@ -48,11 +48,16 @@ from agent import deadline as agent_deadline
 from gateway import command_scope
 # FORK-END agent-command-memory-limit-kernel-import
 from agent.delegation_context import current_delegation_id, is_delegated_child_context
-from tools.code_execution_rpc import RpcLog, dispatch_sandbox_call
+from agent.redaction.cut import CONTEXT_CHARS, seal
+from hermes_cli._subprocess_compat import agent_job_prefix
+from tools.code_execution_rpc import RpcLog, dispatch_sandbox_call, in_flight_fields, tool_errors_since
 # FORK-BEGIN code-mode-bridge-turn-end-import
 from tools.code_execution_rpc import CellTurnEnd, bound_cell_turn_end, call_abandonment
 # FORK-END code-mode-bridge-turn-end-import
 from tools.context import prompt_callback_accessors
+from tools.results import truncation_notice
+from tools.code_output_advice import saved_output_advice
+from tools.clean_truncation import capped_spill, captured_stream
 from tools.terminal_tool_result import _cwd_fallback_note
 
 logger = logging.getLogger(__name__)
@@ -76,6 +81,10 @@ _RUNNER_SPILL_CHARS = 5_000_000
 # name is a swapped-in file, not our spill. A char-count bound here would refuse genuine
 # multibyte (CJK, accented) spills and drop them to the clipped-head fallback.
 _CELL_SPILL_READ_CAP = 4 * _RUNNER_SPILL_CHARS + 4096
+
+# The reply and raw stderr arrive through two pipes. How long a settled cell waits for the rest of its
+# stderr: only a kernel that lost its stderr pipe, or died with a child still holding it, takes this long.
+_STDERR_END_WAIT_S = 2.0
 
 # Shared by both generated runners (which define _CAPTURE_LIMIT first): exec one request in the
 # persistent GLOBALS namespace, build the payload. `__name__` is `__main__` as on the per-call path.
@@ -141,6 +150,10 @@ def _move_to_terminal_cwd(new_cwd):
 
 def _clip(text):
     return (text, False) if len(text) <= _CAPTURE_LIMIT else (text[:_CAPTURE_LIMIT], True)
+
+
+def _after_clip(text):
+    return text[_CAPTURE_LIMIT:_CAPTURE_LIMIT + 8192]
 
 
 _MODULE_RECORDS = {}
@@ -214,11 +227,14 @@ def run_cell(request, execution_count):
     _scan_edited_modules(False)  # modules this cell imported are watched from now on
     stdout_text, stdout_clipped = _clip(out.getvalue())
     stderr_text, stderr_clipped = _clip(err.getvalue())
+    if stderr_clipped:
+        stderr_text += "\\n\\n... [OUTPUT TRUNCATED - %d chars of stderr omitted] ...\\n" % (len(err.getvalue()) - _CAPTURE_LIMIT)
     return {
         "stale_modules": stale_modules,
         "id": request.get("id", ""), "status": status,
         "stdout": stdout_text, "stderr": stderr_text,
         "stdout_clipped": stdout_clipped, "stderr_clipped": stderr_clipped,
+        "stdout_after": _after_clip(out.getvalue()), "stderr_after": _after_clip(err.getvalue()),
         "traceback": trace, "execution_count": execution_count, "cwd": started_in,
     }, out.getvalue()
 '''
@@ -308,6 +324,7 @@ def _start_parent_process_watchdog():
 _start_parent_process_watchdog()
 
 _real_stdout = sys.stdout
+_raw_stderr = os.dup(2)  # a cell may point fd 2 elsewhere
 
 {RUNNER_CELL_SOURCE}
 
@@ -336,6 +353,11 @@ def _spill(text, spill_name):
 
 
 def _reply(payload):
+    # Ends this cell's raw stderr: the host reads up to here before it settles the cell.
+    try:
+        os.write(_raw_stderr, _SENTINEL.encode("utf-8"))
+    except OSError:
+        pass
     body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
     _real_stdout.buffer.write(("\\n" + _SENTINEL + " " + str(len(body)) + "\\n").encode("utf-8"))
     _real_stdout.buffer.write(body)
@@ -358,6 +380,7 @@ def main():
             _spill(full_stdout, "cell_%06d_stdout.txt" % execution_count)
             if payload["stdout_clipped"] else ""
         )
+        payload["stdout_spill_after"] = full_stdout[_SPILL_CAP:_SPILL_CAP + 8192]  # for the host, never in the file
         _reply(payload)
         if payload["status"] == "exit":
             break
@@ -470,21 +493,32 @@ class CellAuthority:
 
 
 class _BoundedBuffer:
-    """Byte chunks capped at a total size; ``drain`` returns text and resets."""
+    """Raw fd bytes: the first *cap*, then a notice counting the rest. Head only: these bytes are redacted
+    after ``drain``, and a kept tail could start inside a secret whose recognizable prefix was dropped. A
+    secret the end of the head goes through is left out."""
 
     def __init__(self):
-        self.chunks: list[bytes] = []
-        self.total = 0
+        self.lock = threading.Lock()
+        self.head, self.omitted, self.after = bytearray(), 0, bytearray()
 
     def append(self, data: bytes, cap: int) -> None:
-        keep = data[: max(0, cap - self.total)]
-        if keep:
-            self.chunks.append(keep)
-            self.total += len(keep)
+        with self.lock:
+            kept = data[:max(0, cap - len(self.head))]
+            self.head += kept
+            self.omitted += len(data) - len(kept)
+            self.after += data[len(kept):][:CONTEXT_CHARS - len(self.after)]
 
     def drain(self) -> str:
-        chunks, self.chunks, self.total = self.chunks, [], 0
-        return b"".join(chunks).decode("utf-8", errors="replace")
+        with self.lock:
+            head, omitted, after = self.head, self.omitted, self.after
+            self.head, self.omitted, self.after = bytearray(), 0, bytearray()
+        text = head.decode("utf-8", errors="replace")
+        if not omitted:
+            return text
+        from agent.redact import redact_code_output  # health: allow PLC0415 -- as on main: not loaded with this module
+        shown = seal("", text, after.decode("utf-8", errors="replace"), redact_code_output)
+        total, omitted = omitted + len(head), omitted + len(text[len(shown):].encode("utf-8"))
+        return shown + truncation_notice(omitted, total, unit="bytes")
 
 
 def _kill_process_group(proc) -> None:
@@ -534,6 +568,7 @@ class SessionKernel:
         self.lost_why: str = ""
         self.response_q: queue.Queue[dict] = queue.Queue()
         self.raw, self.stderr = _BoundedBuffer(), _BoundedBuffer()
+        self.stderr_ended = threading.Event()  # this cell's raw stderr is all in ``stderr``
         self.execution_count, self.last_used = 0, time.monotonic()
         self.cell_authority: Optional[CellAuthority] = None
 # FORK-BEGIN agent-command-memory-limit-kernel-unit
@@ -805,13 +840,14 @@ def _rpc_forever(kernel: SessionKernel, max_tool_calls: int,
 
 def _stdout_reader(kernel: SessionKernel) -> None:
     """Split the child's stdout into protocol frames and raw passthrough."""
-    from tools.code_execution_tool import MAX_STDOUT_BYTES
     assert kernel.proc is not None and kernel.proc.stdout is not None
     stream = kernel.proc.stdout
     read1 = getattr(stream, "read1", stream.read)
     marker = ("\n" + kernel.sentinel + " ").encode("utf-8")
     def raw(data: bytes) -> None:
-        kernel.raw.append(data, MAX_STDOUT_BYTES)
+        # The spill cap, not the inline one: _truncate_stdout_text then sees the real size, says so
+        # and saves the full text.
+        kernel.raw.append(data, _RUNNER_SPILL_CHARS)
     buf = b""
     while True:
         # read1 returns as soon as any bytes arrive; a plain read(n) on a BufferedReader
@@ -864,8 +900,18 @@ def _stderr_reader(kernel: SessionKernel) -> None:
     from tools.code_execution_tool import MAX_STDERR_BYTES
     assert kernel.proc is not None and kernel.proc.stderr is not None
     read1 = getattr(kernel.proc.stderr, "read1", kernel.proc.stderr.read)
+    marker, buf = kernel.sentinel.encode("utf-8"), b""
     while chunk := read1(4096):
-        kernel.stderr.append(chunk, MAX_STDERR_BYTES)
+        *ended, buf = (buf + chunk).split(marker)
+        for cell in ended:
+            kernel.stderr.append(cell, MAX_STDERR_BYTES)
+            kernel.stderr_ended.set()
+        # Hold back only what may be the start of a marker split across reads.
+        held = next(n for n in range(min(len(buf), len(marker) - 1), -1, -1) if buf.endswith(marker[:n]))
+        kernel.stderr.append(buf[:len(buf) - held], MAX_STDERR_BYTES)
+        buf = buf[len(buf) - held:]
+    kernel.stderr.append(buf, MAX_STDERR_BYTES)
+    kernel.stderr_ended.set()
 
 
 def _bind_rpc_socket(kernel: SessionKernel) -> str:
@@ -959,7 +1005,8 @@ def _spawn(kernel: SessionKernel, *, child_python: str, child_cwd: str,
     try:
 # FORK-BEGIN agent-command-memory-limit-kernel-scope
         kernel_argv, child_env, kernel.scope_unit = command_scope.scope_kernel(
-            [child_python, os.path.join(kernel.tmpdir, "hermes_kernel_runner.py")], child_env)
+            [*agent_job_prefix(program=child_python), child_python,
+             os.path.join(kernel.tmpdir, "hermes_kernel_runner.py")], child_env)
         kernel.proc = spawn_owned(
             kernel_argv, purpose="code-kernel",
 # FORK-END agent-command-memory-limit-kernel-scope
@@ -1135,7 +1182,7 @@ def _with_stderr(stdout_text: str, stderr_text: str) -> str:
     return stdout_text + "\n--- stderr ---\n" + stderr_text
 
 
-def _sanitize_cell_spill(kernel: SessionKernel, cell_spill: str) -> str:
+def _sanitize_cell_spill(kernel: SessionKernel, cell_spill: str, after: str = "") -> str:
     """Re-publish a runner-side stdout spill through the host spill writer: read the raw
     file (confined to the kernel tmpdir, non-blocking, regular files only, size-capped),
     hand it to ``_spill_full_stdout`` for the same ANSI-strip + redaction the inline
@@ -1177,6 +1224,8 @@ def _sanitize_cell_spill(kernel: SessionKernel, cell_spill: str) -> str:
                 if fd >= 0:
                     os.close(fd)
             from tools.code_execution_tool import _spill_full_stdout
+            from agent.redact import redact_code_output  # health: allow PLC0415 -- as on main: not loaded with this module
+            raw = capped_spill(raw, after, "\n\n[... spill capped ...]", redact_code_output)
             return _spill_full_stdout(raw) or ""
         finally:
             # Drop the raw tmpdir copy either way; through dir_fd when we have one so
@@ -1205,14 +1254,15 @@ def _cell_result(kernel: SessionKernel, key: tuple, status: str, payload: dict[s
     )
     def clean(text: str) -> str:
         return _sanitize_output_text(text)
+    in_flight = in_flight_fields(kernel.tool_call_log)  # snapshot before teardown can finish a call
     if status in ("timeout", "interrupted"):
         # No safe way to interrupt one cell in place: kill the kernel, report the loss, respawn next call.
         _REGISTRY.discard(key, kernel)
     duration = round(time.monotonic() - exec_start, 2)
     kernel.execution_count = int(payload.get("execution_count", kernel.execution_count + 1))
     stderr_raw = kernel.stderr.drain()
-    stdout_text, stdout_metadata = _truncate_stdout_text(clean(str(payload.get("stdout", "")) + kernel.raw.drain()))
-    cell_stderr = clean(str(payload.get("stderr", "")) + stderr_raw)
+    stdout_text, stdout_metadata = _truncate_stdout_text(clean(captured_stream(payload, "stdout") + kernel.raw.drain()))
+    cell_stderr = clean(captured_stream(payload, "stderr") + stderr_raw)
     cell_status = payload.get("status", "")
     result: dict[str, Any] = {
         "status": status, "output": stdout_text, "exit_code": 0,
@@ -1223,7 +1273,6 @@ def _cell_result(kernel: SessionKernel, key: tuple, status: str, payload: dict[s
     if lost_why:
         result["kernel"].update(state_lost=True, note=lost_state_note(lost_why))
     result.update(stdout_metadata)
-    from tools.code_execution_rpc import tool_errors_since
     tool_errors = tool_errors_since(kernel.tool_call_log, kernel.cell_log_start)
     if tool_errors:
         result["tool_errors"] = tool_errors
@@ -1234,12 +1283,12 @@ def _cell_result(kernel: SessionKernel, key: tuple, status: str, payload: dict[s
     # leaving a path the warning never mentions.
     cell_spill = str(payload.get("stdout_spill_path", "") or "")
     if cell_spill and payload.get("stdout_clipped"):
-        published = _sanitize_cell_spill(kernel, cell_spill)
+        published = _sanitize_cell_spill(kernel, cell_spill, str(payload.get("stdout_spill_after") or ""))
         if published:
             result["stdout_spill_path"] = published
             result["warning"] = (
-                f"Cell stdout exceeded the inline cap; head shown. FULL output saved to {published} "
-                f'; page it with read_file(path="{published}", offset=...) instead of re-running. '
+                f"Cell stdout exceeded the inline cap; head shown. FULL output saved to {published} ; "
+                f"{saved_output_advice(published)} "
                 "(Kernel state persists: printing a narrower slice next call is often cheaper.)"
             )
         elif result.get("stdout_spill_path"):
@@ -1283,13 +1332,15 @@ def _cell_result(kernel: SessionKernel, key: tuple, status: str, payload: dict[s
     elif status == "error":
         _REGISTRY.discard(key, kernel)
         result.update(exit_code=-1, error="The session kernel died while running the cell"
-                      + (": " + stderr_raw.strip() if stderr_raw.strip() else "."))
+                      + (": " + clean(stderr_raw).strip() if stderr_raw.strip() else "."))
 # FORK-BEGIN agent-command-memory-limit-kernel-note
         if note := command_scope.memory_stop_note(kernel.scope_unit, kernel.proc.poll() if kernel.proc else 0):
             result["error"] += f" {note}"
 # FORK-END agent-command-memory-limit-kernel-note
     elif cell_stderr:
         result["output"] = _with_stderr(stdout_text, cell_stderr)
+    if result["status"] != "success":
+        result.update(in_flight or in_flight_fields(kernel.tool_call_log))
     return result
 
 
@@ -1364,6 +1415,7 @@ def _run_cell(kernel: SessionKernel, key: tuple, code: str, *, task_id: str, chi
             kernel.tool_call_log.limit_error = None
             kernel.cell_log_start = len(kernel.tool_call_log)
             kernel.raw.drain(), kernel.stderr.drain()  # raw output leaked between cells belongs to no cell
+            kernel.stderr_ended.clear()
             kernel.cell_authority = authority
             # Absolute, and never empty: a relative TERMINAL_CWD must not re-apply inside the kernel,
             # and with no usable rung the cell moves back to the staging dir the kernel launched in.
@@ -1384,6 +1436,8 @@ def _run_cell(kernel: SessionKernel, key: tuple, code: str, *, task_id: str, chi
                 # a reply (_rpc_forever), so the kernel must not be reused.
                 status = "interrupted"
 # FORK-END code-mode-bridge-turn-end-wait
+            if status not in ("timeout", "interrupted"):
+                kernel.stderr_ended.wait(_STDERR_END_WAIT_S)
             result = _cell_result(
                 kernel, key, status, payload,
                 timeout=timeout, sandbox_tools=sandbox_tools, reused=reused,

@@ -104,6 +104,7 @@ def _rows():
     ("hermes-watchers", "w_123456789abc:status", False),
 ])
 def test_watcher_display_uses_provenance(tmp_path, plugin, request_id, hide):
+    from gateway.session_automation import admission_display
     from gateway.internal_event_display import project_internal_events, start_display
 
     identity = _identity("plugin", plugin, "agent:main:local:s", request_id)
@@ -120,7 +121,7 @@ def test_watcher_display_uses_provenance(tmp_path, plugin, request_id, hide):
         expected = enabled and hide
         assert [row.get("display_kind") == "hidden" for row in shown] == [expected, expected, False, False]
         for payload in ({"local_automation_v1": event}, {"native_text_v1": {"automation": event}}):
-            assert (start_display(home, payload).get("display_kind") == "hidden") == expected
+            assert (start_display(home, {"payload": payload}, admission_display(payload)).get("display_kind") == "hidden") == expected
 
 
 def _seed(store, session_id="s", source="desktop"):
@@ -589,7 +590,10 @@ async def test_wakes_reach_the_model_unchanged_and_every_viewer_keeps_its_replie
                          if frame["params"]["type"] in ("message.start", "approval.request", "message.complete")]
             assert remaining == left, (label, index, remaining)
             item = cli._pending_input.get_nowait()
-            assert isinstance(item, TimelineNotification) and str(item) == run.inputs[index][-1], (label, item)
+            assert isinstance(item, TimelineNotification), (label, item)
+            # The gateway may append model-only guidance; the persisted/displayed notice remains unchanged.
+            model_text = run.inputs[index][-1]
+            assert str(item) == model_text.split("\n\n[Check these results against your last answer.", 1)[0], (label, item)
             cli._pending_input.put(item)
             docked = queued_prompts(SimpleNamespace(_pending_input=cli._pending_input))
             capsys.readouterr()
@@ -989,45 +993,33 @@ def test_rest_search_never_snippets_the_silence_answering_an_event(edge_profiles
     assert "SILENT" in hits["human"]["snippet"], hits["human"]
 
 
-def _micro_join(store, sid, *turns):
-    """Seed *sid* with a question and its answer, then *turns*, each answered, then a closing exchange, and run
-    the micro-compaction passes that fold those answers into one summary. Each pass drops the older marker and
-    joins the user turns it left adjacent into one model-only row, keeping the originals on display, as a live
-    session does. Returns the joined text."""
-    from agent.context_compressor import _DB_PERSISTED_MARKER
-    from agent.conversation_compression_archive import commit_compaction
-    from agent.micro_compaction import MicroCompactionMixin
+def _legacy_join(store, sid, *turns):
+    """Persist a legacy model-only join through the store, with its originals still on display."""
+    from persistence.conversation.messages import NewMessage
+
     rows = [_user("Public question"), _reply("Answered.")]
     for index, turn in enumerate(turns):
-        rows += [turn, _reply(f"Response {index}.")]
+        rows.extend((turn, _reply(f"Response {index}.")))
     rows += [_user("Latest question"), _reply("Decided.")]
     for index, row in enumerate(rows):
         row.update(message_uid=f"{sid}-{index}", timestamp=1000.0 + index)
     seed_session(store, sid, "cli", model="fake-model")
     seed_messages(store, sid, *rows)
-    compactor, live = MicroCompactionMixin(), rows
-    for index in range(len(turns)):
-        compactor._micro_compact_rolling_summary = f"Covered {index + 1} responses."
-        at = next(i for i, row in enumerate(live) if row["content"] == f"Response {index}.")
-        step = compactor._splice_micro_compact_result(deepcopy(live), at, at + 1)
-        # The first pass carries the seeded rows, a later one the rows the previous commit stamped.
-        carried = ([row for i, row in enumerate(live) if i != at] if index == 0
-                   else [row for row in step if row.get(_DB_PERSISTED_MARKER)])
-        commit_compaction(None, store, sid, step, carried_messages=carried)
-        live = step
-    [joined] = [row for row in live if (row.get("display_metadata") or {}).get("model_only")]
-    return joined["content"]
+    joined = "\n\n".join(turn["content"] for turn in turns)
+    live = [*rows[:2], {**_user(joined), "display_metadata": {"model_only": True}}, *rows[-2:]]
+    store.messages.compact(sid, [NewMessage.from_live(row) for row in live], carried_tail_count=2)
+    return joined
 
 
 def _seed_joins(store):
-    """Chats whose user turns micro-compaction joined: a Kanban wake before and after a person's prompt, and a
+    """Chats with legacy model-only joins: a Kanban wake before and after a person's prompt, and a
     process notice, a prompt and a wake. ``joined-pasted`` holds one row a person sent with the same text as the
     person-first join."""
     process = {"role": "user", "content": PROCESS_TEXT, "display_kind": "process_complete",
                "message_id": _identity("completion", "proc_9", 9.0)}
-    joins = {"joined-wake-first": _micro_join(store, "joined-wake-first", _wake("join-1"), _user("real prompt")),
-             "joined-person-first": _micro_join(store, "joined-person-first", _user("real prompt"), _wake("join-2")),
-             "joined-mixed": _micro_join(store, "joined-mixed", process, _user("real prompt"), _wake("join-3"))}
+    joins = {"joined-wake-first": _legacy_join(store, "joined-wake-first", _wake("join-1"), _user("real prompt")),
+             "joined-person-first": _legacy_join(store, "joined-person-first", _user("real prompt"), _wake("join-2")),
+             "joined-mixed": _legacy_join(store, "joined-mixed", process, _user("real prompt"), _wake("join-3"))}
     seed_session(store, "joined-pasted", "cli", model="fake-model")
     seed_messages(store, "joined-pasted", _user("Public question"), _reply("Answered."),
                   _user(joins["joined-person-first"]), _reply("That is what you pasted."))
@@ -1110,12 +1102,8 @@ _COMPACTED = {
 
 
 async def _compact_and_branch(home: Path, monkeypatch, case: str, through: str | None = None):
-    """A native chat of the *case*'s turns, each answered, after three real micro-compaction passes (a local
-    summary, no model call), and its branch, made as a native client makes one: whole, or through the shown reply
-    *through*. The branch copies the chat's live rows, so it holds the join of the leading turns and not the
-    originals the chat still shows. Returns the session store, the connection, the chat, the branch and the join's
-    text."""
-    from agent.context_compressor import ContextCompressor
+    """Branch a stored chat with a legacy model-only join through the native gateway."""
+    from persistence.conversation.messages import NewMessage
     from gateway import run
     from gateway.session_local import create_local_session
     sessions, native = await _native(home, monkeypatch)
@@ -1123,21 +1111,20 @@ async def _compact_and_branch(home: Path, monkeypatch, case: str, through: str |
     store = sessions.persistence
     sid = create_local_session(native.authority, native.actor, dict(
         request_id="compacted", source="cli", cwd=str(home), model="fake-model", toolsets=[])).session_id
-    turns, protect_first = _COMPACTED[case]
+    turns, _ = _COMPACTED[case]
     rows = [row for index, turn in enumerate(deepcopy(turns)) for row in (turn, _reply(f"Response {index}."))]
     for index, row in enumerate(rows):
         row.update(timestamp=1000.0 + index, message_uid=f"{case}-{index}")
     seed_messages(store, sid, *rows)
-    compressor = ContextCompressor(model="fake-model", provider="test", quiet_mode=True, config_context_length=40960,
-                                   protect_first_n=protect_first, protect_last_n=20)
-    compressor._micro_compact_enabled = True
-    compressor._micro_summarize_one = lambda _exchange: "Reviewed."
-    compressor._session_db = compressor._persistence = store
-    compressor._session_id = sid
-    live = [message.as_openai_message() for message in store.messages.read_resume_conversations(sid).model]
-    for _pass in range(3):
-        live = compressor._micro_compact(live)
-    [joined] = [row["content"] for row in live if (row.get("display_metadata") or {}).get("model_only")]
+    joined_count = next(i for i, row in enumerate(turns) if row["content"] == NOTES) + 1
+    join_start = 1 if case == "behind-a-wake" else 0
+    joined = "\n\n".join(row["content"] for row in turns[join_start:joined_count])
+    tail = rows[2 * joined_count:]
+    # The legacy writer kept the wake before the joined prompts in this case, not inside the join.
+    leading = rows[:2 * join_start]
+    join_at = rows[2 * join_start]["timestamp"]
+    live = [*leading, {**_user(joined), "display_metadata": {"model_only": True}, "timestamp": join_at}, *tail]
+    store.messages.compact(sid, [NewMessage.from_live(row) for row in live], carried_tail_count=len(tail))
     payload = {}
     if through is not None:
         shown = await _call(native, "session.resume", session_id=sid, display_projection=True)
