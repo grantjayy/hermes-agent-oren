@@ -1015,7 +1015,7 @@ def test_turn_context_expands_only_when_sidecar_is_available(
     assert [name for name, _value in events] == ["memory-start", "prefetch"]
 
 
-def test_one_expansion_feeds_honcho_recall_and_skill_recommendations(
+def test_turn_rewrite_feeds_honcho_while_skills_rank_the_authored_request(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fork_inputs,
 ) -> None:
     """Exercise the complete native turn path; only provider boundaries are fake."""
@@ -1215,15 +1215,16 @@ def test_one_expansion_feeds_honcho_recall_and_skill_recommendations(
     assert "offline fixtures only, not live inference" in request_text
     assert "<memory-context>" not in request_text and "relevant_skills" not in request_text
 
-    searched = [first, rewritten]
+    recalled = [first, rewritten]
     assert [body.get("input_type") for body in voyage_requests] == [None] * len(voyage_requests)
-    assert [body["input"] for body in turn1_voyage if body["input"] == [searched[0]]] == [[searched[0]]]
-    assert [body["input"] for body in turn2_voyage] == [[searched[1]]]
+    # Skills rank the previous answer and the typed message. The rewrite is for memory only.
+    assert [body["input"] for body in turn1_voyage if body["input"] == [first]] == [[first]]
+    assert [body["input"] for body in turn2_voyage] == [["acknowledged\n\n" + second, second]]
     # Approval context belongs to skill retrieval, not the shared expansion or Honcho.
-    assert [body["input"] for body in turn3_voyage] == [["acknowledged\nok"]]
+    assert [body["input"] for body in turn3_voyage] == [["acknowledged\n\nok"]]
     assert turn4_voyage == []
-    assert sorted(turn1_honcho) == [("peer", searched[0]), ("project", searched[0])]
-    assert sorted(turn2_honcho) == [("peer", searched[1]), ("project", searched[1])]
+    assert sorted(turn1_honcho) == [("peer", recalled[0]), ("project", recalled[0])]
+    assert sorted(turn2_honcho) == [("peer", recalled[1]), ("project", recalled[1])]
     assert turn3_honcho == []
     assert sorted(turn4_honcho) == [("peer", notification), ("project", notification)]
     assert len(requests) == 4
@@ -1233,14 +1234,14 @@ def test_one_expansion_feeds_honcho_recall_and_skill_recommendations(
     sent = [[row for row in request["messages"] if row["role"] == "user"] for request in requests]
     assert "[gateway note] deliver once" in sent[0][-1]["content"]
     assert all("[gateway note] deliver once" not in rows[-1]["content"] for rows in sent[1:])
-    for rows, original, query in zip(sent[:2], (first, second), searched):
+    for rows, original, query in zip(sent[:2], (first, second), recalled):
         assert original in rows[-1]["content"]
         assert "project memory for " + query in rows[-1]["content"]
         assert "peer memory for " + query in rows[-1]["content"]
         assert "synthesis for " + query not in rows[-1]["content"]
         assert "<memory-context>" in rows[-1]["content"] and "<relevant_skills>" in rows[-1]["content"]
         assert "BUILD BODY" not in rows[-1]["content"] and "REFERENCE_BODY_SENTINEL" not in rows[-1]["content"]
-    # The same text would also reach both consumers if the opening expansion had failed.
+    # The same text would also reach memory if the opening expansion had failed.
     assert '"shared:own_words_first_turn"' in sent[0][-1]["content"]
     assert '"shared:expanded"' in sent[1][-1]["content"]
     assert sent[1][0] == sent[0][0]
