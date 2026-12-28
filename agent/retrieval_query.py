@@ -25,11 +25,11 @@ class RetrievalQuery:
 
 
 def human_view(row: Any) -> dict[str, Any] | None:
-    from agent.context_compressor import user_originated_turn_view
-    from agent.conversation_compression import _is_real_user_message
+    from session_rules.turns import user_originated_turn_view
+    from agent.compaction.row_kinds import is_real_user_message
 
     view = user_originated_turn_view(row)
-    if view is None or not _is_real_user_message(view):
+    if view is None or not is_real_user_message(view):
         return None
     return view
 

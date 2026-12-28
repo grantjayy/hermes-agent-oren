@@ -16,7 +16,7 @@ user row has no provenance, so it is proven by its leading LCM header (``_lcm_su
 A projection marks those rows ``display_kind: "hidden"`` with an empty ``display_content``, the kind every
 client already skips and the gateway's history projection drops; nothing of the row is left for a client
 fallback to restore, and a compaction carrier the row became stays hidden through its unwrap
-(``agent.compaction_display``). A page that starts at such a silence reads the prompt it answers
+(``agent.compaction.ui.display``). A page that starts at such a silence reads the prompt it answers
 (``MessageRepository.read_answered_prompt``), so the page edge decides nothing. Content, order and row ids
 are untouched, so undo, retry and the model's history read what they read before; the stored rows and the
 admission queue never change. Session previews skip them in the store

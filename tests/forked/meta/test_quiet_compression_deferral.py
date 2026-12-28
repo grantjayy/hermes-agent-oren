@@ -4,7 +4,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from agent.conversation_compression import CompressionCommitFence
+from agent.compaction.persistence.locks import CompressionCommitFence
 from gateway import run
 from tests.gateway.test_session_hygiene_turnhold_adoption import (
     _build_runner, _CaptureAdapter, _drain_deferred, _make_event,

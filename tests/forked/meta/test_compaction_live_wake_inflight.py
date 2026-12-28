@@ -26,10 +26,10 @@ from agent.completion_notices.rendering import TimelineNotification, format_proc
 from agent.context_compressor import (
     _INFLIGHT_TASK_REPLAY_HEADER, _SUMMARY_END_MARKER, SUMMARY_PREFIX, ContextCompressor,
 )
-from agent.conversation_compression import (
-    _ensure_compressed_has_user_turn, _fold_todo_snapshot, finalize_context_engine_compression_notification,
-)
-from agent.compaction.conversation_compression_manual import compress_now, parse_compress_args
+from agent.compaction._engine_bindings import finalize_context_engine_compression_notification
+from agent.compaction.conversation_compression import _fold_todo_snapshot
+from agent.compaction.transcript_anchors import _ensure_compressed_has_user_turn
+from agent.compaction.modes.manual import compress_now, parse_compress_args
 from agent.compaction._scaffolding import is_user_role_scaffolding
 from agent.message_metadata import MERGED_TURN_PREFIX, stamp_message_timestamp, stamp_message_uid
 from agent.prompt_builder import steer_user_row

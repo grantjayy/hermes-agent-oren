@@ -14,7 +14,7 @@ def test_native_loading_preload_slash_and_compression() -> None:
         build_preloaded_skills_prompt,
         build_skill_invocation_message,
     )
-    from agent.conversation_compression import _reset_read_dedup_caches
+    from agent.tool_guardrails import _reset_read_dedup_caches
     from agent.prompt_builder import build_skills_system_prompt
 
     directory = get_hermes_home() / "skills/complete"

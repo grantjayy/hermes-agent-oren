@@ -547,7 +547,7 @@ def test_compaction_after_taken_results_restates_the_persons_request(steered):
     """A compaction after the turn took results restates the person's request as the active one, as it does
     without them; the results row is never taken for the request."""
     from agent.context_compressor import ContextCompressor, _SUMMARY_END_MARKER, SUMMARY_PREFIX
-    from agent.conversation_compression import _ensure_compressed_has_user_turn
+    from agent.compaction.transcript_anchors import _ensure_compressed_has_user_turn
     from tests.forked.meta.test_compaction_live_wake_inflight import (
         HUMAN_ASK, _compress, _compressor, _text, _tool_pairs)
     row = _taken_row()
