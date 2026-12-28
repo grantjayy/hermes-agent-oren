@@ -40,6 +40,9 @@ from collections.abc import Callable
 
 from tools import calls as tool_calls
 # FORK-END code-mode-bridge-import
+# FORK-BEGIN code-mode-parallel-tool-import
+from tools.code_execution_parallel import with_parallel
+# FORK-END code-mode-parallel-tool-import
 from agent.redaction.as_read import strip_codes
 from agent.redaction.cut import clean_cut
 from tools.results import head_tail_split, truncation_notice
@@ -177,6 +180,9 @@ _BRIDGE_STUBS = {
     "tool_call": ("name: str, arguments: dict = None",
         '"""Run ONE tool from this session by exact name, direct or deferred (not execute_code or these helpers); permissions, approvals and hooks apply as usual. Returns that tool\'s own result, except a connector tool (connectors__*), which returns {"results": [{"index", "name", "response" | "error": {"code", "message"}}], "success_count", "error_count", "total_count"}. A refused call (out of scope, invalid arguments, blocked by policy, over the cell\'s call budget, an image result) returns {"error": ...}."""',
         '{"calls": [{"name": name, "arguments": arguments or {}}]}'),
+    "parallel": ("calls: list",
+        '"""Run independent calls at the same time: parallel([(tool_name, arguments_dict), ...]). Returns a list with each call\'s own result, in the order given; a failed call returns {"error": ...} in its place. Takes any tool here or in this session. Reads and searches overlap; writes, terminal and other tools run alone, in order."""',
+        '{"calls": calls}'),
 }
 # FORK-END code-mode-bridge-stubs
 
@@ -663,7 +669,7 @@ def _kernel_bridge_tools(enabled_tools: Optional[list[str]]) -> frozenset:
     helper never searches or calls outside that session's catalog."""
     if enabled_tools is None or tool_calls.sandbox_bridge_scope() is None:
         return frozenset()
-    return _configured_bridge_tools() & frozenset(enabled_tools)
+    return with_parallel(_configured_bridge_tools() & frozenset(enabled_tools))
 
 
 def with_execute_code_bridge_docs(tool_defs: list[dict[str, Any]],
@@ -688,7 +694,7 @@ def with_execute_code_bridge_docs(tool_defs: list[dict[str, Any]],
     from tools.terminal_tool import _get_env_config
     # Same routing as execute_code(): only a local backend runs the kernel that imports these
     # helpers; remote backends keep the seven-tool module.
-    helpers = bridge if _get_env_config()["env_type"] == "local" else frozenset()
+    helpers = with_parallel(bridge) if _get_env_config()["env_type"] == "local" else frozenset()
     schema = build_execute_code_schema((SANDBOX_ALLOWED_TOOLS & pre_assembly_names()) | helpers,
                                        mode=_get_execution_mode())
     return [{**td, "function": schema} if td["function"]["name"] == "execute_code" else td for td in tool_defs]
@@ -972,6 +978,10 @@ _BRIDGE_DOC_LINES = [
      "    and returns that tool's own result.\n"
      "    A connector tool (connectors__*) returns {\"results\": [{\"index\", \"name\", \"response\" | \"error\": "
      "{\"code\", \"message\"}}], \"success_count\", \"error_count\", \"total_count\"}. A refused call returns {\"error\": ...}"),
+    ("parallel", "  parallel(calls: list[tuple[str, dict]])\n"
+     "    Runs independent calls at the same time, for any tool here or in this session. A loop or a thread pool runs them one by one.\n"
+     "    parallel([(\"read_file\", {\"path\": p}) for p in paths] + [(\"x_search\", {\"query\": q})]) returns a list of results in that order.\n"
+     "    Reads and searches overlap; writes, terminal and other tools run alone, in order. A failed call returns {\"error\": ...} in its place."),
 ]
 # FORK-END code-mode-bridge-docs
 

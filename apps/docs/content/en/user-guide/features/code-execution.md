@@ -53,6 +53,16 @@ issues = tool_call(name, {"repo": "owner/repo"})
 print([i["title"] for i in issues.get("issues", []) if "bug" in i.get("labels", [])])
 ```
 
+With `tool_call`, a script also gets `parallel(calls)`, which runs independent calls at the same time. It takes a list of `(tool name, arguments)` pairs for any tool the script or the session has, and returns their results in the same order. A loop or a thread pool runs the same calls one by one.
+
+```python
+from hermes_tools import parallel
+
+pages = parallel([("web_extract", {"urls": [u]}) for u in urls] + [("x_search", {"query": "release feedback"})])
+```
+
+Searches, file reads and other calls that Hermes runs side by side in one reply overlap, up to 8 at once. File writes, `terminal` and every other tool run alone, in the order given. A failed call returns `{"error": ...}` in its place, and each call counts against the tool call limit.
+
 Limits:
 
 - Only these three names are eligible. Any other name, or a value that is not a list, is ignored with a warning in the log.

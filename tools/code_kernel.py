@@ -413,6 +413,8 @@ class CellAuthority:
 # FORK-BEGIN code-mode-bridge-turn-end-lock
         # Held by retire(), abandon() and a call ending the turn (end_turn), so a call never ends a later turn.
         self._settling = threading.Lock()
+        # One thread at a time can be inside a Context; a parallel() call beside it runs in a copy.
+        self._ctx_entered = threading.Lock()
         # The executor gave up on this cell's call while its host still waited (abandon): the cell ends for good.
         self.abandoned = False
         abandonment = call_abandonment()
@@ -458,7 +460,12 @@ class CellAuthority:
             return tool_error("No active execute_code cell: the cell this kernel call "
                               "belonged to has settled, so its tool authority is retired.")
 # FORK-BEGIN code-mode-bridge-turn-end-invoke
-        return self.ctx.run(self._invoke, tool_name, tool_args, turn_end)
+        if not self._ctx_entered.acquire(blocking=False):
+            return self.ctx.copy().run(self._invoke, tool_name, tool_args, turn_end)
+        try:
+            return self.ctx.run(self._invoke, tool_name, tool_args, turn_end)
+        finally:
+            self._ctx_entered.release()
 
     def _invoke(self, tool_name: str, tool_args: dict, turn_end: Optional[CellTurnEnd] = None) -> str:
 # FORK-END code-mode-bridge-turn-end-invoke
@@ -813,10 +820,11 @@ def _rpc_forever(kernel: SessionKernel, max_tool_calls: int,
         """True when the call gets no reply: it ended its cell's turn, or it would have and its cell was abandoned,
         so Python never goes on past what the model was told (the host disposes of that kernel). A call declined
         for a pending Stop or message, or after its cell settled, gets its reply."""
-        if not served:  # refused before dispatch
-            return False
-        authority, turn_end = served.pop()
-        return authority.end_turn(turn_end) or (turn_end.end is not None and authority.abandoned)
+        ended = False
+        while served:  # empty: refused before dispatch; several: the calls of one parallel() run
+            authority, turn_end = served.pop()
+            ended = authority.end_turn(turn_end) or (turn_end.end is not None and authority.abandoned) or ended
+        return ended
 # FORK-END code-mode-bridge-turn-end-serve
     def _dispatch(tool_name: str, tool_args: dict) -> str:
         authority = kernel.cell_authority

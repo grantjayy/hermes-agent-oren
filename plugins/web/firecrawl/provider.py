@@ -375,10 +375,17 @@ class FirecrawlWebSearchProvider(BaseWebSearchProvider):
             return await asyncio.to_thread(keyless_extract, "Firecrawl", "firecrawl", urls, logger)
         format = kwargs.get("format")
         formats = [format] if format in ("markdown", "html") else ["markdown", "html"]
-        return [
-            {"url": url, "error": "Interrupted", "title": ""} if _is_interrupted() else await _scrape_one(url, formats, format)
-            for url in urls
-        ]
+# FORK-BEGIN firecrawl-extract-parallel
+        slots = asyncio.Semaphore(4)
+
+        async def scrape(url: str) -> dict[str, Any]:
+            async with slots:
+                if _is_interrupted():
+                    return {"url": url, "error": "Interrupted", "title": ""}
+                return await _scrape_one(url, formats, format)
+
+        return list(await asyncio.gather(*map(scrape, urls)))
+# FORK-END firecrawl-extract-parallel
 
 
     def get_setup_schema(self) -> dict[str, Any]:
