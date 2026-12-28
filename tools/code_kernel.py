@@ -825,6 +825,11 @@ def _rpc_forever(kernel: SessionKernel, max_tool_calls: int,
             authority, turn_end = served.pop()
             ended = authority.end_turn(turn_end) or (turn_end.end is not None and authority.abandoned) or ended
         return ended
+
+    def _in_cell(look: Callable, *args: Any) -> Any:
+        """``look`` in the running cell's own context (a copy: one of its calls may be inside the original)."""
+        authority = kernel.cell_authority
+        return look(*args) if authority is None else authority.ctx.copy().run(look, *args)
 # FORK-END code-mode-bridge-turn-end-serve
     def _dispatch(tool_name: str, tool_args: dict) -> str:
         authority = kernel.cell_authority
@@ -842,7 +847,7 @@ def _rpc_forever(kernel: SessionKernel, max_tool_calls: int,
         _rpc_server_loop(sock, "", kernel.tool_call_log, kernel.tool_call_counter,
                          max_tool_calls, sandbox_tools, kernel.stop_event, kernel.rpc_token,
 # FORK-BEGIN code-mode-bridge-turn-end-loop
-                         dispatch=_dispatch, ended_cell=_ended_cell)
+                         dispatch=_dispatch, ended_cell=_ended_cell, in_cell=_in_cell)
 # FORK-END code-mode-bridge-turn-end-loop
 
 

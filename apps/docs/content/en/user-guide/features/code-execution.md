@@ -61,7 +61,7 @@ from hermes_tools import parallel
 pages = parallel([("web_extract", {"urls": [u]}) for u in urls] + [("x_search", {"query": "release feedback"})])
 ```
 
-Searches, file reads and other calls that Hermes runs side by side in one reply overlap, up to 8 at once. File writes, `terminal` and every other tool run alone, in the order given. A failed call returns `{"error": ...}` in its place, and each call counts against the tool call limit.
+Searches, file reads and other calls that Hermes runs side by side in one reply overlap, up to 8 at once. File writes, `terminal`, connector tools and every other tool run alone, in the order given. A failed call returns `{"error": ...}` in its place, and each call counts against the tool call limit.
 
 Limits:
 

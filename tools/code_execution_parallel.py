@@ -37,9 +37,10 @@ def with_parallel(helpers: frozenset) -> frozenset:
 
 
 def serve_rpc_request(handle: RpcHandler, request: dict, *, ended_cell: Optional[Callable[[], bool]] = None,
-                      **limits: Any) -> Optional[str]:
+                      in_cell: Optional[Callable] = None, **limits: Any) -> Optional[str]:
     """``handle`` for one request, or for each call of a ``parallel`` request. None: a call ended the cell's
-    turn, so the cell gets no reply and the calls after it never start."""
+    turn, so the cell gets no reply and the calls after it never start. ``in_cell(look, ...)`` runs *look* in the
+    cell's own context: what may overlap is a setting of its profile, which the RPC thread does not know."""
     allowed, counter = limits["allowed_tools"], limits["tool_call_counter"]
     if request.get("tool") != PARALLEL or PARALLEL not in allowed:
         return handle(request, **limits)
@@ -49,16 +50,18 @@ def serve_rpc_request(handle: RpcHandler, request: dict, *, ended_cell: Optional
         return tool_error('parallel() takes a list of (tool name, arguments dict) pairs, '
                           'for example [("read_file", {"path": "a.py"})].')
     planned = [_planned(call, allowed) for call in calls]
+    in_cell = in_cell or (lambda look, *args: look(*args))
+    overlaps = in_cell(_overlapping, planned)
     results: list[Any] = [None] * len(calls)
     start = 0
     while start < len(calls):
         end = start
-        while end < len(calls) and _overlaps(planned[end]):
+        while end < len(calls) and overlaps[end]:
             end += 1
         # A refused call is free, so only the calls the budget still covers join the run.
         run = range(start, min(end, start + max(0, limits["max_tool_calls"] - counter[0])))
         if len(run) > 1:
-            _run_together(handle, planned, run, results, limits)
+            _run_together(handle, planned, run, results, limits, in_cell(_workers, [planned[i] for i in run]))
             start = run.stop
             continue
         call = planned[start]
@@ -97,21 +100,38 @@ def _target(call: dict) -> tuple[str, dict]:
     return entries[0]["name"], entries[0]["arguments"]
 
 
-def _overlaps(call: dict | str) -> bool:
-    """Whether the agent loop runs this tool beside others. A file write always runs alone here."""
-    if isinstance(call, str):
-        return False
-    name, args = _target(call)
+def _overlapping(planned: list) -> list[bool]:
+    """For each call, whether the agent loop runs its tool beside others. File writes always run alone here, and
+    so do connector tools, which the loop overlaps although they can send or change something."""
     from agent.tool_dispatch_helpers import _classify_batch_admission  # health: allow PLC0415 -- cycle: it reaches tools.results during tool discovery
-    admission = _classify_batch_admission(
-        SimpleNamespace(function=SimpleNamespace(name=name, arguments=json.dumps(args))), None)
-    return admission.barrier is None and not admission.is_writer
+    from tools import calls as tool_calls  # health: allow PLC0415 -- keep RPC imports safe during tool discovery
+    agent = getattr(tool_calls.sandbox_session_route(), "agent", None)
+
+    def overlaps(call: dict | str) -> bool:
+        if isinstance(call, str):
+            return False
+        name, args = _target(call)
+        if name == "tool_call":  # more than one entry: a connector batch, or a request the bridge refuses
+            return False
+        try:
+            admission = _classify_batch_admission(
+                SimpleNamespace(function=SimpleNamespace(name=name, arguments=json.dumps(args))), None, agent=agent)
+        except Exception:  # health: allow BLE001 -- a call the planner cannot read runs alone and reports its own error
+            return False
+        return admission.barrier is None and not admission.is_writer
+    return [overlaps(call) for call in planned]
 
 
-def _run_together(handle: RpcHandler, planned: list, run: range, results: list, limits: dict[str, Any]) -> None:
+def _workers(calls: list) -> int:
+    """The agent loop's own worker cap for these calls."""
+    from agent.tool_executor import _max_workers_for_tool_batch  # health: allow PLC0415 -- cycle: tool_executor imports code_execution_rpc
+    return _max_workers_for_tool_batch([(None, None, _target(call)[0]) for call in calls])
+
+
+def _run_together(handle: RpcHandler, planned: list, run: range, results: list, limits: dict[str, Any],
+                  workers: int) -> None:
     """Run ``planned[i]`` for each i of *run* at the same time. Workers count and log into their own lists; only
     this thread touches the cell's, as each call finishes, so a cell killed midway reports what it had."""
-    from agent.tool_executor import _MAX_TOOL_WORKERS  # health: allow PLC0415 -- cycle: tool_executor imports code_execution_rpc
     log, counter = limits["tool_call_log"], limits["tool_call_counter"]
 
     def one(index: int) -> tuple[int, str, list]:
@@ -120,7 +140,7 @@ def _run_together(handle: RpcHandler, planned: list, run: range, results: list, 
 
     waiting = {index: _target(planned[index])[0] for index in run}
     log.in_flight = ", ".join(waiting.values())
-    with DaemonThreadPoolExecutor(max_workers=min(len(run), _MAX_TOOL_WORKERS)) as pool:
+    with DaemonThreadPoolExecutor(max_workers=workers) as pool:
         for future in as_completed([pool.submit(one, index) for index in run]):
             index, results[index], own = future.result()
             counter[0] += 1

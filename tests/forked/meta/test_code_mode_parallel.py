@@ -8,6 +8,7 @@ searches as the test names are inside it, so a search that waits for its turn ne
 
 import json
 import threading
+from contextvars import ContextVar
 
 import pytest
 
@@ -29,12 +30,12 @@ def searches(probes, monkeypatch):
     """A probe search that the agent loop treats as parallel-safe, in the session's own toolset."""
     from agent import tool_dispatch_helpers
     from tools.registry import invalidate_check_fn_cache, registry
-    state = {"together": threading.Barrier(1), "queries": []}
+    state = {"together": threading.Barrier(1), "wait_s": WAIT_S, "queries": []}
 
     def search(args, **kw):
         state["queries"].append(args["query"])
         try:
-            state["together"].wait(WAIT_S)
+            state["together"].wait(state["wait_s"])
         except threading.BrokenBarrierError:
             return json.dumps({"error": f"{args['query']} ran alone"})
         if args["query"] == "down":
@@ -97,6 +98,7 @@ def test_plugin_hooks_of_overlapping_reads_run_side_by_side_and_block_neither(pr
     assert all(f"text of {path.name}" in read["content"] for path, read in zip(paths, printed)), printed
     children = [child for child in _child_events(session.events, "cell") if child[0] != "start"]
     assert sorted(children) == [(event, "read_file", f"cell#{n}") for event in ("post", "pre") for n in (1, 2)]
+    assert {e["request"] for e in session.events if e["tool"] == "read_file"} == {"code-mode-request"}
 
 
 def test_a_write_waits_for_the_calls_before_it_and_holds_the_calls_after_it(provider_session, tmp_path):
@@ -120,8 +122,53 @@ def test_a_write_waits_for_the_calls_before_it_and_holds_the_calls_after_it(prov
     ("terminal", {"command": "true"}, False), ("tool_call", {"calls": [{"name": "memory", "arguments": {}}]}, False),
 ])
 def test_only_calls_the_agent_loop_overlaps_and_never_a_write_overlap(name, args, overlaps):
-    from tools.code_execution_parallel import _overlaps
-    assert _overlaps({"tool": name, "args": args}) is overlaps
+    from tools.code_execution_parallel import _overlapping
+    assert _overlapping([{"tool": name, "args": args}]) == [overlaps]
+
+
+CONNECTOR = {"name": "connectors__example__send", "arguments": {}}
+
+
+@pytest.mark.parametrize("entries", [[CONNECTOR], [CONNECTOR, CONNECTOR]])
+def test_connector_tools_run_alone(entries):
+    from tools.code_execution_parallel import _overlapping
+    assert _overlapping([{"tool": "tool_call", "args": {"calls": entries}}]) == [False]
+
+
+@pytest.mark.parametrize(("served", "overlaps"), [("opted-in", True), ("serial", False)])
+def test_the_calling_profiles_own_setting_decides_what_overlaps(
+        provider_session, searches, monkeypatch, served, overlaps):
+    """The kernel's RPC thread outlives the cell and knows no profile; here it would see the other one's setting."""
+    from agent import tool_dispatch_helpers
+    setting = ContextVar("setting", default="serial" if served == "opted-in" else "opted-in")
+    monkeypatch.setattr(tool_dispatch_helpers, "_PARALLEL_SAFE_TOOLS", frozenset())
+    monkeypatch.setattr(tool_dispatch_helpers, "_is_mcp_tool_parallel_safe",
+                        lambda name: name == SEARCH and setting.get() == "opted-in")
+    agent = provider_session().agent
+    searches["together"], searches["wait_s"] = threading.Barrier(2), WAIT_S if overlaps else 0.5
+
+    token = setting.set(served)
+    try:
+        printed, _ = _parallel_cell(agent, _searches("a", "b"))
+    finally:
+        setting.reset(token)
+    assert ["hits" in entry for entry in printed] == [overlaps, overlaps], printed
+
+
+def test_image_generation_keeps_its_own_cap(monkeypatch):
+    from agent import tool_executor
+    from tools.code_execution_parallel import _workers
+    monkeypatch.setattr(tool_executor, "_image_generate_parallel_limit", lambda: 1)
+    assert _workers([{"tool": "read_file", "args": {}}] * 3) == 3
+    assert _workers([{"tool": "tool_call", "args": {"calls": [{"name": "image_generate", "arguments": {}}]}}] * 3) == 1
+
+
+def test_a_call_the_planner_cannot_read_answers_in_its_place(provider_session, tmp_path):
+    note = tmp_path / "note.txt"
+    note.write_text("here\n")
+    agent = provider_session(["code_execution", "codemodeprobe", "file", "memory", "context_engine"]).agent
+    printed, _ = _parallel_cell(agent, [("read_file", {"path": "~no-such-user/x"}), ("read_file", {"path": str(note)})])
+    assert "here" in printed[1]["content"] and "here" not in str(printed[0])
 
 
 def test_the_call_budget_holds_across_a_run_and_refusals_keep_their_place(provider_session, searches):

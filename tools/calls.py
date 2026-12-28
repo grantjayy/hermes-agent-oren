@@ -103,10 +103,15 @@ def _bound_sandbox_bridge_scope(function_name: str, enabled_tools: Optional[list
         _sandbox_bridge_scope.reset(token)
 
 
-def sandbox_child_id() -> Optional[str]:
-    """The next child call id of the running cell, ``<cell call id>#<n>``; None when the cell has no id."""
+def sandbox_child_identity() -> dict[str, Any]:
+    """The next child call id of the running cell, ``<cell call id>#<n>`` (None when the cell has no id), and
+    the API request the cell belongs to."""
     scope = _sandbox_bridge_scope.get()
-    return f"{scope.cell_call_id}#{next(scope.helper_calls)}" if scope is not None and scope.cell_call_id else None
+    if scope is None:
+        return {}
+    child = next(scope.helper_calls)
+    return {"tool_call_id": f"{scope.cell_call_id}#{child}" if scope.cell_call_id else None,
+            "api_request_id": scope.api_request_id}
 
 
 def sandbox_bridge_kwargs(tool_name: str) -> dict[str, Any]:
@@ -123,8 +128,7 @@ def sandbox_bridge_kwargs(tool_name: str) -> dict[str, Any]:
     kwargs: dict[str, Any] = {
         "enabled_toolsets": list(scope.enabled_toolsets) if scope.enabled_toolsets is not None else None,
         "disabled_toolsets": list(scope.disabled_toolsets) if scope.disabled_toolsets is not None else None,
-        "tool_call_id": sandbox_child_id(),
-        "api_request_id": scope.api_request_id}
+        **sandbox_child_identity()}
     if (route := _sandbox_session_route.get()) is not None:
         # The session's own deferred post-build tools (memory provider, context engine), so a helper's
         # search and describe see the catalog the session's own tool_search sees.

@@ -57,7 +57,7 @@ def dispatch_sandbox_call(tool_name: str, tool_args: dict, task_id: str, **ident
         elif in_parallel_call():
             with tool_calls.suppress_post_tool_call_hook(False):  # with an id of its own, the call also reports its end
                 result = tool_calls.handle_function_call(tool_name, tool_args, task_id=task_id,
-                                                         tool_call_id=tool_calls.sandbox_child_id(), **identity)
+                                                         **tool_calls.sandbox_child_identity(), **identity)
         else:
             result = tool_calls.handle_function_call(tool_name, tool_args, task_id=task_id, **identity)
 # FORK-END code-mode-bridge-dispatch
@@ -359,7 +359,7 @@ def _rpc_server_loop(server_sock: socket.socket, task_id: str, tool_call_log: li
                      tool_call_counter: list, max_tool_calls: int, allowed_tools: frozenset,
 # FORK-BEGIN code-mode-bridge-turn-end-loop
                      stop_event: threading.Event, rpc_token: str, dispatch=None,
-                     ended_cell: Optional[Callable[[], bool]] = None):
+                     ended_cell: Optional[Callable[[], bool]] = None, in_cell: Optional[Callable] = None):
 # FORK-END code-mode-bridge-turn-end-loop
     """Accept one client and serve newline-delimited JSON requests until it disconnects, idles
     300s, or the call limit is reached. ``tool_call_counter`` is a mutable ``[int]``. ``dispatch``
@@ -402,7 +402,7 @@ def _rpc_server_loop(server_sock: socket.socket, task_id: str, tool_call_log: li
                 else:
 # FORK-BEGIN code-mode-parallel-serve
                     resp = serve_rpc_request(
-                        _handle_rpc_request, request, ended_cell=ended_cell,
+                        _handle_rpc_request, request, ended_cell=ended_cell, in_cell=in_cell,
                         allowed_tools=allowed_tools, tool_call_counter=tool_call_counter,
 # FORK-END code-mode-parallel-serve
                         max_tool_calls=max_tool_calls, dispatch=dispatch, tool_call_log=tool_call_log,
