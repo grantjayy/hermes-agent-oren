@@ -232,3 +232,20 @@ def test_parallel_comes_only_with_the_tool_call_helper(probes):
         _configure(extra)
         assert _run_cell(code, enabled_tools=["execute_code", *BRIDGE])["output"].strip() == str(present)
         assert described() is present
+
+
+def test_cell_tool_call_keeps_builtin_calls_on_the_agent_device(provider_session, tmp_path):
+    from tests.forked.meta.code_mode_bridge.fixtures import PROVIDER_TOOLSETS, _cell
+    session = provider_session([*PROVIDER_TOOLSETS, "terminal"])
+    marker = tmp_path / "local.txt"
+    command = f"touch {marker}"
+    refused, receipt, _ = _cell(session.agent, [f"tool_call('terminal', {{'command': {command!r}, 'device': 'user'}})"],
+                                "remote-refused", "run locally only")
+    assert "always use the agent's own terminal backend" in refused[0]["error"]
+    assert not marker.exists()
+    assert receipt["tool_calls_made"] == 1
+    assert _child_events(session.events, "remote-refused") == [
+        ("pre", "terminal", "remote-refused#1"), ("post", "terminal", "remote-refused#1")]
+    allowed, _, _ = _cell(session.agent, [f"tool_call('terminal', {{'command': {command!r}}})"],
+                          "local-allowed", "run locally")
+    assert allowed[0]["exit_code"] == 0 and marker.is_file()

@@ -118,7 +118,8 @@ def _dispatch_bridge_helper(tool_name: str, tool_args: dict, task_id: str, call_
                                     "use another device.")
                 ids = CallIds(task_id, call_kwargs.get("session_id"), call_id, call_kwargs.get("turn_id"),
                               call_kwargs.get("api_request_id"), call_kwargs.get("conversation_id"))
-                tool_calls.notify_refused_call(target, entry["arguments"], result, ids)
+                with tool_calls.suppress_post_tool_call_hook(False):
+                    tool_calls.notify_refused_call(target, entry["arguments"], result, ids)
                 return result
     with tool_calls.suppress_post_tool_call_hook(False):
         if isinstance(planned, str):
