@@ -32,6 +32,7 @@ from tools.builtin.files.search import (
     _parse_search_context_line,
     _parse_search_output,
     _pattern_has_regex_newline,
+    _rg_name_filter_words,
     _prepend_skipped_paths_warning,
     _skipped_fields,
     _split_tool_diagnostics,
@@ -606,7 +607,7 @@ class LocalSearcher(Searcher):
         for item in self._macos_search_exclusions(path):
             argv.extend(("--glob", f"!{item}/**"))
         if file_glob:
-            argv.extend(("--glob", file_glob))
+            argv.extend(_rg_name_filter_words(file_glob, str))
         if output_mode in _OUTPUT_MODE_FLAGS:
             argv.append(_OUTPUT_MODE_FLAGS[output_mode])
         argv.extend(("-e", pattern, "--", path))
@@ -709,7 +710,8 @@ class LocalSearcher(Searcher):
         argv = [executable, "--files"]
         if order == "modified":
             argv.append("--sortr=modified")
-        argv.extend(("-g", glob))
+        name_filter = _rg_name_filter_words(glob, str)
+        argv.extend(name_filter)
         for exclusion in dict.fromkeys(exclusion_globs):
             argv.extend(("--glob", exclusion))
         argv.append("--")
@@ -804,6 +806,8 @@ class LocalSearcher(Searcher):
                 for item in files
             ]
         files = page + files
+        if not files and not warning and not offset and outcome.reason is _StopReason.EOF and name_filter[0] == "--type-add":
+            warning = "No match among the files searched. A file excluded by .gitignore or another ignore rule may still exist."
         listing = SearchResult(
             files=files[:limit],
             # Rows before the page: every directory, plus the files ripgrep skipped (``_bounded_page``).
@@ -941,7 +945,7 @@ class LocalSearcher(Searcher):
         for flags, template in self._ZERO_MATCH_PROBES:
             argv = [executable, *flags.split(), "--count-matches"]
             if file_glob:
-                argv.extend(("--glob", file_glob))
+                argv.extend(_rg_name_filter_words(file_glob, str))
             if flags.startswith("--hidden"):
                 for name in sorted(SEARCH_PRUNE_DIR_NAMES):
                     argv.extend(("--glob", f"!{name}/**", "--glob", f"!**/{name}/**"))

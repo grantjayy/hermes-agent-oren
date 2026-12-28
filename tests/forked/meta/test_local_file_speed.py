@@ -1759,6 +1759,11 @@ def test_local_search_policy_matrix_matches_shell(local_owner, tmp_path: Path):
             assert local.files == baseline.files
         else:
             assert local.to_dict() == baseline.to_dict()
+    filename_glob = owner.search("*.py", path=str(tmp_path), target="files")
+    assert set(filename_glob.files) == set(shell.search("*.py", path=str(tmp_path), target="files").files)
+    assert str(tmp_path / "ignored.py") not in filename_glob.files
+    ignored_listing = owner.search("ignored.py", path=str(tmp_path), target="files")
+    assert not ignored_listing.files and ".gitignore" in (ignored_listing.warning or "")
     default_visibility = owner.search("visibility-marker", path=str(tmp_path))
     assert {match.path for match in default_visibility.matches} == {
         str(tmp_path / "visible.py")
