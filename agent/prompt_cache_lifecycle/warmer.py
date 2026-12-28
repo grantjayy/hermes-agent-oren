@@ -25,9 +25,12 @@ from agent.prompt_cache_lifecycle.edge import (
     _Spent,
     human_paced,
 # FORK-BEGIN tool-wait-cache-warming-import
-    tool_waits_only,
+    runtime_marked_route,
 # FORK-END tool-wait-cache-warming-import
 )
+# FORK-BEGIN tool-wait-cache-warming-own-work
+from agent.prompt_cache_lifecycle.own_work import WAIT_SECONDS, awaits_own_work
+# FORK-END tool-wait-cache-warming-own-work
 from agent.prompt_cache_lifecycle.replay import (
     WARMABLE_API_MODES,
     bounded_chat_replay,
@@ -149,6 +152,12 @@ class _Run:
     stable_prefix_tokens: int = 0
     #: What the last keep-alive was billed (``None`` when unpriced).
     last_billed_usd: Optional[float] = None
+# FORK-BEGIN tool-wait-cache-warming-wait-state
+    #: The turn ended on work that will wake the session: until when it is kept warm for that, and whether the
+    #: work still ran at the last keep-alive. Booked like a tool wait, never on the idle budget.
+    wait_until: float = 0.0
+    waiting: bool = False
+# FORK-END tool-wait-cache-warming-wait-state
 
     @property
     def warm_count(self) -> int:
@@ -410,6 +419,11 @@ class PromptCacheWarmer:
         is about to make); a chat a person types into keeps its budget and warms while idle. An ended
         budget stays ended: step 2/3 still decides on it."""
         run = self._run
+# FORK-BEGIN tool-wait-cache-warming-turn-end
+        if run is not None and awaits_own_work(self.agent):
+            run.wait_until, run.waiting = time.time() + WAIT_SECONDS, True
+            return
+# FORK-END tool-wait-cache-warming-turn-end
         if run is None or not run.idle_ok:
             self.cancel("agent run settled")
 
@@ -565,6 +579,10 @@ class PromptCacheWarmer:
     def _booked_on_run(self, run: _Run) -> bool:
         """A keep-alive now spends this run's wait (a tool call executing, or the reply to the request
         the run was armed on still generating), not the user turn's idle budget."""
+# FORK-BEGIN tool-wait-cache-warming-booked
+        if run.waiting:
+            return True
+# FORK-END tool-wait-cache-warming-booked
         return run.awaiting_reply or self._tool_running()
 
     def _may_send(self, run: _Run) -> bool:
@@ -592,11 +610,6 @@ class PromptCacheWarmer:
         with self._lock:
             if not self._may_send(run):
                 return None
-# FORK-BEGIN tool-wait-cache-warming-admit
-            if tool_waits_only(self.agent) and not self._tool_running():
-                self._stop("this route is warmed only while a tool runs", lifecycle=True)
-                return None
-# FORK-END tool-wait-cache-warming-admit
             budget = run.budget
             run.inflight_tool = self._booked_on_run(run)
             if run.inflight_tool:
@@ -625,6 +638,13 @@ class PromptCacheWarmer:
         set_session_context(run.billing.get("session_id") or "")  # the timer thread's log lines name the chat
         with run.lock:
             run.timer = None
+# FORK-BEGIN tool-wait-cache-warming-still-waiting
+        if run.wait_until:
+            run.waiting = time.time() < run.wait_until and awaits_own_work(self.agent)
+            if not run.waiting and (not run.idle_ok or run.tool_warms >= WARM_BUDGET):
+                self._stop_if_current(run, "the work this session waited on is over, or took too long")
+                return
+# FORK-END tool-wait-cache-warming-still-waiting
         # Pricing may be slow (a pricing fetch); it decides nothing until admission rechecks.
         decision = self._evaluate(run)
         self._last_decision = decision
@@ -657,7 +677,7 @@ class PromptCacheWarmer:
             self._stop_if_current(run, miss)
             return
 # FORK-BEGIN tool-wait-cache-warming-miss
-        if miss is not None and tool_waits_only(self.agent):
+        if miss is not None and runtime_marked_route(self.agent):
             # The rewrite is paid and stays on this wait's account: no retry could still save it. The next tool
             # wait starts afresh, unless two waits in a row found the cache gone, whatever part of it survived.
             if self._miss_ends_warming(run, message) or self._miss_streak[1] >= REAL_MISSES_TO_STOP:
@@ -849,7 +869,7 @@ class PromptCacheWarmer:
             # A byte-identical replay inside OpenRouter's response-cache TTL would be answered
             # from that cache and never reach (or refresh) the prompt cache upstream.
 # FORK-BEGIN tool-wait-cache-warming-header
-            if tool_waits_only(self.agent):  # its client queues for a process slot: never past this refresh's deadline
+            if runtime_marked_route(self.agent):  # its client queues for a process slot: never past this refresh's deadline
                 kwargs["timeout"] = max(0.05, run.refresh_deadline_at - time.time())
             else:  # and it refuses headers it does not know
                 kwargs["extra_headers"] = {**(kwargs.get("extra_headers") or {}), "X-OpenRouter-Cache": "false"}
@@ -1044,7 +1064,7 @@ class PromptCacheWarmer:
 
         agent = self.agent
 # FORK-BEGIN tool-wait-cache-warming-known
-        if tool_waits_only(agent):  # its runtime names a cost only in a finished reply; the list price decides
+        if runtime_marked_route(agent):  # its runtime names a cost only in a finished reply; the list price decides
             price = self._pricing()
             return bool(price and price.cache_read_cost_per_million and price.cache_write_cost_per_million)
 # FORK-END tool-wait-cache-warming-known
@@ -1067,7 +1087,7 @@ class PromptCacheWarmer:
             from agent.usage_pricing import get_pricing_entry
 
 # FORK-BEGIN tool-wait-cache-warming-price
-            if tool_waits_only(agent):  # weighs a keep-alive against the rewrite; never shown or billed
+            if runtime_marked_route(agent):  # weighs a keep-alive against the rewrite; never shown or billed
                 return get_pricing_entry(agent.model.removesuffix("[1m]"), provider="anthropic")
 # FORK-END tool-wait-cache-warming-price
             return get_pricing_entry(

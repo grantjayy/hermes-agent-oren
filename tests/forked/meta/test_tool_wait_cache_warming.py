@@ -1,6 +1,7 @@
 # FORK-FILE tool-wait-cache-warming
 """A route whose own runtime places Anthropic cache markers (a subscription behind an external process) has no
-price of its own. Its prompt cache is kept warm at the model's list price while a tool runs, and only then."""
+price of its own. Its prompt cache is kept warm at the model's list price, like any other route's. A session that
+ended its turn on its own background work stays warm until that work wakes it, on every route."""
 
 import time
 from collections import OrderedDict
@@ -10,6 +11,7 @@ import pytest
 
 import agent.prompt_cache_lifecycle as pcw
 from agent.prompt_cache_clock import attempt_facts, record_cache_response
+from agent.prompt_cache_lifecycle import own_work
 from agent.prompt_cache_lifecycle import warmer as warmer_module
 from agent.prompt_cache_lifecycle.warmer import _Spent
 from agent.usage_pricing import estimate_usage_cost, get_pricing_entry, normalize_usage
@@ -20,6 +22,7 @@ ROUTE = "fork-runtime-cached"
 URL = f"process://{ROUTE}"
 MODEL = "claude-opus-5-6[1m]"
 PREFIX = 200_000
+KEY = "agent:main:local:dm:local-abc"
 
 
 class _Profile(ProviderProfile):
@@ -76,6 +79,7 @@ def _agent(client, **over):
         api_mode="chat_completions", provider=ROUTE, base_url=URL, model=MODEL, api_key="", client=client,
         _use_prompt_caching=False, _cache_disabled=False, _interrupt_requested=False, _executing_tools=True,
         session_api_calls=3, session_id="s", _session_db=None, log_prefix="", platform="cli", _user_turn_count=1,
+        _gateway_session_key=KEY,
         compression_enabled=True, context_compressor=SimpleNamespace(threshold_tokens=1000, last_prompt_tokens=PREFIX),
         **{f"session_{k}_tokens": 0 for k in
            ("prompt", "completion", "total", "input", "output", "cache_read", "cache_write", "reasoning")},
@@ -189,17 +193,112 @@ def test_a_hit_between_two_misses_keeps_the_session_warm():
     warmer._run.timer.cancel()
 
 
-@pytest.mark.parametrize("waiting", ["idle", "reply"])
-def test_nothing_is_sent_while_no_tool_runs(waiting):
-    client = _Client()
-    agent = _agent(client, _executing_tools=False)
-    warmer, _ = _reply_arrives(agent)
-    if waiting == "reply":
-        warmer.start_in_flight(dict(REQUEST))
-    if warmer._run is not None:
+def _fires_until_it_stops(warmer, most=40):
+    for _ in range(most):
+        if warmer._run is None:
+            return
         _timer_fires(warmer)
-    assert client.calls == []
+    raise AssertionError("keep-alives never ended")
+
+
+def _turn_ends(agent):
+    agent._executing_tools = False
+    warmer, refused = _reply_arrives(agent)
+    assert refused is None
+    warmer.end_turn()
+    return warmer
+
+
+@pytest.fixture
+def work():
+    """A wake source a plugin could register; ``work["runs"]`` is whether the session's work still runs."""
+    state = {"runs": True}
+    remove = own_work.register_wake_source(lambda key: key == KEY and state["runs"])
+    yield state
+    remove()
+
+
+def test_an_idle_chat_gets_the_same_three_keep_alives_as_on_any_route():
+    client = _Client()
+    warmer = _turn_ends(_agent(client))
+    _fires_until_it_stops(warmer)
+    assert len(client.calls) == pcw.WARM_BUDGET
+
+
+def test_a_machine_session_with_nothing_pending_stops_at_its_turn_end(work):
+    client = _Client()
+    work["runs"] = False
+    warmer = _turn_ends(_agent(client, platform="oneshot"))
     assert warmer._run is None
+    assert client.calls == []
+
+
+@pytest.mark.parametrize("platform", ["oneshot", "cli"])
+def test_a_session_that_waits_on_its_own_work_stays_warm_past_the_idle_budget(work, platform):
+    client = _Client()
+    warmer = _turn_ends(_agent(client, platform=platform))
+    for _ in range(pcw.WARM_BUDGET + 2):
+        _timer_fires(warmer)
+    assert len(client.calls) == pcw.WARM_BUDGET + 2
+    work["runs"] = False
+    _timer_fires(warmer)
+    assert warmer._run is None, "nothing will wake it any more"
+    assert len(client.calls) == pcw.WARM_BUDGET + 2
+
+
+def test_the_wait_ends_after_thirty_minutes_even_when_the_work_still_runs(work):
+    client = _Client()
+    warmer = _turn_ends(_agent(client, platform="oneshot"))
+    assert 1790 < warmer._run.wait_until - time.time() <= 1800
+    _timer_fires(warmer)
+    warmer._run.wait_until = time.time() - 1
+    _timer_fires(warmer)
+    assert warmer._run is None
+    assert len(client.calls) == 1
+
+
+def test_a_background_process_counts_only_while_its_end_starts_a_turn(monkeypatch):
+    from terminal_backends import process_registry as registry_module
+
+    registry = registry_module.process_registry
+    session = registry_module.ProcessSession(id="proc_own_work", command="ci", session_key=KEY, notify_on_complete=True)
+    monkeypatch.setitem(registry._running, session.id, session)
+    assert own_work.awaits_own_work(_agent(None))
+    assert not own_work.awaits_own_work(_agent(None, _gateway_session_key=KEY + "2"))
+    session.notify_on_complete = False
+    assert not own_work.awaits_own_work(_agent(None)), "a dev server never wakes the session"
+
+
+@pytest.mark.parametrize("status, waits", [("running", True), ("ready", True), ("blocked", False), ("done", False)])
+def test_a_moving_card_on_any_board_counts(tmp_path, monkeypatch, status, waits):
+    from hermes_cli import kanban_db, kanban_db_boards, kanban_db_connect, kanban_db_notify
+
+    monkeypatch.setenv("HERMES_KANBAN_HOME", str(tmp_path))
+    monkeypatch.delenv("HERMES_KANBAN_DB", raising=False)
+    monkeypatch.delenv("HERMES_KANBAN_BOARD", raising=False)
+    kanban_db_boards.create_board("side-board")
+    conn = kanban_db_connect.connect(board="side-board")
+    try:
+        card = kanban_db.create_task(conn, title="review", assignee="worker")
+        kanban_db_notify.add_notify_sub(conn, task_id=card, platform="local", chat_id="local-abc")
+        conn.execute("UPDATE tasks SET status = ? WHERE id = ?", (status, card))
+        conn.commit()
+    finally:
+        conn.close()
+    assert own_work.awaits_own_work(_agent(None)) is waits
+    assert not own_work.awaits_own_work(_agent(None, _gateway_session_key="agent:main:local:dm:local-abcd"))
+
+
+def test_a_broken_source_never_reaches_the_turn():
+    def broken(_key):
+        raise RuntimeError("store gone")
+
+    remove = own_work.register_wake_source(broken)
+    try:
+        assert not own_work.awaits_own_work(_agent(None))
+    finally:
+        remove()
+        remove()
 
 
 def test_a_chat_is_not_compacted_early_because_its_keep_alives_ended():
