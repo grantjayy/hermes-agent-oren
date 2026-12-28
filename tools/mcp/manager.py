@@ -398,6 +398,9 @@ def _select_new_servers(servers: dict[str, dict]) -> dict[str, dict]:
             and mcp_server_enabled(v) and not _connect_cooldown_active(k)}
         stale_cached = [_store.servers[keys[k]] for k, v in servers.items()
                         if keys[k] in _store.servers and mcp_server_enabled(v)
+# FORK-BEGIN mcp-idle-keeps-tools
+                        and getattr(_store.servers[keys[k]], "_recycled_reason", None) is None
+# FORK-END mcp-idle-keeps-tools
                         and getattr(_store.servers[keys[k]], "session", None) is None]
         for srv_name in new_servers:
             _store.connecting.add(keys[srv_name])

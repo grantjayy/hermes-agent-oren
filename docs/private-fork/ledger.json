@@ -1105,6 +1105,17 @@
         "tests/tui_gateway/test_detached_process_notify_keepalive.py#long-job-completion-wake-aged-unpublished-exit",
         "tests/tui_gateway/test_detached_process_notify_keepalive.py#long-job-completion-wake-aged-queued"
       ]
+    },
+    {
+      "id": "mcp-idle-keeps-tools",
+      "status": "implemented",
+      "paths": [
+        "tests/forked/meta/test_mcp_idle_keeps_tools.py"
+      ],
+      "brackets": [
+        "tools/mcp/handlers.py#mcp-idle-keeps-tools",
+        "tools/mcp/manager.py#mcp-idle-keeps-tools"
+      ]
     }
   ],
   "files": {
@@ -1211,7 +1222,8 @@
     "tests/forked/meta/test_tool_wait_cache_warming.py": "tool-wait-cache-warming",
     "tests/forked/meta/test_compaction_reply_budget.py": "compaction-reply-budget",
     "tests/forked/meta/test_x_search_parallel.py": "x-search-parallel",
-    "tests/forked/meta/test_long_job_completion_wake.py": "long-job-completion-wake"
+    "tests/forked/meta/test_long_job_completion_wake.py": "long-job-completion-wake",
+    "tests/forked/meta/test_mcp_idle_keeps_tools.py": "mcp-idle-keeps-tools"
   },
   "deletions": {},
   "external": {
@@ -1748,7 +1760,8 @@
     "gateway/run_notifications.py#long-job-completion-wake-unread-plain": "                if process_registry.is_completion_consumed(session_id):\n",
     "tests/terminal_backends/test_process_registry_completion_races.py#long-job-completion-wake-aged-scope-stop": "    session.started_at -= module.FINISHED_TTL_SECONDS + 1\n    registry._finish_exited(session, 0)\n",
     "tests/tui_gateway/test_detached_process_notify_keepalive.py#long-job-completion-wake-aged-unpublished": "    proc.started_at = time.time() - FINISHED_TTL_SECONDS - 1\n    proc.mark_exited(0)\n    publish = registry._publish_finished\n",
-    "tests/tui_gateway/test_detached_process_notify_keepalive.py#long-job-completion-wake-aged-queued": "    proc.started_at = time.time() - FINISHED_TTL_SECONDS - 1\n    proc.mark_exited(0)\n    registry._move_to_finished(proc)\n"
+    "tests/tui_gateway/test_detached_process_notify_keepalive.py#long-job-completion-wake-aged-queued": "    proc.started_at = time.time() - FINISHED_TTL_SECONDS - 1\n    proc.mark_exited(0)\n    registry._move_to_finished(proc)\n",
+    "tools/mcp/handlers.py#mcp-idle-keeps-tools": "                    or getattr(server, \"session\", None) is None\n"
   },
   "bracket_owners": {
     "cron/scheduler_delivery.py#archive-result-refusal": "gateway-human-turn-unarchive",
