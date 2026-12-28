@@ -16,10 +16,8 @@ from typing import Any, Literal, Optional
 
 from agent.compaction._scaffolding import _SYNTHETIC_USER_FLAGS, _message_text
 from agent.compaction.row_kinds import is_real_user_message as _row_is_real_user_message
-from agent.model_metadata import estimate_messages_tokens_rough
-# FORK-BEGIN compaction-reply-budget-import
-from agent.model_metadata import estimate_request_tokens_rough, message_token_weights
-# FORK-END compaction-reply-budget-import
+from agent.model_metadata import estimate_messages_tokens_rough, estimate_request_tokens_rough, message_token_weights
+from agent.turn_surface_tools import request_tools
 from session_rules.turns import (
     _strip_context_summary_handoff_message,
     coalesce_tool_call_id,
@@ -114,7 +112,7 @@ def _pruned_skill_reload_notice(compressed: list) -> str:
     """Reload notice for skills whose bodies were pruned, or ``""``.
     Scans ``[SKILL_PRUNED: ...]`` markers in the post-compression transcript; first-seen order, deduplicated,
     capped at ``_MAX_PRUNED_SKILL_MARKERS``."""
-    from agent.context_compressor import _MAX_PRUNED_SKILL_MARKERS, _extract_pruned_skill_names
+    from agent.compaction.context_compressor import _MAX_PRUNED_SKILL_MARKERS, _extract_pruned_skill_names
     names: list = []
     for message in compressed:
         if not isinstance(message, dict):
@@ -166,7 +164,7 @@ CompressedUserTurnOutcome = Literal[
 
 def _insert_real_user_anchor(messages: list, anchor: dict) -> CompressedUserTurnOutcome:
     """Insert the latest human turn without breaking role alternation."""
-    from agent.context_compressor import _DB_PERSISTED_MARKER, ContextCompressor
+    from agent.compaction.context_compressor import _DB_PERSISTED_MARKER, ContextCompressor
 
     def _role(msg: Any) -> Optional[str]:
         return msg.get("role") if isinstance(msg, dict) else None
@@ -207,7 +205,7 @@ def _ensure_compressed_has_user_turn(original_messages: list, compressed: list) 
     # caller keeps, so without the stamp the next _persist_session → _flush_messages_to_session_db_unlocked
     # walk treats the whole compacted transcript as unpersisted and re-INSERTs it — the live set doubles on
     # every compaction (~58K → ~512K tokens in production).
-    from agent.context_compressor import ContextCompressor, _fresh_compaction_message_copy
+    from agent.compaction.context_compressor import ContextCompressor, _fresh_compaction_message_copy
     if any(ContextCompressor._has_merged_inflight_replay(message) for message in compressed):
         # The in-flight request was restated onto the summary carrier (#100818); an anchor would duplicate it.
         return "already_present"
@@ -293,7 +291,7 @@ def _stamp_scoped_twins(targets: list, source: dict, *, exact_counts_stamped: bo
     Exact-timestamp twins are preferred: when the source carries a timestamp and any exact twin was stamped
     (or, with ``exact_counts_stamped``, merely exists), the broad scoped pass is skipped so a content-equal
     old duplicate is left alone."""
-    from agent.context_compressor import _DB_PERSISTED_MARKER
+    from agent.compaction.context_compressor import _DB_PERSISTED_MARKER
     source_timestamp = source.get("timestamp")
     exact_hit = False
     if source_timestamp is not None:
@@ -505,7 +503,7 @@ def _insert_missing_reply_slice(
     reused_ids: frozenset, rough_in: int, session_id: Optional[str], min_pos: int = 0,
 ) -> list[dict]:
     """Reinsert the earliest valid, shrink-safe suffix of ``original_messages[start:end]``."""
-    from agent.context_compressor import _DB_PERSISTED_MARKER, _fresh_compaction_message_copy
+    from agent.compaction.context_compressor import _DB_PERSISTED_MARKER, _fresh_compaction_message_copy
 
     index = _reply_insertion_index(original_messages[end:], compressed, reused_ids=reused_ids, min_pos=min_pos)
     if index is None:
@@ -547,12 +545,11 @@ def _insert_missing_reply_slice(
     return []
 
 
-# FORK-BEGIN compaction-reply-budget
 def _reply_replay_floor(
     messages: list, compressed: list, missing_runs: list[tuple[int, int]], span_end: int, rough_in: int,
     *, agent: Any, system_message: str,
 ) -> int:
-    """Limit replay of folded tool rounds to half the available savings.
+    """Limit replay of folded tool rounds to half the available savings (#173645).
 
     Charge only missing rows, newest first, across all gaps in the previous reply. Its final
     answer still gets the ordinary shrink guard even if it alone exceeds this budget. The slice
@@ -568,10 +565,12 @@ def _reply_replay_floor(
     # An over-threshold input can save half its excess and still trigger another compaction.
     # Spend at most half the space left before the trigger, including the current prompt and schemas.
     ceiling = rough_in
-    threshold = getattr(agent.context_compressor, "threshold_tokens", None) if agent is not None else None
+    compressor = agent.context_compressor if agent is not None else None
+    threshold = compressor.threshold_tokens if compressor is not None else None
     if isinstance(threshold, int) and threshold > 0:
         overhead = estimate_request_tokens_rough(
-            [], system_prompt=agent._cached_system_prompt or system_message, tools=agent.tools or None,
+            [], system_prompt=agent._cached_system_prompt or system_message,
+            tools=request_tools(agent, agent.tools) or None,
         )
         ceiling = min(ceiling, threshold - overhead)
     remaining = (ceiling - estimate_messages_tokens_rough(compressed)) // 2
@@ -584,19 +583,15 @@ def _reply_replay_floor(
     return 0
 
 
-# FORK-END compaction-reply-budget
 def _ensure_compressed_keeps_last_assistant_reply(
-    original_messages: list, compressed: list, *, session_id: Optional[str] = None,
-# FORK-BEGIN compaction-reply-budget-arguments
-    agent: Any = None, system_message: str = "",
-# FORK-END compaction-reply-budget-arguments
+    original_messages: list, compressed: list, *, session_id: Optional[str] = None, agent: Any = None, system_message: str = "",
 ) -> Optional[list[dict]]:
-    """Keep all visible rows of the latest delivered assistant reply live across compaction (#118900, #166356).
+    """Keep the latest delivered reply live across compaction (#118900, #166356).
 
     Covers both single-row replies and multi-row replies (``[assistant text A + tool_call][tool]...[assistant text B]``)
     so an engine folding away earlier visible rows of the just-delivered turn cannot silently drop them from the
     active set. Runs FIRST at the commit boundary, enforces strict role alternation, atomic tool groups, and the
-    commit-site shrink guard (falling back to a later visible suffix when the full turn would prevent shrinking).
+    commit-site shrink guard (falling back to a later visible suffix when the full turn would exceed the replay budget).
 
     Returns the list of exact dicts placed into ``compressed`` (the caller names them as carried rows at commit),
     or ``None`` when nothing was reinserted.
@@ -647,21 +642,25 @@ def _ensure_compressed_keeps_last_assistant_reply(
     if not missing_runs:
         return None
 
+    # When only the handoff survived, reserve the follow-up before pricing old tool rounds.
+    # Otherwise the user anchor can land between a replayed result and its closing answer.
+    # An idle /compress ends on the reply itself: its request must be anchored first too, or it
+    # lands after the answer.
+    if (compressed and isinstance(compressed[-1], dict) and compressed[-1].get("role") == "user"
+            and is_compaction_summary_message(compressed[-1])
+            and (_is_real_user_message(original_messages[-1]) or span_end == len(original_messages) - 1)):
+        _ensure_compressed_has_user_turn(original_messages, compressed)
+
     rough_in = estimate_messages_tokens_rough(original_messages)
-# FORK-BEGIN compaction-reply-budget-floor
     floor = _reply_replay_floor(
         original_messages, compressed, missing_runs, span_end, rough_in, agent=agent, system_message=system_message,
     )
-# FORK-END compaction-reply-budget-floor
     reinserted: list[dict] = []
     for run_start, run_end in reversed(missing_runs):
-# FORK-BEGIN compaction-reply-budget-apply
         if run_end <= floor:
             break
-        run_start = max(run_start, floor)
-# FORK-END compaction-reply-budget-apply
         added = _insert_missing_reply_slice(
-            original_messages, compressed, run_start, run_end,
+            original_messages, compressed, max(run_start, floor), run_end,
             reused_ids=reused_ids, rough_in=rough_in, session_id=session_id, min_pos=region_start,
         )
         if added:
@@ -693,7 +692,7 @@ def _continuation_marker_outcome(
     its own. A marker there opens that message for the model ("no human user turn was available",
     then what the human typed) and sits in the transcript as a message nobody sent, so none is added.
     """
-    from agent.context_compressor import COMPRESSION_CONTINUATION_USER_CONTENT
+    from agent.compaction.context_compressor import COMPRESSION_CONTINUATION_USER_CONTENT
     from agent.message_metadata import append_message
     from session_rules.turns import is_compaction_summary_message
 
