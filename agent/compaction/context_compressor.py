@@ -4,7 +4,6 @@ tail are protected (iterative summaries, token-budget tail, tool-output pruning 
 # FORK-BEGIN compaction-live-wake-inflight-health
 # health: allow FILE_LINES -- fork fences, removed or swapped for recorded upstream text, restore pinned upstream bytes
 # FORK-END compaction-live-wake-inflight-health
-
 import contextlib
 import contextvars
 import hashlib
