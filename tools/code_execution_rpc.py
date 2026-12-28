@@ -28,6 +28,9 @@ from tools.context import CallIds
 from agent.session_worktrees import note_nested_tool_call
 from agent.thread_scoped_output import thread_scoped_silence
 from tools.builtin.files.tracking import programmatic_file_read
+# FORK-BEGIN code-mode-parallel-import
+from tools.code_execution_parallel import in_parallel_call, serve_rpc_request
+# FORK-END code-mode-parallel-import
 from tools.registry import tool_error
 
 # Logger name kept as the origin module's so existing log expectations hold.
@@ -51,6 +54,10 @@ def dispatch_sandbox_call(tool_name: str, tool_args: dict, task_id: str, **ident
 # FORK-BEGIN code-mode-bridge-dispatch
         if bridge := tool_calls.sandbox_bridge_kwargs(tool_name):
             result = _dispatch_bridge_helper(tool_name, tool_args, task_id, {**identity, **bridge})
+        elif in_parallel_call():
+            with tool_calls.suppress_post_tool_call_hook(False):  # with an id of its own, the call also reports its end
+                result = tool_calls.handle_function_call(tool_name, tool_args, task_id=task_id,
+                                                         **tool_calls.sandbox_child_identity(), **identity)
         else:
             result = tool_calls.handle_function_call(tool_name, tool_args, task_id=task_id, **identity)
 # FORK-END code-mode-bridge-dispatch
@@ -352,7 +359,7 @@ def _rpc_server_loop(server_sock: socket.socket, task_id: str, tool_call_log: li
                      tool_call_counter: list, max_tool_calls: int, allowed_tools: frozenset,
 # FORK-BEGIN code-mode-bridge-turn-end-loop
                      stop_event: threading.Event, rpc_token: str, dispatch=None,
-                     ended_cell: Optional[Callable[[], bool]] = None):
+                     ended_cell: Optional[Callable[[], bool]] = None, in_cell: Optional[Callable] = None):
 # FORK-END code-mode-bridge-turn-end-loop
     """Accept one client and serve newline-delimited JSON requests until it disconnects, idles
     300s, or the call limit is reached. ``tool_call_counter`` is a mutable ``[int]``. ``dispatch``
@@ -393,13 +400,16 @@ def _rpc_server_loop(server_sock: socket.socket, task_id: str, tool_call_log: li
                 except (ValueError, RecursionError) as exc:  # also a number too long to convert, nesting too deep
                     resp = tool_error(f"Invalid RPC request: {exc}")
                 else:
-                    resp = _handle_rpc_request(
-                        request, allowed_tools=allowed_tools, tool_call_counter=tool_call_counter,
+# FORK-BEGIN code-mode-parallel-serve
+                    resp = serve_rpc_request(
+                        _handle_rpc_request, request, ended_cell=ended_cell, in_cell=in_cell,
+                        allowed_tools=allowed_tools, tool_call_counter=tool_call_counter,
+# FORK-END code-mode-parallel-serve
                         max_tool_calls=max_tool_calls, dispatch=dispatch, tool_call_log=tool_call_log,
                         call_start=call_start, where="sandbox",
                     ) if _rpc_token_ok(request, rpc_token) else tool_error("Unauthorized RPC request")
 # FORK-BEGIN code-mode-bridge-turn-end-reply
-                if ended_cell is not None and ended_cell():
+                if resp is None or (ended_cell is not None and ended_cell()):
                     # The counted call ended its cell's turn: no reply, so Python never resumes; the host
                     # kills the kernel. The connection stays open, since a closed one makes the client
                     # send the call again.
