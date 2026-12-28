@@ -1144,7 +1144,7 @@ async def _compaction_threshold(runner, hs, source, session_key, context_length)
         return threshold
     from types import SimpleNamespace
     from agent.agent_init import _compressor_max_tokens
-    from agent.context_compressor import ContextCompressor, resolve_model_threshold
+    from agent.compaction.context_compressor import ContextCompressor, resolve_model_threshold
     data = hs.data if isinstance(hs.data, dict) else {}
     _model, runtime = await asyncio.to_thread(runner._resolve_session_agent_runtime, source=source,
                                               session_key=session_key, user_config=data or None)
