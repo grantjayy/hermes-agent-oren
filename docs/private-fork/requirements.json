@@ -481,7 +481,7 @@
     },
     {
       "id": "tool-wait-cache-warming",
-      "outcome": "On a route whose external process places its own Anthropic cache markers, the prompt cache stays warm while a tool runs. Hermes weighs each keep-alive at the model's Anthropic list price, sends no more of them in one tool wait than the rewrite they prevent is worth, and stops that wait at the first one that finds the cache gone. Such a route sends no keep-alive while a chat is idle or a reply generates, is not compacted at the cache edge, and shows the same session prices as before. Retire when upstream keeps the cache of these routes warm during tool calls.",
+      "outcome": "On a route whose external process places its own Anthropic cache markers, Hermes keeps the prompt cache warm as on any other route, and weighs each keep-alive at the model's Anthropic list price. A wait sends no more of them than the rewrite they prevent is worth, and stops at the first one that finds the cache gone. Such a route is not compacted at the cache edge and shows the same session prices as before. On every route, a session that ends its turn while a background process, a delegation, a moving Kanban card or a plugin's wake source of its own will still wake it stays warm until that work ends, for at most 30 minutes, also when no person types into it. Retire the route part when upstream warms these routes, and the waiting part when upstream keeps waiting sessions warm.",
       "mode": "core",
       "tests": [
         "tests/forked/meta/test_tool_wait_cache_warming.py"
