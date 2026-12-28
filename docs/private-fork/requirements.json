@@ -510,6 +510,14 @@
       "tests": [
         "tests/forked/meta/test_long_job_completion_wake.py"
       ]
+    },
+    {
+      "id": "mcp-idle-keeps-tools",
+      "outcome": "A local (stdio) MCP server that stopped on purpose, because of idle_timeout_seconds or max_lifetime_seconds, keeps its tools in every session and scheduled job of its profile, and tool discovery leaves it stopped. Only a call starts it again. A server that failed or cannot start again still loses its tools. Retire when upstream's tool registration and its server discovery both leave a recycled server alone.",
+      "mode": "core",
+      "tests": [
+        "tests/forked/meta/test_mcp_idle_keeps_tools.py"
+      ]
     }
   ]
 }
