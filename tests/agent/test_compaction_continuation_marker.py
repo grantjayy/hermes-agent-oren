@@ -40,7 +40,10 @@ def _markers(messages):
     return [m for m in messages if m.get("role") == "user" and m.get("content") == COMPRESSION_CONTINUATION_USER_CONTENT]
 
 
-def test_marker_is_added_only_while_a_model_call_is_in_flight(monkeypatch):
+# FORK-BEGIN compaction-live-wake-inflight-marker-cases
+@pytest.mark.parametrize("typed_wake", [False, True], ids=["native-placeholder", "retained-typed-wake"])
+def test_marker_is_added_only_while_a_model_call_is_in_flight(monkeypatch, typed_wake):
+# FORK-END compaction-live-wake-inflight-marker-cases
     """A mid-turn compaction re-states the request on the carrier and the turn finishes: the next
     compaction, between turns, has no human row to restore and no call to continue. A turn a background
     process then wakes in the same chat is in flight when it compacts, and still gets the marker."""
@@ -70,15 +73,25 @@ def test_marker_is_added_only_while_a_model_call_is_in_flight(monkeypatch):
     call = {"id": "wake_1", "type": "function", "function": {"name": "terminal", "arguments": "{}"}}
     woken = [
         *between_turns,
+# FORK-BEGIN compaction-live-wake-inflight-marker-row
         {"role": "user", "content": "[IMPORTANT: Background process proc_1 completed normally (exit code 0).]",
-         "display_kind": "process_complete"},
+         **({"display_kind": "process_complete"} if typed_wake else {})},
+# FORK-END compaction-live-wake-inflight-marker-row
         {"role": "assistant", "content": "", "tool_calls": [call]},
         {"role": "tool", "tool_call_id": "wake_1", "content": "ok"},
     ]
     in_flight = compressor.compress(woken, current_tokens=90_000, force=True)
 
-    assert _ensure_compressed_has_user_turn(woken, in_flight) == "placeholder_appended"
-    assert _markers(in_flight) == [in_flight[-1]]
+# FORK-BEGIN compaction-live-wake-inflight-marker-expectation
+    if typed_wake:
+        assert _ensure_compressed_has_user_turn(woken, in_flight) == "already_present"
+        kept = [row for row in in_flight if row.get("display_kind") == "process_complete"]
+        assert [row["content"] for row in kept] == [woken[-3]["content"]]
+        assert not _markers(in_flight)
+    else:
+        assert _ensure_compressed_has_user_turn(woken, in_flight) == "placeholder_appended"
+        assert _markers(in_flight) == [in_flight[-1]]
+# FORK-END compaction-live-wake-inflight-marker-expectation
 
     # The woken turn goes on and compacts again with the marker in the summarised region: the handoff
     # quotes what the user typed, and the marker is nobody's words.

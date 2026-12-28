@@ -695,6 +695,9 @@
         "session_rules/turns.py#compaction-live-wake-inflight-join",
         "session_rules/turns.py#compaction-live-wake-inflight-join-merge",
         "agent/compaction/transcript_anchors.py#compaction-live-wake-inflight-kept-wake",
+        "tests/agent/test_compaction_continuation_marker.py#compaction-live-wake-inflight-marker-cases",
+        "tests/agent/test_compaction_continuation_marker.py#compaction-live-wake-inflight-marker-row",
+        "tests/agent/test_compaction_continuation_marker.py#compaction-live-wake-inflight-marker-expectation",
         "session_rules/turns.py#compaction-live-wake-inflight-join-sources"
       ]
     },
@@ -1560,6 +1563,9 @@
     }
   },
   "replacements": {
+    "tests/agent/test_compaction_continuation_marker.py#compaction-live-wake-inflight-marker-cases": "def test_marker_is_added_only_while_a_model_call_is_in_flight(monkeypatch):\n",
+    "tests/agent/test_compaction_continuation_marker.py#compaction-live-wake-inflight-marker-row": "        {\"role\": \"user\", \"content\": \"[IMPORTANT: Background process proc_1 completed normally (exit code 0).]\",\n         \"display_kind\": \"process_complete\"},\n",
+    "tests/agent/test_compaction_continuation_marker.py#compaction-live-wake-inflight-marker-expectation": "    assert _ensure_compressed_has_user_turn(woken, in_flight) == \"placeholder_appended\"\n    assert _markers(in_flight) == [in_flight[-1]]\n",
     "tests/gateway/test_local_tool_turn_wire_parity.py#quiet-client-events-wire-parity-ref": "    authority._stamp_claim(SimpleNamespace(session_id=\"sid\"), live, row)\n",
     "agent/tool_snapshot.py#provider-tool-deferral-pin-memory": "            _mem.update(reconciled_mem)\n",
     "agent/tool_snapshot.py#provider-tool-deferral-pin-engine": "                _eng &= merged_names\n",
@@ -1783,6 +1789,9 @@
     "tools/mcp/handlers.py#mcp-idle-keeps-tools": "                    or getattr(server, \"session\", None) is None\n"
   },
   "bracket_owners": {
+    "tests/agent/test_compaction_continuation_marker.py#compaction-live-wake-inflight-marker-cases": "compaction-live-wake-inflight",
+    "tests/agent/test_compaction_continuation_marker.py#compaction-live-wake-inflight-marker-row": "compaction-live-wake-inflight",
+    "tests/agent/test_compaction_continuation_marker.py#compaction-live-wake-inflight-marker-expectation": "compaction-live-wake-inflight",
     "tests/gateway/test_local_tool_turn_wire_parity.py#quiet-client-events-wire-parity-ref": "quiet-client-events",
     "agent/tool_snapshot.py#provider-tool-deferral-pin-memory": "provider-tool-deferral",
     "agent/tool_snapshot.py#provider-tool-deferral-pin-engine": "provider-tool-deferral",
