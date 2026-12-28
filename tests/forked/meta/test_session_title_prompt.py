@@ -13,7 +13,7 @@ from tests.fakes.fake_llm_provider import Text
 OPENER = "Plan the synthetic widget migration"
 MATCH_USER_RULE = "- Write the title in the same language as the user's message."
 BUILTIN_START = "You name chat sessions."
-BUILTIN_END = 'Reply with JSON only: {"title": "..."}'
+BUILTIN_END = 'Reply with JSON only: {"title": "...", "needs_context": false}'
 
 
 def _sent_request(fake_llm, hermes_home, title_config: dict) -> dict:
