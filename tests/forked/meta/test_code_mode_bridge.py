@@ -724,6 +724,23 @@ def test_a_raising_engine_tool_returns_the_top_level_error_text_from_a_cell(prov
         ("post", ENGINE_READ, "cell-raise#1")]
 
 
+
+def test_cell_tool_call_keeps_builtin_calls_on_the_agent_device(provider_session, tmp_path):
+    session = provider_session([*PROVIDER_TOOLSETS, "terminal"])
+    marker = tmp_path / "local.txt"
+    command = f"touch {marker}"
+    refused, receipt, _ = _cell(session.agent, [f"tool_call('terminal', {{'command': {command!r}, 'device': 'user'}})"],
+                                "remote-refused", "run locally only")
+    assert "always use the agent's own terminal backend" in refused[0]["error"]
+    assert not marker.exists()
+    assert receipt["tool_calls_made"] == 1
+    assert _child_events(session.events, "remote-refused") == [
+        ("pre", "terminal", "remote-refused#1"), ("post", "terminal", "remote-refused#1")]
+    allowed, _, _ = _cell(session.agent, [f"tool_call('terminal', {{'command': {command!r}}})"],
+                          "local-allowed", "run locally")
+    assert allowed[0]["exit_code"] == 0 and marker.is_file()
+
+
 def test_routed_cell_calls_count_against_the_cell_budget(provider_session):
     session = provider_session(max_tool_calls=2)
     printed, result, _ = _cell(session.agent, [f"tool_call({ENGINE_READ!r}, {{'query': {q!r}}})" for q in "xyz"],

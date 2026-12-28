@@ -23,7 +23,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from agent.completion_notices.rendering import TimelineNotification, format_process_notification
-from agent.context_compressor import (
+from agent.compaction.context_compressor import (
     _INFLIGHT_TASK_REPLAY_HEADER, _SUMMARY_END_MARKER, SUMMARY_PREFIX, ContextCompressor,
 )
 from agent.compaction._engine_bindings import finalize_context_engine_compression_notification
@@ -103,7 +103,7 @@ def _text(message: dict[str, Any]) -> str:
 
 
 def _compressor() -> ContextCompressor:
-    with patch("agent.context_compressor.get_model_context_length", return_value=100_000):
+    with patch("agent.compaction.context_compressor.get_model_context_length", return_value=100_000):
         compressor = ContextCompressor(model="test", quiet_mode=True, protect_first_n=2, protect_last_n=2)
     compressor.tail_token_budget = 500
     return compressor
@@ -113,7 +113,7 @@ def _compress(compressor: ContextCompressor, messages: list[dict[str, Any]]) -> 
     response = MagicMock()
     response.choices = [MagicMock()]
     response.choices[0].message.content = "## Summary\nRead many files for the current task."
-    with patch("agent.context_compressor.call_llm", return_value=response):
+    with patch("agent.compaction.context_compressor.call_llm", return_value=response):
         return compressor.compress(messages, current_tokens=200_000, force=True)
 
 
@@ -445,9 +445,9 @@ def live_agent(tmp_path, monkeypatch):
     from persistence_assembly import open_persistence, profile_scope
     from run_agent import AIAgent
 
-    monkeypatch.setattr("agent.context_compressor.call_llm", _aux_llm)
+    monkeypatch.setattr("agent.compaction.context_compressor.call_llm", _aux_llm)
     monkeypatch.setattr("agent.title_generator.call_llm", _aux_llm)
-    monkeypatch.setattr("agent.context_compressor.get_model_context_length", lambda *_args, **_kwargs: 100_000)
+    monkeypatch.setattr("agent.compaction.context_compressor.get_model_context_length", lambda *_args, **_kwargs: 100_000)
     monkeypatch.setattr("agent.process_bootstrap.OpenAI", MagicMock())
     db = open_persistence(profile_scope(home=tmp_path))
     seed_session(db, "sid", "test")

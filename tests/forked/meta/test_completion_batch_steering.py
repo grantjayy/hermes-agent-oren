@@ -546,7 +546,7 @@ async def test_an_empty_reply_after_taken_results_gets_the_recovery_of_one_after
 def test_compaction_after_taken_results_restates_the_persons_request(steered):
     """A compaction after the turn took results restates the person's request as the active one, as it does
     without them; the results row is never taken for the request."""
-    from agent.context_compressor import ContextCompressor, _SUMMARY_END_MARKER, SUMMARY_PREFIX
+    from agent.compaction.context_compressor import ContextCompressor, _SUMMARY_END_MARKER, SUMMARY_PREFIX
     from agent.compaction.transcript_anchors import _ensure_compressed_has_user_turn
     from tests.forked.meta.test_compaction_live_wake_inflight import (
         HUMAN_ASK, _compress, _compressor, _text, _tool_pairs)
@@ -604,7 +604,7 @@ def test_every_compaction_after_taken_results_restates_the_turns_own_request(liv
     """Through the agent's own compaction path (a real agent and store, the trigger of a 100k model), a turn that took
     results and then compacts three times restates its own request (a person's, or the wake it answers) after every
     handoff, as it does without the row, also when a compaction folds its summary into the results row."""
-    from agent.context_compressor import _INFLIGHT_TASK_REPLAY_HEADER, _SUMMARY_END_MARKER, SUMMARY_PREFIX
+    from agent.compaction.context_compressor import _INFLIGHT_TASK_REPLAY_HEADER, _SUMMARY_END_MARKER, SUMMARY_PREFIX
     from agent.turn_iteration_prep import prepare_iteration
     from agent.compaction.turn.preflight_flow import TurnCompactionGuard
     from agent.compaction.turn.preflight_flow import compress_after_tool_results

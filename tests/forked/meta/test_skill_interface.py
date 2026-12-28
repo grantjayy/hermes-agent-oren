@@ -105,7 +105,7 @@ def test_native_loading_preload_slash_and_compression() -> None:
 
 
 def test_native_compactor_preserves_reload_instruction() -> None:
-    from agent.context_compressor import ContextCompressor, SKILL_PRUNED_MARKER_PREFIX
+    from agent.compaction.context_compressor import ContextCompressor, SKILL_PRUNED_MARKER_PREFIX
 
     compressor = ContextCompressor(
         model="fixture-model", quiet_mode=True, protect_first_n=1, protect_last_n=2

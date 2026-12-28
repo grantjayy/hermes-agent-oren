@@ -571,7 +571,8 @@ def test_a_request_without_the_parameter_still_reads_every_row(chat):
     store, client = chat
     seed_messages(store, "chat", _user("go"), _assistant("", "a", reasoning="why"), _result("a"), _assistant("ok"))
     body = _get(client, order="latest", limit=10)
-    assert set(body) == {"session_id", "profile", "messages", "pagination"}
+    assert set(body) == {"session_id", "profile", "messages", "pagination", "capabilities"}
+    assert "session-history-reads-v1" in body["capabilities"]
     assert [m["role"] for m in body["messages"]] == ["user", "assistant", "tool", "assistant"]
     assert body["messages"][1]["reasoning"] == "why" and "tool_calls_after" not in body["messages"][0]
 
