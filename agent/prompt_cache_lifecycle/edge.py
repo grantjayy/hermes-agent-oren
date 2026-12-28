@@ -54,10 +54,9 @@ def human_paced(agent: Any) -> bool:
 
 
 # FORK-BEGIN tool-wait-cache-warming-route
-def tool_waits_only(agent: Any) -> bool:
-    """Whether *agent*'s route is kept warm only while a tool runs: an external process that places its own
-    Anthropic cache markers, on a plan with no price per token. A running tool is certain to be followed by a
-    request; an idle chat is not, so it gets no keep-alives and no compaction when they would have ended."""
+def runtime_marked_route(agent: Any) -> bool:
+    """Whether *agent*'s route is an external process that places its own Anthropic cache markers, on a plan
+    with no price per token: the list price decides its keep-alives, and it is not compacted when they end."""
     from agent.prompt_caching import declared_cache_spec
 
     base_url = str(getattr(agent, "base_url", "") or "")
@@ -128,8 +127,8 @@ def _session_gate(agent: Any) -> Optional[str]:
     if not human_paced(agent):
         return "machine_paced"
 # FORK-BEGIN tool-wait-cache-warming-edge
-    if tool_waits_only(agent):
-        return "tool_waits_only"
+    if runtime_marked_route(agent):
+        return "runtime_marked_route"
 # FORK-END tool-wait-cache-warming-edge
     threshold = getattr(getattr(agent, "context_compressor", None), "threshold_tokens", 0) or 0
     if _context_tokens(agent) < COMPACT_CONTEXT_FRACTION * threshold or threshold <= 0:
