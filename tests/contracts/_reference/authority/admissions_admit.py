@@ -118,11 +118,7 @@ class AdmitMixin:
                 if previous["request_id"] in rows.held_requests(authority, inherits_hold_from):
                     rows.add_held(authority, session_id, (request_id,))
 # FORK-END completion-wake-batches-carry-reference-hold
-            kept = resumes_hold
-            if (resumes_hold and not any(row["status"] == "unknown" for row in rows.session_rows(authority, session_id))
-                    and "unknown" not in self._worker_states(authority, self._tables(), rows._bound_id(session_id))):
-                rows.release_hold(authority, session_id)
-                kept = False
+            kept = resumes_hold and self._resume_hold(authority, session_id)
             if hold_result is not None:
                 hold_result.held, hold_result.kept = request_id in rows.held_requests(authority, session_id), kept
             meta = authority["meta"]

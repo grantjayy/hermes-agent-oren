@@ -40,6 +40,7 @@ from collections.abc import Callable
 
 from tools import calls as tool_calls
 # FORK-END code-mode-bridge-import
+from agent.redaction.as_read import strip_codes
 from agent.redaction.cut import clean_cut
 from tools.results import head_tail_split, truncation_notice
 from tools.code_output_advice import saved_output_advice
@@ -551,9 +552,8 @@ def _format_interrupted_output(stdout_text: str) -> str:
 def _sanitize_output_text(text: str) -> str:
     """ANSI strip + secret redaction for tool-bound output text. Output often echoes source/config,
     so redact_code_output keeps code_file=True except on env-dump-shaped lines."""
-    from utils.text import strip_ansi
-    from agent.redact import redact_code_output
-    return redact_code_output(strip_ansi(text))
+    from agent.redact import redact_code_output  # health: allow PLC0415 -- as on main: not loaded with this module
+    return redact_code_output(strip_codes(text, redact_code_output))
 
 
 def _clean_output(stdout_text: str, env: Any = None) -> tuple[str, dict[str, Any]]:
