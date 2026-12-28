@@ -521,7 +521,7 @@
     },
     {
       "id": "code-mode-parallel",
-      "outcome": "A script in a local execute_code cell that may import tool_call may also import parallel, which takes a list of (tool name, arguments) pairs and returns one result per pair in the same order. Consecutive calls that the agent loop itself admits as parallel-safe run at the same time, up to its own worker limit. File writes, terminal commands and every other call run alone, in the order given. Each call keeps its own permissions, hooks, approvals, child call id and place in the cell's call budget, and a failed or refused call returns its error in its own place without stopping the others. A call that ends the turn stops the rest of the list. Without the opt-in tool_call helper nothing changes. The smallest part of NousResearch/hermes-agent PR 162714 that the fork needs. Retire when the pinned upstream lets one execute_code script run several tool calls at the same time.",
+      "outcome": "A script in a local execute_code cell that may import tool_call may also import parallel, which takes a list of (tool name, arguments) pairs and returns one result per pair in the same order. Consecutive calls that the agent loop itself admits as parallel-safe run at the same time, up to its own worker limit. The settings of the calling session's own profile decide. File writes, terminal commands, connector tools and every other call run alone, in the order given. Each call keeps its own permissions, hooks, approvals, child call id and place in the cell's call budget, and a failed or refused call returns its error in its own place without stopping the others. A call that ends the turn stops the rest of the list. Without the opt-in tool_call helper nothing changes. The smallest part of NousResearch/hermes-agent PR 162714 that the fork needs. Retire when the pinned upstream lets one execute_code script run several tool calls at the same time.",
       "mode": "core",
       "tests": [
         "tests/forked/meta/test_code_mode_parallel.py"
@@ -529,7 +529,7 @@
     },
     {
       "id": "firecrawl-extract-parallel",
-      "outcome": "One web_extract call on Firecrawl loads up to four of its pages at the same time instead of one after another. Results keep the order of the URLs, a page that fails returns its own error, and a Stop starts no further page. Retire when the pinned upstream's Firecrawl provider loads the pages of one call concurrently.",
+      "outcome": "One web_extract call on Firecrawl with an API key or an own server loads up to four of its pages at the same time instead of one after another. Results keep the order of the URLs, a page that fails returns its own error, and a Stop starts no further page. The free keyless route is unchanged. Retire when the pinned upstream's Firecrawl provider loads the pages of one call concurrently.",
       "mode": "core",
       "tests": [
         "tests/forked/meta/test_firecrawl_extract_parallel.py"
