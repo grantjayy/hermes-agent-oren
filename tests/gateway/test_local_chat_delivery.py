@@ -322,7 +322,13 @@ async def test_kanban_drops_only_a_proven_deleted_chat_and_paces_the_rest(tmp_pa
         repair()
         restore_local_session(authority, sid)
         assert await tick() == [0, 0]
-        assert all(len(_admissions(authority, ref, t)) == 1 for t in task_ids)
+# FORK-BEGIN completion-wake-batches-recovered-chat-test
+        # A queued wake superseded by a batch keeps its receipt but does not run;
+        # only the surviving admission may carry the result to the model.
+        for task_id in task_ids:
+            assert len([row for row in _admissions(authority, ref, task_id)
+                        if row.outcome != 'cancelled']) == 1
+# FORK-END completion-wake-batches-recovered-chat-test
 
 
 @pytest.mark.asyncio

@@ -820,7 +820,8 @@
         "persistence/sqlite/conversation/sessions.py#completion-wake-batches-reset-children-sqlite",
         "tests/contracts/_reference/conversation/sessions_listing.py#completion-wake-batches-reset-children-reference",
         "gateway/kanban_watchers_notifier.py#completion-wake-batches-contention-import",
-        "gateway/kanban_watchers_notifier.py#completion-wake-batches-contention"
+        "gateway/kanban_watchers_notifier.py#completion-wake-batches-contention",
+        "tests/gateway/test_local_chat_delivery.py#completion-wake-batches-recovered-chat-test"
       ]
     },
     {
@@ -1583,6 +1584,7 @@
     }
   },
   "replacements": {
+    "tests/gateway/test_local_chat_delivery.py#completion-wake-batches-recovered-chat-test": "        assert all(len(_admissions(authority, ref, t)) == 1 for t in task_ids)\n",
     "tests/agent/test_compaction_continuation_marker.py#compaction-live-wake-inflight-marker-cases": "def test_marker_is_added_only_while_a_model_call_is_in_flight(monkeypatch):\n",
     "tests/agent/test_compaction_continuation_marker.py#compaction-live-wake-inflight-marker-row": "        {\"role\": \"user\", \"content\": \"[IMPORTANT: Background process proc_1 completed normally (exit code 0).]\",\n         \"display_kind\": \"process_complete\"},\n",
     "tests/agent/test_compaction_continuation_marker.py#compaction-live-wake-inflight-marker-expectation": "    assert _ensure_compressed_has_user_turn(woken, in_flight) == \"placeholder_appended\"\n    assert _markers(in_flight) == [in_flight[-1]]\n",
@@ -1811,6 +1813,7 @@
     "plugins/web/firecrawl/provider.py#firecrawl-extract-parallel": "        return [\n            {\"url\": url, \"error\": \"Interrupted\", \"title\": \"\"} if _is_interrupted() else await _scrape_one(url, formats, format)\n            for url in urls\n        ]\n"
   },
   "bracket_owners": {
+    "tests/gateway/test_local_chat_delivery.py#completion-wake-batches-recovered-chat-test": "completion-wake-batches",
     "tests/agent/test_compaction_continuation_marker.py#compaction-live-wake-inflight-marker-cases": "compaction-live-wake-inflight",
     "tests/agent/test_compaction_continuation_marker.py#compaction-live-wake-inflight-marker-row": "compaction-live-wake-inflight",
     "tests/agent/test_compaction_continuation_marker.py#compaction-live-wake-inflight-marker-expectation": "compaction-live-wake-inflight",
