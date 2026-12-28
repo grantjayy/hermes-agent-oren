@@ -379,7 +379,7 @@ def _store_result(conn, row, result) -> None:
     """``result`` stored for ``row``: compacted against the row's own text, encoded, under its result key."""
     from ._runtime import RESULT_PREFIX
 # FORK-BEGIN archive-result-delivery
-    failure_reply = result.get('_failure_reply')
+    failure_reply = result.get('_failure_reply') if isinstance(result, Mapping) else None
     if failure_reply is not None:
         result = {k: v for k, v in result.items() if k != '_failure_reply'}
 # FORK-END archive-result-delivery
@@ -388,7 +388,7 @@ def _store_result(conn, row, result) -> None:
                  (RESULT_PREFIX + row['admission_id'], _sqlite_text(encoded)))
 # FORK-BEGIN archive-result-reply
     from ..conversation._store.detached_results import reveal_result
-    reply = result.get('result')
+    reply = result.get('result') if isinstance(result, Mapping) else None
     if (isinstance(reply, Mapping) and 'cron_result' not in reply and not reply.get('silenced')
             and not reply.get('interrupted') and not reply.get('_notification_reply_muted')):
         from ._local import local_physical_target
