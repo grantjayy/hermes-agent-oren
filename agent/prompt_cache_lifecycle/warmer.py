@@ -157,6 +157,8 @@ class _Run:
     #: work still ran at the last keep-alive. Booked like a tool wait, never on the idle budget.
     wait_until: float = 0.0
     waiting: bool = False
+    #: Armed after the turn's idle keep-alives were spent: it sends only while a tool runs or the session waits.
+    tool_only: bool = False
 # FORK-END tool-wait-cache-warming-wait-state
 
     @property
@@ -259,10 +261,13 @@ class PromptCacheWarmer:
                 budget.ended = True
                 self._carry_ended_budget()
                 return self._stop(WARMING_DISABLED)
-            if budget.ended or budget.used >= WARM_BUDGET:
+# FORK-BEGIN tool-wait-cache-warming-spent-budget
+            tool_only = budget.ended or budget.used >= WARM_BUDGET
+            if tool_only:  # no idle keep-alive is left this turn; a tool run is never counted against them
                 self._carry_ended_budget()
-                return self._stop("warm budget spent this turn")
-            self._spent = None
+            else:
+                self._spent = None
+# FORK-END tool-wait-cache-warming-spent-budget
         refused = self._refusal(api_kwargs)
         if refused is not None:
             return self._stop(refused)
@@ -293,7 +298,9 @@ class PromptCacheWarmer:
             cached_tokens=cached_tokens, uncached_tokens=uncached_tokens, ttl_s=window[1],
             deadline_at=window[0], is_current=self._currency(), api_mode=agent.api_mode,
             witness=context_witness(agent), billing=self._billing_snapshot(),
-            idle_ok=human_paced(agent), budget=budget,
+# FORK-BEGIN tool-wait-cache-warming-tool-only
+            idle_ok=human_paced(agent) and not tool_only, budget=budget, tool_only=tool_only,
+# FORK-END tool-wait-cache-warming-tool-only
             upstream=response_upstream(response),
             stable_prefix_tokens=_stable_prefix_tokens(api_kwargs, agent.api_mode),
         )
@@ -532,7 +539,10 @@ class PromptCacheWarmer:
         # A timer can fire late after sleep or a blocked interpreter. Keep half of the planned
         # pre-expiry margin for that: a late refresh is a full-price write, not a warm.
         run.refresh_deadline_at = run.next_warm_at + margin / 2
-        if not self._booked_on_run(run) and (run.budget.ended or run.budget.used >= WARM_BUDGET):
+# FORK-BEGIN tool-wait-cache-warming-schedule
+        # A ``tool_only`` run is armed before its tool starts: ``_admit`` decides when its keep-alive comes due.
+        if not run.tool_only and not self._booked_on_run(run) and (run.budget.ended or run.budget.used >= WARM_BUDGET):
+# FORK-END tool-wait-cache-warming-schedule
             # Step 2 decides at the moment the next keep-alive would have gone out.
             self._end_budget(run, "warm budget spent", due_at=run.next_warm_at)
             return
