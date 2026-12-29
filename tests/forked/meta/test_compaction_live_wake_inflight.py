@@ -445,7 +445,17 @@ def live_agent(tmp_path, monkeypatch):
     from persistence_assembly import open_persistence, profile_scope
     from run_agent import AIAgent
 
-    monkeypatch.setattr("agent.compaction.context_compressor.call_llm", _aux_llm)
+    def summarize(**kwargs):
+        response = _aux_llm(**kwargs)
+        message = response.choices[0].message
+        if "This session contains no user-authored turns." in kwargs["messages"][0]["content"]:
+            message.content = (
+                "## Historical Task Snapshot\nNone. This session contains no user-authored turns.\n\n"
+                + message.content
+            )
+        return response
+
+    monkeypatch.setattr("agent.compaction.context_compressor.call_llm", summarize)
     monkeypatch.setattr("agent.title_generator.call_llm", _aux_llm)
     monkeypatch.setattr("agent.compaction.context_compressor.get_model_context_length", lambda *_args, **_kwargs: 100_000)
     monkeypatch.setattr("agent.process_bootstrap.OpenAI", MagicMock())
@@ -950,6 +960,8 @@ def _next_task_through_two_commits(db, agent, monkeypatch, follow: str, load: st
     only_list = (store == "empty" and refill is None) or refill == "emptied"
     ready, previous, calls = nxt, after, len(rounds) // 2
     for count in range(2, commits + 1):
+        # The first request after compaction fits; later tool work is what refills the window.
+        _report_usage(agent, ready.messages)
         more = _over_the_threshold(agent, ready.messages, start=200 + 400 * (count - 1), saves=not reads)
         again = [*ready.messages, *more]
         assert ContextCompressor._find_inflight_user_task(again) is picked
