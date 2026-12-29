@@ -534,6 +534,14 @@
       "tests": [
         "tests/forked/meta/test_firecrawl_extract_parallel.py"
       ]
+    },
+    {
+      "id": "one-shot-session-reviews",
+      "outcome": "A session that a program started with a one-shot run (hermes chat -q, --oneshot or -z, so with the session source oneshot) starts no automatic skill review, also not after a turn that its own background work, a delegation or a Kanban card woke. Its automatic memory reviews and /refine work as before, and a session that a person started keeps all its automatic reviews. Retire when the pinned upstream decides this by the session and not only by its finite first turn.",
+      "mode": "core",
+      "tests": [
+        "tests/forked/meta/test_one_shot_session_reviews.py"
+      ]
     }
   ]
 }
