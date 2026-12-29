@@ -202,6 +202,8 @@ def _fold_completion(event, waiting, identity):
 # FORK-BEGIN completion-wake-batches-fold
     from gateway.completion_batches import BATCH_KEY, fold
     if BATCH_KEY in event.metadata:
+        if _descriptor(waiting['payload']).get('borrowed_sender'):
+            event.metadata['borrowed_sender'] = '1'
         return fold(event, waiting, identity)
 # FORK-END completion-wake-batches-fold
     from gateway.run_notifications import INTERNAL_NOTIFICATION_FOOTER, _mark_internal_notification
