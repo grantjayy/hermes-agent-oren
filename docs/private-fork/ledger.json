@@ -1162,6 +1162,16 @@
       "brackets": [
         "plugins/web/firecrawl/provider.py#firecrawl-extract-parallel"
       ]
+    },
+    {
+      "id": "one-shot-session-reviews",
+      "status": "implemented",
+      "paths": [
+        "tests/forked/meta/test_one_shot_session_reviews.py"
+      ],
+      "brackets": [
+        "run_agent.py#one-shot-session-reviews"
+      ]
     }
   ],
   "files": {
@@ -1273,7 +1283,8 @@
     "tests/forked/meta/test_mcp_idle_keeps_tools.py": "mcp-idle-keeps-tools",
     "tools/code_execution_parallel.py": "code-mode-parallel",
     "tests/forked/meta/test_code_mode_parallel.py": "code-mode-parallel",
-    "tests/forked/meta/test_firecrawl_extract_parallel.py": "firecrawl-extract-parallel"
+    "tests/forked/meta/test_firecrawl_extract_parallel.py": "firecrawl-extract-parallel",
+    "tests/forked/meta/test_one_shot_session_reviews.py": "one-shot-session-reviews"
   },
   "deletions": {},
   "external": {
@@ -2319,6 +2330,7 @@
     "agent/prompt_cache_lifecycle/warmer.py#tool-wait-cache-warming-tool-only": "tool-wait-cache-warming",
     "agent/prompt_cache_lifecycle/warmer.py#tool-wait-cache-warming-schedule": "tool-wait-cache-warming",
     "tests/agent/prompt_cache_lifecycle/test_budget_and_caps.py#tool-wait-cache-warming-spent-budget-test": "tool-wait-cache-warming",
-    "tests/agent/prompt_cache_lifecycle/test_budget_and_caps.py#tool-wait-cache-warming-replaced-run-test": "tool-wait-cache-warming"
+    "tests/agent/prompt_cache_lifecycle/test_budget_and_caps.py#tool-wait-cache-warming-replaced-run-test": "tool-wait-cache-warming",
+    "run_agent.py#one-shot-session-reviews": "one-shot-session-reviews"
   }
 }

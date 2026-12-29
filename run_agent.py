@@ -841,6 +841,14 @@ class AIAgent(
             enabled, task_cfg = load_background_review_settings()
             if not enabled:
                 return
+# FORK-BEGIN one-shot-session-reviews
+            # A one-shot session stays open for what its own work reports later. The turns this work wakes are not
+            # finite, but no person started the session, so they start no skill review. A due memory review still runs.
+            from agent.oneshot_footprint import is_single_query_session
+            review_skills = review_skills and not is_single_query_session()
+            if not (review_memory or review_skills):
+                return
+# FORK-END one-shot-session-reviews
 
         # Structural clone at the single chokepoint: the fork sanitizes in place, and a shallow copy would
         # alias the live history's nested tool_calls/content.
