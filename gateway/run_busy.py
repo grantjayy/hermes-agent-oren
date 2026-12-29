@@ -996,25 +996,34 @@ class GatewayBusySessionMixin:
             effective_mode = self._demote_interrupt(session_key, "context compression active or unknown (#56391)")
         steered = redirected = False
         agent_live = running_agent is not None and running_agent is not _AGENT_PENDING_SENTINEL
-        plain_text = (
-            event.message_type == MessageType.TEXT and not event.media_urls and not event.media_types
-        )
+        plain_text = self._hm_text_only(event)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
         if effective_mode == "steer":
             steer_text = await self._prepare_busy_steer_text(event)
-# FORK-BEGIN archive-result-native-join
-            # Voice is steerable if every attachment was folded into the transcript (#58780).
-            media = getattr(event, "media_urls", None) or []
-            all_voice = bool(media) and len(self._pending_event_audio_paths(event)) == len(media)
-            if steer_text and (plain_text or all_voice) and agent_live and hasattr(running_agent, "steer"):
-                steered = self._try_agent_verb(running_agent, "steer", steer_text, session_key, event=event)
+            # Steerable: plain text, OR every attachment is voice media folded into steer_text.
+            # A follow-up qualifies for steering when it is plain text, OR when every attachment is
+            # STT-eligible voice media whose transcript was just folded into steer_text — otherwise a voice
+            # note in steer mode silently degrades to queue mode (#58780).
+            _steer_media_urls = getattr(event, "media_urls", None) or []
+            _steer_all_voice = bool(_steer_media_urls) and not event.attachment_note and (
+                len(self._pending_event_audio_paths(event)) == len(_steer_media_urls)
+            )
+            if steer_text and (plain_text or _steer_all_voice) and agent_live and hasattr(running_agent, "steer"):
+                steered = self._try_agent_verb(
+                    running_agent, "steer", steer_text, session_key, event=event
+                )
             if steered:
                 self._fold_into_running_turn(running_agent, session_key, event)
             else:
                 effective_mode = "queue"
-        elif (effective_mode == "interrupt" and plain_text and agent_live
-              and getattr(running_agent, "_supports_active_turn_redirect", False) is True
-              and hasattr(running_agent, "redirect")):
-            redirected = self._redirect_active_turn(running_agent, (event.text or "").strip(), session_key, event)
+        elif (
+            effective_mode == "interrupt" and plain_text and agent_live
+            and getattr(running_agent, "_supports_active_turn_redirect", False) is True
+            and hasattr(running_agent, "redirect")
+        ):
+            redirected = self._redirect_active_turn(
+                running_agent, (event.text or "").strip(), session_key, event
+            )
+# FORK-BEGIN archive-result-native-join
         if steered or redirected:
             from gateway.session_completion_notes import record_native_join
             await record_native_join(self, session_key, event)
@@ -1486,7 +1495,7 @@ class GatewayBusySessionMixin:
             reply_to_author_name=event.reply_to_author_name,
             reply_to_is_own_message=event.reply_to_is_own_message, auto_skill=event.auto_skill,
             channel_prompt=event.channel_prompt, channel_context=event.channel_context,
-            internal=event.internal, timestamp=event.timestamp,
+            attachment_note=event.attachment_note, internal=event.internal, timestamp=event.timestamp,
             edit_revision=event.edit_revision,  # an edited /queue is its own input (admission id)
         )
 
@@ -1520,7 +1529,8 @@ class GatewayBusySessionMixin:
                 # object such as a Discord interaction is no chat message, so the turn gets none.
                 raw_message=event.raw_message if isinstance(event.raw_message, dict) else None,
                 message_id=event.message_id, channel_prompt=event.channel_prompt,
-                channel_context=event.channel_context, edit_revision=event.edit_revision,
+                channel_context=event.channel_context, attachment_note=event.attachment_note,
+                edit_revision=event.edit_revision,
             ), adapter, reply):
                 return None  # its commit sends the reply
             return reply
@@ -1691,7 +1701,7 @@ class GatewayBusySessionMixin:
         self, source: SessionSource, canonical_cmd: str, *alternatives: str
     ) -> Optional[str]:
         """Denial message if ``source`` cannot run ``canonical_cmd``, else None (both dispatch paths
-        use it so an in-flight agent can't bypass admin gating; no ``allow_admin_from`` → None)."""
+        use it so an in-flight agent can't bypass admin gating; a person with no ``allow_admin_from`` → None)."""
         from gateway.slash_access import display_command, policy_for_runner_source
         if not canonical_cmd:
             return None
