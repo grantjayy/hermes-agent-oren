@@ -137,7 +137,9 @@ def test_a_tool_run_that_spent_its_keep_alives_still_compacts_at_the_end_of_the_
             _fire(warmer)
     assert len(agent._anthropic_client.calls) == pcl.WARM_BUDGET
     monkeypatch.setattr(pcl.warmer.time, "time", lambda: 2000.0)
-    assert _respond(agent) == "warm budget spent this turn"  # the tool's result went out; the model answered
+# FORK-BEGIN tool-wait-cache-warming-spent-budget-test
+    assert _respond(agent) is None  # the tool's result went out; the model answered: armed for a tool run only
+# FORK-END tool-wait-cache-warming-spent-budget-test
     assert warmer._spent is not None and warmer._spent.due_at == 5000.0
     pcl.end_turn_prompt_cache_warming(agent)
 
@@ -173,7 +175,9 @@ def test_a_keep_alive_on_the_wire_when_its_run_is_replaced_still_counts_against_
     sender.start()
     assert client.entered.wait(10)  # the third keep-alive is on the wire...
     client.hold = False
-    assert _respond(agent) is not None  # ...when the tool result goes out and its reply replaces the run
+# FORK-BEGIN tool-wait-cache-warming-replaced-run-test
+    assert _respond(agent) is None  # ...when the tool result goes out and its reply replaces the run
+# FORK-END tool-wait-cache-warming-replaced-run-test
     client.release.set()
     sender.join(10)
     assert not sender.is_alive()

@@ -141,6 +141,83 @@ def test_keep_alives_never_cost_more_than_the_rewrite_they_prevent():
     assert 1 < len(client.calls) <= rewrite / read
 
 
+def _spends_its_idle_keep_alives(agent):
+    """A long pause without a tool inside the turn, such as a compaction."""
+    agent._executing_tools = False
+    warmer, _ = _reply_arrives(agent)
+    _fires_until_it_stops(warmer)
+
+
+def test_a_tool_stays_warm_in_a_turn_that_has_spent_its_idle_keep_alives():
+    client = _Client()
+    agent = _agent(client)
+    _spends_its_idle_keep_alives(agent)
+    assert len(client.calls) == pcw.WARM_BUDGET
+
+    warmer, refused = _reply_arrives(agent)
+    assert refused is None
+    agent._executing_tools = True
+    for _ in range(pcw.WARM_BUDGET + 2):
+        _timer_fires(warmer)
+    assert len(client.calls) == 2 * pcw.WARM_BUDGET + 2
+
+    agent._executing_tools = False
+    warmer, _ = _reply_arrives(agent)
+    warmer.end_turn()
+    assert warmer._run is None, "the chat gets no more idle keep-alives than before"
+
+
+def test_a_session_that_waits_on_its_own_work_stays_warm_after_the_idle_keep_alives_are_spent(work):
+    client = _Client()
+    agent = _agent(client, platform="oneshot")
+    _spends_its_idle_keep_alives(agent)
+    client.calls.clear()
+    warmer = _turn_ends(agent)
+    for _ in range(pcw.WARM_BUDGET):
+        _timer_fires(warmer)
+    work["runs"] = False
+    _fires_until_it_stops(warmer)
+    assert len(client.calls) == pcw.WARM_BUDGET
+
+
+def test_a_chat_that_waits_on_its_own_work_is_compacted_only_after_the_wait(work, monkeypatch):
+    """On an ordinary route a chat that has spent its idle keep-alives is compacted at the cache edge."""
+    from tests.agent.prompt_cache_lifecycle import test_budget_and_caps as ordinary
+
+    now = [1000.0]
+    monkeypatch.setattr(warmer_module.time, "time", lambda: now[0])
+    monkeypatch.setattr(warmer_module.threading, "Timer", ordinary._InertTimer)
+    monkeypatch.setattr(warmer_module.PromptCacheWarmer, "_pricing", lambda self: ordinary._OPUS)
+    mark = {"type": "ephemeral"}
+    request = {"model": "claude-opus-4-7", "max_tokens": 8192, "stream": True,
+               "system": [{"type": "text", "text": "sys", "cache_control": mark}],
+               "messages": [{"role": "user", "content": [{"type": "text", "text": "hi", "cache_control": mark}]}]}
+    written = SimpleNamespace(usage=SimpleNamespace(
+        input_tokens=50, output_tokens=30, cache_read_input_tokens=0, cache_creation_input_tokens=119_950,
+        cache_creation=SimpleNamespace(ephemeral_5m_input_tokens=119_950, ephemeral_1h_input_tokens=0)))
+    agent = ordinary._chat(_cache_ttl="5m", _gateway_session_key=KEY)
+    warmer = pcw.get_prompt_cache_warmer(agent)
+
+    def next_keep_alive_is_due():
+        now[0] = warmer._run.next_warm_at
+        ordinary._fire(warmer)
+
+    assert ordinary._respond(agent, request, written) is None
+    while warmer._run is not None:
+        next_keep_alive_is_due()
+    assert ordinary._respond(agent, request, written) is None  # the next tool round of the same turn
+    warmer.end_turn()
+
+    now[0] = warmer._spent.due_at + 10
+    assert warmer.claim_edge() is None, "its keep-alives still cover this pause"
+    next_keep_alive_is_due()
+    assert len(agent._anthropic_client.calls) == pcw.WARM_BUDGET + 1
+    work["runs"] = False
+    next_keep_alive_is_due()
+    assert len(agent._anthropic_client.calls) == pcw.WARM_BUDGET + 1
+    assert warmer.claim_edge() == "compact"
+
+
 @pytest.mark.parametrize("survived", [0, 3_000])
 def test_a_keep_alive_that_finds_the_cache_gone_ends_that_wait_only(survived):
     client = _Client()

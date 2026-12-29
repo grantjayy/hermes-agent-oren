@@ -1064,6 +1064,7 @@
       "brackets": [
         "agent/prompt_cache_lifecycle/edge.py#tool-wait-cache-warming-route",
         "agent/prompt_cache_lifecycle/edge.py#tool-wait-cache-warming-edge",
+        "agent/prompt_cache_lifecycle/edge.py#tool-wait-cache-warming-edge-wait",
         "agent/prompt_cache_lifecycle/warmer.py#tool-wait-cache-warming-import",
         "agent/prompt_cache_lifecycle/warmer.py#tool-wait-cache-warming-own-work",
         "agent/prompt_cache_lifecycle/warmer.py#tool-wait-cache-warming-wait-state",
@@ -1073,7 +1074,12 @@
         "agent/prompt_cache_lifecycle/warmer.py#tool-wait-cache-warming-miss",
         "agent/prompt_cache_lifecycle/warmer.py#tool-wait-cache-warming-header",
         "agent/prompt_cache_lifecycle/warmer.py#tool-wait-cache-warming-known",
-        "agent/prompt_cache_lifecycle/warmer.py#tool-wait-cache-warming-price"
+        "agent/prompt_cache_lifecycle/warmer.py#tool-wait-cache-warming-price",
+        "agent/prompt_cache_lifecycle/warmer.py#tool-wait-cache-warming-spent-budget",
+        "agent/prompt_cache_lifecycle/warmer.py#tool-wait-cache-warming-tool-only",
+        "agent/prompt_cache_lifecycle/warmer.py#tool-wait-cache-warming-schedule",
+        "tests/agent/prompt_cache_lifecycle/test_budget_and_caps.py#tool-wait-cache-warming-spent-budget-test",
+        "tests/agent/prompt_cache_lifecycle/test_budget_and_caps.py#tool-wait-cache-warming-replaced-run-test"
       ]
     },
     {
@@ -1155,6 +1161,16 @@
       ],
       "brackets": [
         "plugins/web/firecrawl/provider.py#firecrawl-extract-parallel"
+      ]
+    },
+    {
+      "id": "one-shot-session-reviews",
+      "status": "implemented",
+      "paths": [
+        "tests/forked/meta/test_one_shot_session_reviews.py"
+      ],
+      "brackets": [
+        "run_agent.py#one-shot-session-reviews"
       ]
     }
   ],
@@ -1267,7 +1283,8 @@
     "tests/forked/meta/test_mcp_idle_keeps_tools.py": "mcp-idle-keeps-tools",
     "tools/code_execution_parallel.py": "code-mode-parallel",
     "tests/forked/meta/test_code_mode_parallel.py": "code-mode-parallel",
-    "tests/forked/meta/test_firecrawl_extract_parallel.py": "firecrawl-extract-parallel"
+    "tests/forked/meta/test_firecrawl_extract_parallel.py": "firecrawl-extract-parallel",
+    "tests/forked/meta/test_one_shot_session_reviews.py": "one-shot-session-reviews"
   },
   "deletions": {},
   "external": {
@@ -1814,7 +1831,12 @@
     "agent/compaction/assembly.py#compaction-live-wake-inflight-carried-replay": "        if carrier_text.split(_SUMMARY_END_MARKER, 1)[1].strip():\n            # The _force_user_leading layout keeps the live request on the\n            # carrier itself, after the marker. Already actionable.\n            return compressed\n\n        from agent.compaction.attempt import (\n            _append_text_to_content, _request_text_as_typed, _restated_request_text,\n        )\n\n        # Keep any reply pointer: the restated task still needs its disambiguation.\n        if not _restated_request_text(inflight.get(\"content\")):\n            return compressed\n        task_text = _request_text_as_typed(inflight.get(\"content\"))\n",
     "tools/mcp/handlers.py#mcp-idle-keeps-tools": "                    or getattr(server, \"session\", None) is None\n",
     "tools/code_execution_rpc.py#code-mode-parallel-serve": "                    resp = _handle_rpc_request(\n                        request, allowed_tools=allowed_tools, tool_call_counter=tool_call_counter,\n",
-    "plugins/web/firecrawl/provider.py#firecrawl-extract-parallel": "        return [\n            {\"url\": url, \"error\": \"Interrupted\", \"title\": \"\"} if _is_interrupted() else await _scrape_one(url, formats, format)\n            for url in urls\n        ]\n"
+    "plugins/web/firecrawl/provider.py#firecrawl-extract-parallel": "        return [\n            {\"url\": url, \"error\": \"Interrupted\", \"title\": \"\"} if _is_interrupted() else await _scrape_one(url, formats, format)\n            for url in urls\n        ]\n",
+    "agent/prompt_cache_lifecycle/warmer.py#tool-wait-cache-warming-spent-budget": "            if budget.ended or budget.used >= WARM_BUDGET:\n                self._carry_ended_budget()\n                return self._stop(\"warm budget spent this turn\")\n            self._spent = None\n",
+    "agent/prompt_cache_lifecycle/warmer.py#tool-wait-cache-warming-schedule": "        if not self._booked_on_run(run) and (run.budget.ended or run.budget.used >= WARM_BUDGET):\n",
+    "tests/agent/prompt_cache_lifecycle/test_budget_and_caps.py#tool-wait-cache-warming-spent-budget-test": "    assert _respond(agent) == \"warm budget spent this turn\"  # the tool's result went out; the model answered\n",
+    "tests/agent/prompt_cache_lifecycle/test_budget_and_caps.py#tool-wait-cache-warming-replaced-run-test": "    assert _respond(agent) is not None  # ...when the tool result goes out and its reply replaces the run\n",
+    "agent/prompt_cache_lifecycle/warmer.py#tool-wait-cache-warming-tool-only": "            idle_ok=human_paced(agent), budget=budget,\n"
   },
   "bracket_owners": {
     "tests/agent/test_compaction_continuation_marker.py#compaction-live-wake-inflight-marker-cases": "compaction-live-wake-inflight",
@@ -2255,6 +2277,7 @@
     "tests/contracts/_reference/conversation/messages_reads.py#messages-only-page-outline-verb": "messages-only-page",
     "agent/prompt_cache_lifecycle/edge.py#tool-wait-cache-warming-route": "tool-wait-cache-warming",
     "agent/prompt_cache_lifecycle/edge.py#tool-wait-cache-warming-edge": "tool-wait-cache-warming",
+    "agent/prompt_cache_lifecycle/edge.py#tool-wait-cache-warming-edge-wait": "tool-wait-cache-warming",
     "agent/prompt_cache_lifecycle/warmer.py#tool-wait-cache-warming-import": "tool-wait-cache-warming",
     "agent/prompt_cache_lifecycle/warmer.py#tool-wait-cache-warming-own-work": "tool-wait-cache-warming",
     "agent/prompt_cache_lifecycle/warmer.py#tool-wait-cache-warming-wait-state": "tool-wait-cache-warming",
@@ -2302,6 +2325,12 @@
     "tools/code_execution_rpc.py#code-mode-parallel-import": "code-mode-parallel",
     "tools/code_execution_rpc.py#code-mode-parallel-serve": "code-mode-parallel",
     "tools/code_execution_tool.py#code-mode-parallel-tool-import": "code-mode-parallel",
-    "plugins/web/firecrawl/provider.py#firecrawl-extract-parallel": "firecrawl-extract-parallel"
+    "plugins/web/firecrawl/provider.py#firecrawl-extract-parallel": "firecrawl-extract-parallel",
+    "agent/prompt_cache_lifecycle/warmer.py#tool-wait-cache-warming-spent-budget": "tool-wait-cache-warming",
+    "agent/prompt_cache_lifecycle/warmer.py#tool-wait-cache-warming-tool-only": "tool-wait-cache-warming",
+    "agent/prompt_cache_lifecycle/warmer.py#tool-wait-cache-warming-schedule": "tool-wait-cache-warming",
+    "tests/agent/prompt_cache_lifecycle/test_budget_and_caps.py#tool-wait-cache-warming-spent-budget-test": "tool-wait-cache-warming",
+    "tests/agent/prompt_cache_lifecycle/test_budget_and_caps.py#tool-wait-cache-warming-replaced-run-test": "tool-wait-cache-warming",
+    "run_agent.py#one-shot-session-reviews": "one-shot-session-reviews"
   }
 }
