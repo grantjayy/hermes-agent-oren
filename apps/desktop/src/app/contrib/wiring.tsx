@@ -157,6 +157,7 @@ import { useSessionStateCache } from '../session/hooks/use-session-state-cache'
 import { useTranscriptPeerSync } from '../session/hooks/use-transcript-peer-sync'
 import { startWorkspaceSession } from '../session/workspace-session-target'
 import { commandCenterRedirectTarget } from '../settings/command-center-redirect'
+import { settingsEntryRoute } from '../settings/last-page'
 import { PluginInstallModal } from '../settings/plugin-install-modal'
 import { useTitlebarClusterCounts } from '../shell/band-tools'
 import { useOverlayRouting } from '../shell/hooks/use-overlay-routing'
@@ -633,13 +634,14 @@ export function ContribWiring({ children }: { children: ReactNode }) {
 
       await hydrateStoredSessionTranscript({
         attempts,
+        cachedMessages: () => sessionStateByRuntimeIdRef.current.get(runtimeSessionId)?.messages,
         storedSessionId,
         runtimeSessionId,
         storedProfile,
         updateSessionState
       })
     },
-    [activeSessionIdRef, selectedStoredSessionIdRef, updateSessionState]
+    [activeSessionIdRef, selectedStoredSessionIdRef, sessionStateByRuntimeIdRef, updateSessionState]
   )
 
   // Refresh any active transcript changed by another process. Signature-gated
@@ -806,6 +808,8 @@ export function ContribWiring({ children }: { children: ReactNode }) {
   useAskHermesRun(openNewSessionTile, closeSettings)
 
   const composer = useComposerActions({ activeSessionId, currentCwd, requestGateway })
+  const openStoredSession = (sessionId: string, session?: SessionInfo) =>
+    openStoredSessionFromWiring(sessionId, session, navigate, runtimeIdByStoredSessionIdRef.current)
 
   const branchInNewChat = useCallback(
     async (messageId?: string, target?: BranchTarget, historyRowId?: null | number) => {
@@ -844,6 +848,7 @@ export function ContribWiring({ children }: { children: ReactNode }) {
     getRouteToken,
     handleSkinCommand,
     openMemoryGraph: openStarmap,
+    openPickedSession: (id, row) => openSessionFromPicker(id, navigate, 'in-place', row),
     refreshSessions,
     requestGateway,
     resumeStoredSession: resumeSession,
@@ -876,7 +881,7 @@ export function ContribWiring({ children }: { children: ReactNode }) {
   })
 
   // The popped-out pet overlay's bridge back into the app.
-  usePetBridge({ requestGateway, resumeSession, submitText: submitToFrontChat(submitText) })
+  usePetBridge({ openStoredSession, requestGateway, submitText: submitToFrontChat(submitText) })
 
   // Quick Entry text and a message held until sign up ride the same submit path the composer uses.
   useQuickEntryBridge({ submitText: submitToFrontChat(submitText), submitTextToNewSession })
@@ -1102,9 +1107,6 @@ export function ContribWiring({ children }: { children: ReactNode }) {
     return () => registerPaneCloser('workspace')
   }, [navigate])
 
-  const openStoredSession = (sessionId: string, session?: SessionInfo) =>
-    openStoredSessionFromWiring(sessionId, session, navigate, runtimeIdByStoredSessionIdRef.current)
-
   // The controller's entire callback surface, gathered into the stable
   // `actions` bag. `nextActions` is TS-checked against WiringActions each
   // render; its fields are copied into the ref object so `actions` keeps one
@@ -1300,7 +1302,7 @@ export function ContribWiring({ children }: { children: ReactNode }) {
             controls={
               <TitlebarControls
                 leftTools={leftTitlebarTools}
-                onOpenSettings={() => navigate(SETTINGS_ROUTE)}
+                onOpenSettings={() => navigate(settingsEntryRoute(location))}
                 tools={rightTitlebarTools}
               />
             }
@@ -1339,7 +1341,7 @@ export function ContribWiring({ children }: { children: ReactNode }) {
           profile={activeGatewayProfile}
           requestGateway={requestGateway}
         />
-        <SessionPickerOverlay onResume={sessionId => openSessionFromPicker(sessionId, navigate)} />
+        <SessionPickerOverlay onResume={(id, row) => openSessionFromPicker(id, navigate, 'in-place', row)} />
         <ModelVisibilityOverlay
           gateway={gateway || undefined}
           onOpenProviders={openProviderSettings}

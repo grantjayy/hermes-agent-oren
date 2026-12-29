@@ -11,8 +11,8 @@ One module owns every way compaction shortens a tool result without an LLM:
 - **Prune call sites** — after a tool round, at turn start on a cold cache, on a route change, and the
   idle-chat offload.
 
-Origin-module (``agent.context_compressor``) symbols are read through ``_cc()`` at call time: it avoids
-the import cycle and keeps tests that patch ``agent.context_compressor.X`` effective. Nothing here imports
+Origin-module (``agent.compaction.context_compressor``) symbols are read through ``_cc()`` at call time: it avoids
+the import cycle and keeps tests that patch ``agent.compaction.context_compressor.X`` effective. Nothing here imports
 ``agent.conversation_loop`` at module level (cycle).
 """
 
@@ -248,8 +248,8 @@ def _payload_failure_suffix(payload: dict) -> str:
 
 def _cc():
     """The origin module, resolved lazily: avoids the import cycle and keeps tests that patch
-    ``agent.context_compressor.X`` effective (attributes are read at call time)."""
-    from agent import context_compressor
+    ``agent.compaction.context_compressor.X`` effective (attributes are read at call time)."""
+    from agent.compaction import context_compressor
     return context_compressor
 
 
@@ -785,14 +785,29 @@ class ProactivePruneMixin:
         return pruned_msgs, pruned_count
 
     def _prune_outside_protected_head(
-        self, messages: list[dict[str, Any]], **kwargs: Any,
+        self, messages: list[dict[str, Any]], *, allow_oversized_head: bool = True, **kwargs: Any,
     ) -> tuple[list[dict[str, Any]], int]:
         """``_prune_old_tool_results`` with the protected head (system prompt plus ``protect_first_n`` rows,
         decayed after the first compaction) put back whole: the head is the part of the transcript a
-        configured ``protect_first_n`` promises to keep verbatim, so no pass may stub a row inside it."""
+        configured ``protect_first_n`` promises to keep verbatim, so no pass may stub a row inside it.
+
+        With ``allow_oversized_head=False`` (``compress()``'s plan) a head that alone exceeds the context
+        window keeps its pruned rows: no compaction can fit a head that never shrinks, so restoring it would
+        block every later turn. The pruned originals are archived byte-exact like any other stub."""
         pruned, count = self._prune_old_tool_results(messages, **kwargs)
-        pruned, restored = keep_frozen_rows(messages, pruned, range(self._protect_head_size(messages)))
+        head = range(self._protect_head_size(messages))
+        if not allow_oversized_head and self._head_exceeds_window(messages, head):
+            return pruned, count
+        pruned, restored = keep_frozen_rows(messages, pruned, head)
         return pruned, max(0, count - restored)
+
+    def _head_exceeds_window(self, messages: list[dict[str, Any]], head: range) -> bool:
+        """Whether the rows at *head* alone estimate above the context window."""
+        window = getattr(self, "context_length", 0)
+        if not isinstance(window, int) or isinstance(window, bool) or window <= 0:
+            return False
+        estimate = _cc()._estimate_msg_budget_tokens
+        return sum(estimate(messages[i]) for i in head if i < len(messages) and isinstance(messages[i], dict)) > window
 
     def _rewrite_pruned_rows_in_place(
         self, session_db: Any, session_id: str, messages: list[dict[str, Any]],

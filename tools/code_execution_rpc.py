@@ -7,6 +7,7 @@ files via ``env.execute()``.
 """
 
 import base64
+import functools
 import json
 import logging
 import secrets
@@ -22,7 +23,6 @@ from dataclasses import asdict
 from typing import Any, Optional
 
 from session_rules.recovery import normalize_tool_call_entries
-from tools.context import CallIds
 # FORK-END code-mode-bridge-helper-import
 
 from agent.session_worktrees import note_nested_tool_call
@@ -31,7 +31,9 @@ from tools.builtin.files.tracking import programmatic_file_read
 # FORK-BEGIN code-mode-parallel-import
 from tools.code_execution_parallel import in_parallel_call, serve_rpc_request
 # FORK-END code-mode-parallel-import
+from tools.context import CallIds, outside_script_stop
 from tools.registry import tool_error
+from tools.user_device.dispatch import routes_device
 
 # Logger name kept as the origin module's so existing log expectations hold.
 logger = logging.getLogger("tools.code_execution_tool")
@@ -50,6 +52,21 @@ def dispatch_sandbox_call(tool_name: str, tool_args: dict, task_id: str, **ident
     # health: allow PLC0415 -- tools.calls triggers discovery of code_execution_tool, which imports this module.
     from tools import calls as tool_calls
 
+    # ``device`` sends a call to another machine (the user's computer, a saved SSH machine). The
+    # model picks that in a tool call of its own; a script's calls stay on the agent's own backend,
+    # where the script runs next to whatever else can read its RPC token, and the stubs never send
+    # it. Refused, not dropped: dropping would run the call on a machine its sender did not name.
+    # A plugin tool's own ``device`` parameter is not a routing target and passes, as in dispatch.
+    # Decided here, not in the RPC loop: the session kernel's serving thread carries no context,
+    # and which tool a name resolves to depends on the cell's profile.
+    if (isinstance(tool_args, dict) and tool_args.get("device") not in (None, "", "agent")
+            and routes_device(tool_name)):
+        result = tool_error("'device' is not available to tool calls made from execute_code: terminal and file "
+                            "calls there always use the agent's own terminal backend. Call the tool directly to "
+                            "use another device.")
+        # Plugins that watch tool calls saw this attempt while it was still dispatched; they still do.
+        tool_calls.notify_refused_call(tool_name, tool_args, result, CallIds(task_id=task_id, **identity))
+        return result
     with programmatic_file_read():
 # FORK-BEGIN code-mode-bridge-dispatch
         if bridge := tool_calls.sandbox_bridge_kwargs(tool_name):
@@ -89,6 +106,21 @@ def _dispatch_bridge_helper(tool_name: str, tool_args: dict, task_id: str, call_
     call_id = call_kwargs.get("tool_call_id")
     if route is not None:
         planned = route.plan(tool_args, task_id=task_id, call_id=call_id)
+    if tool_name == "tool_call" and not isinstance(planned, str):
+        entries, error = normalize_tool_call_entries(tool_args)
+        if not error and len(entries) == 1:
+            entry = entries[0]
+            from tools.calls import _LEGACY_TOOL_ALIASES  # health: allow PLC0415 -- keep RPC imports safe during discovery
+            target = _LEGACY_TOOL_ALIASES.get(entry["name"], entry["name"])
+            if (entry["arguments"].get("device") not in (None, "", "agent") and routes_device(target)):
+                result = tool_error("'device' is not available to tool calls made from execute_code: terminal and file "
+                                    "calls there always use the agent's own terminal backend. Call the tool directly to "
+                                    "use another device.")
+                ids = CallIds(task_id, call_kwargs.get("session_id"), call_id, call_kwargs.get("turn_id"),
+                              call_kwargs.get("api_request_id"), call_kwargs.get("conversation_id"))
+                with tool_calls.suppress_post_tool_call_hook(False):
+                    tool_calls.notify_refused_call(target, entry["arguments"], result, ids)
+                return result
     with tool_calls.suppress_post_tool_call_hook(False):
         if isinstance(planned, str):
             result = planned
@@ -287,7 +319,8 @@ def _handle_rpc_request(request: dict, *, allowed_tools: frozenset, tool_call_co
                         max_tool_calls: int, dispatch, tool_call_log: list, call_start: float,
                         where: str) -> str:
     """Enforce allow-list + budget, then dispatch one authenticated request. Only a dispatched
-    call consumes budget and is logged; refusals are free."""
+    call consumes budget and is logged; refusals made here are free, one made by the dispatch
+    counts as a failed call."""
     tool_name = request.get("tool", "")
     tool_args = request.get("args", {})
     if tool_name not in allowed_tools:
@@ -441,13 +474,15 @@ def _rpc_poll_loop(env, rpc_dir: str, task_id: str, tool_call_log: list, tool_ca
                    rpc_token: str, session_id=None, turn_id=None, conversation_id=None):
     """Poll the remote filesystem for request files and answer them. Background thread; each
     ``env.execute()`` is an independent process, so this is safe alongside the script-execution
-    thread. Malformed or unauthorized requests are removed without a response."""
+    thread. Malformed or unauthorized requests are removed without a response. A stop of the script reaches
+    the dispatched calls only: an interrupted bridge command would lose a reply or leave its request to run again."""
     dispatch = _default_dispatch(task_id, session_id, turn_id, conversation_id)
+    run = functools.partial(outside_script_stop, env.execute)
     poll_interval = 0.1
     quoted_rpc_dir = shlex.quote(rpc_dir)
     while not stop_event.is_set():
         try:
-            ls_result = env.execute(f"ls -1 {quoted_rpc_dir}/req_* 2>/dev/null || true", cwd="/", timeout=10)
+            ls_result = run(f"ls -1 {quoted_rpc_dir}/req_* 2>/dev/null || true", cwd="/", timeout=10)
             output = ls_result.get("output", "").strip()
             if not output:
                 stop_event.wait(poll_interval)
@@ -459,16 +494,16 @@ def _rpc_poll_loop(env, rpc_dir: str, task_id: str, tool_call_log: list, tool_ca
                     break
                 call_start = time.monotonic()
                 quoted_req_file = shlex.quote(req_file)
-                read_result = env.execute(f"cat {quoted_req_file}", cwd="/", timeout=10)
+                read_result = run(f"cat {quoted_req_file}", cwd="/", timeout=10)
                 try:
                     request = json.loads(read_result.get("output", ""))
                 except (ValueError, RecursionError):
                     logger.debug("Malformed RPC request in %s", req_file)
-                    env.execute(f"rm -f {quoted_req_file}", cwd="/", timeout=5)
+                    run(f"rm -f {quoted_req_file}", cwd="/", timeout=5)
                     continue
                 if not _rpc_token_ok(request, rpc_token):
                     logger.debug("Unauthorized RPC request in %s", req_file)
-                    env.execute(f"rm -f {quoted_req_file}", cwd="/", timeout=5)
+                    run(f"rm -f {quoted_req_file}", cwd="/", timeout=5)
                     continue
                 seq = request.get("seq", 0)
                 if not isinstance(seq, int):
@@ -476,7 +511,7 @@ def _rpc_poll_loop(env, rpc_dir: str, task_id: str, tool_call_log: list, tool_ca
                     # polls; formatting it after dispatch would raise, leave the
                     # request in place, and replay the tool call every cycle.
                     logger.debug("RPC request with malformed seq in %s", req_file)
-                    env.execute(f"rm -f {quoted_req_file}", cwd="/", timeout=5)
+                    run(f"rm -f {quoted_req_file}", cwd="/", timeout=5)
                     continue
                 tool_result = _handle_rpc_request(
                     request, allowed_tools=allowed_tools, tool_call_counter=tool_call_counter,
@@ -489,9 +524,8 @@ def _rpc_poll_loop(env, rpc_dir: str, task_id: str, tool_call_log: list, tool_ca
                 # escapes; a strict encode would leave the request in place and
                 # replay the tool call every poll cycle.
                 tool_result = tool_result.encode("utf-8", "backslashreplace").decode("utf-8")
-                _remote_write(env, f"{rpc_dir}/res_{seq:06d}", tool_result,
-                              atomic=True, timeout=60)
-                env.execute(f"rm -f {quoted_req_file}", cwd="/", timeout=5)
+                outside_script_stop(_remote_write, env, f"{rpc_dir}/res_{seq:06d}", tool_result, atomic=True, timeout=60)
+                run(f"rm -f {quoted_req_file}", cwd="/", timeout=5)
         except Exception as e:
             if not stop_event.is_set():
                 logger.debug("RPC poll error: %s", e, exc_info=True)

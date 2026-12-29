@@ -1277,7 +1277,7 @@ async def test_a_summary_merged_into_a_wake_stays_hidden(tmp_path, monkeypatch):
     """The compressor can merge its handoff into the carried wake, before or after the notice: every reader
     still leaves the wake out, a person's pasted notice in the same place stays, and the handoff itself
     reads as it does without the option."""
-    from agent.context_compressor import SUMMARY_PREFIX, ContextCompressor
+    from agent.compaction.context_compressor import SUMMARY_PREFIX, ContextCompressor
     from hermes_cli.web_routers.sessions import manage_router
     reads = {}
     for option in (True, False):

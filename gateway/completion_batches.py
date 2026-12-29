@@ -559,12 +559,16 @@ async def _unowned(runner, source, items):
     decided: the store cannot prove the reset yet, so this raises a transient refusal and the caller rewinds."""
     from gateway.session_authorities import active_authority
     from gateway.session_automation import _heartbeat_lock, route_wake_identity
-    from gateway.session_local_recovery import restore_completion_route
+    from gateway.session_local_recovery import local_owner_source, restore_completion_route
     authority = active_authority(runner)
     if authority is None:
         return list(items), False
+    source = local_owner_source(authority, source)
     key = runner._session_key_for_source(source)
-    restore_completion_route(runner, key)  # as ``admit_route_wake`` reads the route
+    # Preserve the first receipt refusal so deliver_wake can pace or drop the subscription.
+    refused = restore_completion_route(runner, key)
+    if refused is not None:
+        raise refused
     identities = [route_wake_identity(runner, source, 'kanban-wake', item[0]) for item in items]
     routes = runner.session_store
 
@@ -1144,7 +1148,7 @@ async def _compaction_threshold(runner, hs, source, session_key, context_length)
         return threshold
     from types import SimpleNamespace
     from agent.agent_init import _compressor_max_tokens
-    from agent.context_compressor import ContextCompressor, resolve_model_threshold
+    from agent.compaction.context_compressor import ContextCompressor, resolve_model_threshold
     data = hs.data if isinstance(hs.data, dict) else {}
     _model, runtime = await asyncio.to_thread(runner._resolve_session_agent_runtime, source=source,
                                               session_key=session_key, user_config=data or None)

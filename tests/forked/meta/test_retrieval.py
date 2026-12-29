@@ -909,7 +909,7 @@ def test_narrow_pre_llm_callback_receives_only_declared_fields(
 def test_turn_context_projects_composite_handoff_but_rejects_pure_summary_and_display(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from agent.context_compressor import (
+    from agent.compaction.context_compressor import (
         COMPRESSED_SUMMARY_HAS_USER_TURN_KEY,
         COMPRESSED_SUMMARY_METADATA_KEY,
         HISTORICAL_TASK_HEADING,
@@ -949,7 +949,7 @@ def test_turn_context_projects_composite_handoff_but_rejects_pure_summary_and_di
 def test_turn_context_resumed_summary_history_is_unavailable_to_expansion(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from agent.context_compressor import COMPRESSED_SUMMARY_METADATA_KEY, SUMMARY_PREFIX
+    from agent.compaction.context_compressor import COMPRESSED_SUMMARY_METADATA_KEY, SUMMARY_PREFIX
     from agent.memory_manager import MemoryManager
     from tests.agent.test_turn_context import _build
 

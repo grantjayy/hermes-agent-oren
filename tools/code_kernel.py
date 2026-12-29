@@ -54,7 +54,7 @@ from tools.code_execution_rpc import RpcLog, dispatch_sandbox_call, in_flight_fi
 # FORK-BEGIN code-mode-bridge-turn-end-import
 from tools.code_execution_rpc import CellTurnEnd, bound_cell_turn_end, call_abandonment
 # FORK-END code-mode-bridge-turn-end-import
-from tools.context import prompt_callback_accessors
+from tools.context import prompt_callback_accessors, script_stop_scope
 from tools.results import truncation_notice
 from tools.code_output_advice import saved_output_advice
 from tools.clean_truncation import capped_spill, captured_stream
@@ -1369,6 +1369,7 @@ def _cwd_fallback_fields(missing_cwd: str, *ran_in: Any) -> dict[str, str]:
     return {"cwd_fallback": note} if note else {}
 
 
+@script_stop_scope()
 def execute_in_session_kernel(
     code: str, *, task_id: str, mode: str, child_python: str, child_cwd: str,
     sandbox_tools: frozenset, timeout: int, max_tool_calls: int, reset: bool, is_interrupted,

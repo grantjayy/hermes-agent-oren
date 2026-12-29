@@ -41,15 +41,19 @@ def owner_for_home(home):
 
 
 # FORK-BEGIN archive-result-local-id
-async def _admit_local_delivery(authority, chat_id, text, metadata, execution_id=None):
+async def _admit_local_delivery(authority, chat_id, text, metadata, execution_id=None) -> str | None:
 # FORK-END archive-result-local-id
     from gateway.config import Platform
     from gateway.session_authorities import owner_scope
     from gateway.session_automation import admit_route_wake
     from gateway.session_local_recovery import local_adapter_map, restore_local_session
+    from gateway.session_persistence import authority_persistence
     from gateway.session_route_recovery import mountable, restore_routed_session
     with owner_scope(authority):
         live = authority.sessions.get(chat_id)
+        if live is None:  # a job may name a segment its chat was compressed past: the owner takes it
+            chat_id = authority_persistence(authority).bindings.lineage_owner(chat_id)
+            live = authority.sessions.get(chat_id)
         if live is None and mountable(authority, chat_id):
             # A messaging conversation a reminder set from the app names (gateway/session_detached.py),
             # not mounted (a restart): it mounts off the chat, or on it when the chat names it again.
@@ -70,9 +74,10 @@ async def _admit_local_delivery(authority, chat_id, text, metadata, execution_id
             existing = await authority_persistence(authority).aio.admissions.find(
                 session_id=chat_id, principal_id='automation:' + authority.sessions[chat_id].route, request_id=identity)
             if existing is not None:
-                return True
-        return await admit_route_wake(authority.runner, adapter, source, text, 'cron', metadata, request_id=execution_id)
+                return None
+        admitted = await admit_route_wake(authority.runner, adapter, source, text, 'cron', metadata, request_id=execution_id)
 # FORK-END archive-result-local-wake
+        return None if admitted else f"local chat {chat_id}: delivery refused: the chat has no committed route"
 
 
 # FORK-BEGIN archive-result-local-delivery
@@ -87,14 +92,16 @@ def deliver_to_local_chat(home, chat_id, text, *, diagnostic=False, execution_id
         return f"local chat {chat_id}: no gateway in this process owns its session"
     authority, loop = owner
     metadata = {'notification_category': 'diagnostic'} if diagnostic else {}
+    from gateway.session_local_recovery import LocalSessionGone
     try:
-        admitted = asyncio.run_coroutine_threadsafe(
+        return asyncio.run_coroutine_threadsafe(
 # FORK-BEGIN archive-result-local-submit
             _admit_local_delivery(authority, chat_id, text, metadata, execution_id), loop).result(timeout=60)
 # FORK-END archive-result-local-submit
+    except LocalSessionGone:
+        return f"local chat {chat_id}: destination no longer exists. Update the cron job's delivery target."
     except (AuthorityRefusal, KeyError, TimeoutError) as exc:  # unknown chat, refused admission, stalled owner
         return f"local chat {chat_id}: delivery not confirmed: {exc!r}"
-    return None if admitted else f"local chat {chat_id}: delivery refused: the chat has no committed route"
 
 
 def current_execution():
