@@ -90,7 +90,7 @@ class _InterruptingChainAgent:
 
 
 def _run_chain(
-    agent, *, display_kind: str | None = None, ra=None,
+    agent, *, display_kind: str | None = None,
     history: list[dict[str, str]] | None = None,
 ):
     from tests.agent.test_turn_context import _build
@@ -100,9 +100,6 @@ def _run_chain(
         user_message="retrieve this",
         conversation_history=history,
         persist_user_display_kind=display_kind,
-        ra=ra or (lambda: types.SimpleNamespace(
-            _set_interrupt=lambda _value, _thread_id, **_kwargs: None
-        )),
     )
 
 
@@ -702,7 +699,6 @@ def test_concurrent_sessions_keep_turn_local_retrieval_identity(
             contexts[key] = _build(
                 agent,
                 user_message=message,
-                ra=lambda: types.SimpleNamespace(_set_interrupt=lambda *_a, **_k: None),
             )
             for name, value in events:
                 if name == "memory-start":
@@ -769,7 +765,6 @@ def test_concurrent_sessions_keep_turn_local_retrieval_identity(
     later_context = _build(
         later_agent,
         user_message="beta later",
-        ra=lambda: types.SimpleNamespace(_set_interrupt=lambda *_a, **_k: None),
     )
     with lock:
         later_payload = next(
@@ -798,7 +793,6 @@ def test_concurrent_sessions_keep_turn_local_retrieval_identity(
         _build(
             stalled_agent,
             user_message="gamma",
-            ra=lambda: types.SimpleNamespace(_set_interrupt=lambda *_a, **_k: None),
         )
         assert stalled.wait(timeout=5)
         with lock:
@@ -853,8 +847,7 @@ def test_interrupt_binding_preserves_pending_and_routes_blocked_expansion(
 
     _install_chain_manager(monkeypatch, expand, lambda **_payload: None)
     agent._interrupt_requested = True
-    from tools import context as interrupt
-    _run_chain(agent, ra=lambda: types.SimpleNamespace(_set_interrupt=interrupt.set_interrupt))
+    _run_chain(agent)
     assert first_entered.is_set()
     first_thread = agent._execution_thread_id
     assert first_thread is not None and is_thread_interrupted(first_thread)
@@ -863,7 +856,7 @@ def test_interrupt_binding_preserves_pending_and_routes_blocked_expansion(
 
     def run() -> None:
         try:
-            _run_chain(agent, ra=lambda: types.SimpleNamespace(_set_interrupt=interrupt.set_interrupt))
+            _run_chain(agent)
         except BaseException as error:
             errors.append(error)
 
