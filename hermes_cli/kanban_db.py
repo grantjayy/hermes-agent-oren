@@ -1603,9 +1603,8 @@ def task_graph_contexts(conn: sqlite3.Connection, task_ids: Iterable[str]) -> di
             f"WHERE l.{own} IN ({placeholders}) ORDER BY l.{own}, t.id", tuple(ordered_ids),
         ).fetchall():
             contexts[row["owner_id"]][bucket].append(
-                {"id": row["id"], "title": row["title"], "status": row["status"]}
-            )
-    return contexts
+                {"id": row["id"], "title": row["title"], "status": row["status"]})
+    return add_workspace_waits(conn, contexts)
 
 
 def task_graph_context(conn: sqlite3.Connection, task_id: str) -> dict:
@@ -2076,8 +2075,10 @@ def _claim_and_open_run(
     conn: sqlite3.Connection, task_id: str, source_status: str, lock: str, expires: int, now: int,
     *, event_extra: Optional[dict] = None, expect_assignee: Optional[str] = None,
 ) -> Optional[int]:
-    """CAS ``source_status -> running`` (and still ``expect_assignee``'s, when given), open a
-    run row, emit ``claimed``; None when the CAS lost. Caller holds the txn."""
+    """CAS ``source_status -> running`` (and still ``expect_assignee``'s, when given), open a run row, emit
+    ``claimed``; None when the CAS lost or a running card works in this directory. Caller holds the txn."""
+    if refuse_busy_workspace_claim(conn, task_id):
+        return None
     cur = conn.execute(
         f"""
         UPDATE tasks
@@ -2598,7 +2599,7 @@ def complete_task(
     conn: sqlite3.Connection, task_id: str, *, result: Optional[str] = None,
     summary: Optional[str] = None, metadata: Optional[dict] = None,
     created_cards: Optional[Iterable[str]] = None, expected_run_id: Optional[int] = None,
-    fire_lifecycle_hook: bool = True, force: bool = False, caller_cwd: Optional[str] = None,
+    fire_lifecycle_hook: bool = True, force: bool = False, caller_cwd: Optional[str] = None, deliver_files: bool = True,
 ) -> bool:
     """``running|ready|blocked|review -> done``; records ``result``.
 
@@ -2687,7 +2688,7 @@ def complete_task(
             event_summary = _REVIEW_APPROVED_NOTE
         _append_event(
             conn, task_id, "completed",
-            _completed_event_payload(result, event_summary, verified_cards, metadata),
+            _completed_event_payload(result, event_summary, verified_cards, metadata, deliver_files),
             run_id=run_id,
         )
     _flag_phantom_prose_refs(conn, task_id, run_id, summary, result, verified_cards)
@@ -2793,7 +2794,7 @@ def _cleaned_artifact_paths(metadata: Any) -> list[str]:
 
 
 def _completed_event_payload(
-    result: Optional[str], event_summary: Optional[str], verified_cards: list[str], metadata: Any,
+    result: Optional[str], event_summary: Optional[str], verified_cards: list[str], metadata: Any, deliver_files: bool,
 ) -> dict:
     """``completed`` event payload: first summary line (400 chars) so gateway
     notifiers / dashboard WS render without a second round-trip; verified
@@ -2810,7 +2811,7 @@ def _completed_event_payload(
     }
     if verified_cards:
         payload["verified_cards"] = verified_cards
-    payload.update(_artifact_event_fields(metadata))
+    payload.update(_artifact_event_fields(metadata, deliver_files))
     return payload
 
 
@@ -2892,8 +2893,8 @@ def _persist_scratch_completion_artifacts(
 
     attachment_dir = task_attachments_dir(task_id, board=board)
     persisted: list[str] = []
+    staged: list[str] = []  # the copies made here, never a path the caller declared
     used_destinations: set[Path] = set()
-    changed = False
 
     def _discard_copies() -> None:
         _discard_staged_copies(used_destinations, attachment_dir)
@@ -2941,14 +2942,12 @@ def _persist_scratch_completion_artifacts(
                 f"could not preserve declared scratch artifact {artifact}: {exc}"
             ) from exc
         used_destinations.add(dest)
-        persisted.append(str(dest.resolve()))
-        changed = True
+        staged.append(str(dest.resolve()))
+        persisted.append(staged[-1])
 
-    if changed:
+    if staged:
         metadata["artifacts"] = persisted
-        metadata["_staged_artifacts"] = [
-            path for path in persisted if path.startswith(str(attachment_dir.resolve()))
-        ]
+        metadata["_staged_artifacts"] = staged
 
 
 def _discard_staged_copies(copies: Iterable[Path], attachment_dir: Path) -> None:
@@ -3004,7 +3003,7 @@ def edit_task(
     conn: sqlite3.Connection, task_id: str, *, title: Optional[str] = None,
     body: Optional[str] = None, priority: Optional[int] = None,
     result: Optional[str] = None, summary: Optional[str] = None,
-    metadata: Optional[dict] = None, board: Optional[str] = None,
+    metadata: Optional[dict] = None, board: Optional[str] = None, deliver_files: bool = True,
 ) -> bool:
     """Edit task fields, optionally backfilling a completed task's result."""
     changed_fields = [
@@ -3068,7 +3067,7 @@ def edit_task(
                 conn, task_id, "edited",
                 {
                     "fields": ["result", "summary"] + (["metadata"] if metadata is not None else []),
-                    "result_len": len(result) if result else 0,
+                    "result_len": len(result) if result else 0, **_artifact_event_fields(None, deliver_files),
                     "summary": _first_line(handoff_summary, 400) or None,
                 },
                 run_id=run_id,
@@ -3215,7 +3214,7 @@ def request_review(
     conn: sqlite3.Connection, task_id: str, *, summary: Optional[str] = None,
     metadata: Optional[dict] = None, reviewer: Optional[str] = None,
     expected_run_id: Optional[int] = None, force: bool = False, with_reason: bool = False,
-    caller_cwd: Optional[str] = None,
+    caller_cwd: Optional[str] = None, deliver_files: bool = True,
 ):
     """``running``/``ready`` -> ``review``; never touches block recurrence accounting.
 
@@ -3331,7 +3330,7 @@ def request_review(
                 "implementer": implementer,
                 "reviewer": reviewer,
             }
-            payload.update(_artifact_event_fields(metadata))
+            payload.update(_artifact_event_fields(metadata, deliver_files))
             _append_event(conn, task_id, "review_requested", payload, run_id=run_id)
     except Exception:
         if staged_copies:
@@ -3908,9 +3907,9 @@ def gc_worker_logs(*, older_than_seconds: int = 30 * 24 * 3600, board: Optional[
 # --- Worker log accessor ---
 
 def worker_log_path(task_id: str, *, board: Optional[str] = None) -> Path:
-    """Worker log path (may not exist). The dispatcher always passes ``board``
-    explicitly to avoid resolution ambiguity."""
-    return worker_logs_dir(board=board) / f"{task_id}.log"
+    """Worker log path (may not exist), always inside the logs dir: only the last path component of
+    ``task_id`` names the file. The dispatcher passes ``board`` explicitly to avoid resolution ambiguity."""
+    return worker_logs_dir(board=board) / f"{Path(task_id).name}.log"
 
 
 def read_worker_log(
@@ -4078,12 +4077,10 @@ from hermes_cli.kanban_db_connect import (
     write_txn,
 )
 from hermes_cli.kanban_db_workspace import (
-    _anchor_relative_artifacts,
-    _artifact_event_fields,
-    _cleanup_workspace,
-    _is_managed_scratch_path,
+    _anchor_relative_artifacts, _artifact_event_fields, _cleanup_workspace, _is_managed_scratch_path,
     _managed_scratch_path_info,
     _scratch_workspace,
+    add_workspace_waits, refuse_busy_workspace_claim,
 )
 from hermes_cli.kanban_db_schedule import schedule_task, wake_due_scheduled
 from hermes_cli.kanban_db_dispatch import (

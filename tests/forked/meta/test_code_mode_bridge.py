@@ -723,7 +723,6 @@ def test_a_raising_engine_tool_returns_the_top_level_error_text_from_a_cell(prov
     assert [e for e in _child_events(session.events, "cell-raise") if e[2] == "cell-raise#1" and e[0] == "post"] == [
         ("post", ENGINE_READ, "cell-raise#1")]
 
-
 def test_routed_cell_calls_count_against_the_cell_budget(provider_session):
     session = provider_session(max_tool_calls=2)
     printed, result, _ = _cell(session.agent, [f"tool_call({ENGINE_READ!r}, {{'query': {q!r}}})" for q in "xyz"],

@@ -62,6 +62,8 @@ def serve_rpc_request(handle: RpcHandler, request: dict, *, ended_cell: Optional
         run = range(start, min(end, start + max(0, limits["max_tool_calls"] - counter[0])))
         if len(run) > 1:
             _run_together(handle, planned, run, results, limits, in_cell(_workers, [planned[i] for i in run]))
+            if ended_cell is not None and ended_cell():
+                return None
             start = run.stop
             continue
         call = planned[start]

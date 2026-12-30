@@ -16,7 +16,7 @@ import httpx
 import pytest
 
 from agent.agent_init import _init_memory
-from agent.inline_tool_executors import InlineToolContext, resolve_invoke_tool_executor
+from agent.inline_tool_executors import InlineToolContext, resolve_tool_executor
 from agent.memory_manager import MemoryManager
 from agent.memory_provider import MemoryProvider
 from agent.secret_scope import reset_secret_scope, set_secret_scope
@@ -92,7 +92,7 @@ def dispatch(
             agent, _ToolCallRef(name, args, "task", "call", []), []
         ).execute(args)
     else:
-        executor = resolve_invoke_tool_executor(agent, name)
+        _, executor = resolve_tool_executor(agent, name)
         assert executor is not None, "native concurrent consumer missing"
         result = executor(
             agent,

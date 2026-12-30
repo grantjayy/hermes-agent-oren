@@ -90,6 +90,33 @@ async def test_a_private_process_result_never_folds_into_a_public_turn(tmp_path,
         s.authority.persistence.close()
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize('borrowed', [(True, False), (False, True), (False, False)])
+async def test_shared_completion_batch_keeps_borrowed_sender_out_of_hooks(tmp_path, monkeypatch, borrowed):
+    from gateway.session_envelope import restore_native
+    from tests.gateway.test_automation_notification_category import _SOURCE, _native_owner
+
+    fields = {**_SOURCE, 'chat_type': 'group', 'thread_id': '9'}
+    runner, authority, _adapter, source, metadata = await _native_owner(tmp_path, monkeypatch, 'human-1', fields)
+    try:
+        route, sid = metadata['gateway_session_key'], metadata['gateway_session_id']
+        for index, is_borrowed in enumerate(borrowed):
+            event = {'type': 'completion', 'session_id': f'proc_{index}', 'started_at': 1.0,
+                     'session_key': route, 'parent_session_id': sid, 'user_id': source.user_id,
+                     'exit_code': 0, 'output': f'result {index}'}
+            if is_borrowed:
+                event['borrowed_sender'] = '1'
+            assert await runner._inject_watch_notification(f'finished {index}', event) is True
+        rows = authority.persistence.admissions.list(session_id=authority.logical_owner(sid))
+        [batch] = [row for row in _automation(rows) if row.status == 'queued']
+        assert [body.splitlines()[0] for body in _bodies(batch)] == ['finished 0', 'finished 1']
+        restored = restore_native(batch.payload, runner)
+        assert restored.source.user_id == source.user_id  # the connector still needs the real routing source
+        assert restored._borrowed_sender is any(borrowed)
+    finally:
+        authority.runner.session_store.close_all_db_handles()
+
+
 @pytest.fixture
 def board(tmp_path, monkeypatch):
     from hermes_cli import kanban_db as kb

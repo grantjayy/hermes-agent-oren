@@ -23,7 +23,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from agent.completion_notices.rendering import TimelineNotification, format_process_notification
-from agent.context_compressor import (
+from agent.compaction.context_compressor import (
     _INFLIGHT_TASK_REPLAY_HEADER, _SUMMARY_END_MARKER, SUMMARY_PREFIX, ContextCompressor,
 )
 from agent.compaction._engine_bindings import finalize_context_engine_compression_notification
@@ -103,7 +103,7 @@ def _text(message: dict[str, Any]) -> str:
 
 
 def _compressor() -> ContextCompressor:
-    with patch("agent.context_compressor.get_model_context_length", return_value=100_000):
+    with patch("agent.compaction.context_compressor.get_model_context_length", return_value=100_000):
         compressor = ContextCompressor(model="test", quiet_mode=True, protect_first_n=2, protect_last_n=2)
     compressor.tail_token_budget = 500
     return compressor
@@ -113,7 +113,7 @@ def _compress(compressor: ContextCompressor, messages: list[dict[str, Any]]) -> 
     response = MagicMock()
     response.choices = [MagicMock()]
     response.choices[0].message.content = "## Summary\nRead many files for the current task."
-    with patch("agent.context_compressor.call_llm", return_value=response):
+    with patch("agent.compaction.context_compressor.call_llm", return_value=response):
         return compressor.compress(messages, current_tokens=200_000, force=True)
 
 
@@ -445,9 +445,19 @@ def live_agent(tmp_path, monkeypatch):
     from persistence_assembly import open_persistence, profile_scope
     from run_agent import AIAgent
 
-    monkeypatch.setattr("agent.context_compressor.call_llm", _aux_llm)
+    def summarize(**kwargs):
+        response = _aux_llm(**kwargs)
+        message = response.choices[0].message
+        if "This session contains no user-authored turns." in kwargs["messages"][0]["content"]:
+            message.content = (
+                "## Historical Task Snapshot\nNone. This session contains no user-authored turns.\n\n"
+                + message.content
+            )
+        return response
+
+    monkeypatch.setattr("agent.compaction.context_compressor.call_llm", summarize)
     monkeypatch.setattr("agent.title_generator.call_llm", _aux_llm)
-    monkeypatch.setattr("agent.context_compressor.get_model_context_length", lambda *_args, **_kwargs: 100_000)
+    monkeypatch.setattr("agent.compaction.context_compressor.get_model_context_length", lambda *_args, **_kwargs: 100_000)
     monkeypatch.setattr("agent.process_bootstrap.OpenAI", MagicMock())
     db = open_persistence(profile_scope(home=tmp_path))
     seed_session(db, "sid", "test")
@@ -950,6 +960,8 @@ def _next_task_through_two_commits(db, agent, monkeypatch, follow: str, load: st
     only_list = (store == "empty" and refill is None) or refill == "emptied"
     ready, previous, calls = nxt, after, len(rounds) // 2
     for count in range(2, commits + 1):
+        # The first request after compaction fits; later tool work is what refills the window.
+        _report_usage(agent, ready.messages)
         more = _over_the_threshold(agent, ready.messages, start=200 + 400 * (count - 1), saves=not reads)
         again = [*ready.messages, *more]
         assert ContextCompressor._find_inflight_user_task(again) is picked

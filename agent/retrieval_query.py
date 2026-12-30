@@ -56,8 +56,7 @@ def eligible_consumers(agent: Any) -> frozenset[str]:
 def authored_exchanges(
     messages: list[Any], current_turn_user_idx: int, *, limit: int = AUTHORED_EXCHANGE_LIMIT,
 ) -> tuple[list[dict[str, str]], str]:
-    from agent.context_compressor import is_compaction_summary_message
-    from session_rules.turns import flatten_message_text
+    from session_rules.turns import flatten_message_text, is_compaction_summary_message
 
     prefix = messages[:current_turn_user_idx]
     spans: list[list[Any]] = []

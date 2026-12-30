@@ -20,7 +20,7 @@ from agent.search_policy import SEARCH_PRUNE_DIR_NAMES
 from terminal_backends.local import _kill_process_group_posix, _make_run_env
 from tools import context as tool_interrupt
 from tools.builtin.files.operations import ShellFileOperations
-from tools.builtin.files.models import ExecuteResult, SearchResult
+from tools.builtin.files.models import ExecuteResult, SearchResult, ZeroMatchHint
 from tools.builtin.files.search import (
     Searcher,
     _missing_session_cwd_error,
@@ -32,6 +32,7 @@ from tools.builtin.files.search import (
     _parse_search_context_line,
     _parse_search_output,
     _pattern_has_regex_newline,
+    _rg_name_filter_words,
     _prepend_skipped_paths_warning,
     _skipped_fields,
     _split_tool_diagnostics,
@@ -515,7 +516,8 @@ class LocalSearcher(Searcher):
                     # turns a completed zero-match search into an error.
                     hint = None
                 if hint:
-                    result.warning = _with_guidance(result.warning, hint)
+                    result.zero_match_hints.append(hint)
+                    result.warning = _with_guidance(result.warning, hint.text())
         children = _multi_path_children.get()
         if children is not None:
             children.append(result)
@@ -567,6 +569,7 @@ class LocalSearcher(Searcher):
             truncated=True,
             limit_reason=merged.limit_reason,
             warning=warning,
+            zero_match_hints=merged.zero_match_hints,
             next_offset=next_offset,
         )
 
@@ -606,7 +609,7 @@ class LocalSearcher(Searcher):
         for item in self._macos_search_exclusions(path):
             argv.extend(("--glob", f"!{item}/**"))
         if file_glob:
-            argv.extend(("--glob", file_glob))
+            argv.extend(_rg_name_filter_words(file_glob, str))
         if output_mode in _OUTPUT_MODE_FLAGS:
             argv.append(_OUTPUT_MODE_FLAGS[output_mode])
         argv.extend(("-e", pattern, "--", path))
@@ -709,7 +712,8 @@ class LocalSearcher(Searcher):
         argv = [executable, "--files"]
         if order == "modified":
             argv.append("--sortr=modified")
-        argv.extend(("-g", glob))
+        name_filter = _rg_name_filter_words(glob, str)
+        argv.extend(name_filter)
         for exclusion in dict.fromkeys(exclusion_globs):
             argv.extend(("--glob", exclusion))
         argv.append("--")
@@ -804,6 +808,8 @@ class LocalSearcher(Searcher):
                 for item in files
             ]
         files = page + files
+        if not files and not warning and not offset and outcome.reason is _StopReason.EOF and name_filter[0] == "--type-add":
+            warning = "No match among the files searched. A file excluded by .gitignore or another ignore rule may still exist."
         listing = SearchResult(
             files=files[:limit],
             # Rows before the page: every directory, plus the files ripgrep skipped (``_bounded_page``).
@@ -932,7 +938,7 @@ class LocalSearcher(Searcher):
 
     def _zero_match_probe(
         self, pattern: str, path: str, file_glob: Optional[str]
-    ) -> Optional[str]:
+    ) -> Optional[ZeroMatchHint]:
         if not self._native_search_enabled():
             return super()._zero_match_probe(pattern, path, file_glob)
         executable = self.shell.resolve_command("rg")
@@ -941,7 +947,7 @@ class LocalSearcher(Searcher):
         for flags, template in self._ZERO_MATCH_PROBES:
             argv = [executable, *flags.split(), "--count-matches"]
             if file_glob:
-                argv.extend(("--glob", file_glob))
+                argv.extend(_rg_name_filter_words(file_glob, str))
             if flags.startswith("--hidden"):
                 for name in sorted(SEARCH_PRUNE_DIR_NAMES):
                     argv.extend(("--glob", f"!{name}/**", "--glob", f"!**/{name}/**"))
@@ -956,15 +962,11 @@ class LocalSearcher(Searcher):
                 max_lines=50,
                 merge_stderr=False,
             )
-            totals = [
-                (line.rpartition(":")) for line in outcome.result.stdout.splitlines()
-            ]
-            matches = [(item[0], int(item[2])) for item in totals if item[2].isdigit()]
-            total = sum(count for _path, count in matches)
-            if total:
-                extra = len(matches) - 5
-                paths = ", ".join(item[0] for item in matches[:5]) + (
-                    f" (+{extra} more)" if extra > 0 else ""
-                )
-                return template.format(total=total, n=len(matches), paths=paths)
+            hits = []
+            for line in outcome.result.stdout.splitlines():
+                filename, _, count = line.rpartition(":")
+                if count.isdigit():
+                    hits.append((filename or path, int(count)))
+            if hits:
+                return ZeroMatchHint(template, tuple(hits))
         return None

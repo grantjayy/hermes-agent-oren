@@ -57,7 +57,9 @@ export function isPreviewPartition(partition: string | undefined): boolean {
 
 export interface PreviewGuestAttachPrefs {
   backgroundThrottling?: boolean
+  nodeIntegrationInSubFrames?: boolean
   preload?: string
+  webSecurity?: boolean
 }
 
 // Every preview-family session the attach gate has admitted. A webview's
@@ -74,19 +76,34 @@ export function isPreviewGuestSession(session: Session | undefined): boolean {
   return Boolean(session && previewGuestSessions.has(session))
 }
 
-/** Keep the preload partition-scoped; idle guests use Chromium's throttling. */
+/**
+ * Keep the preload partition-scoped; idle guests use Chromium's throttling.
+ *
+ * `webPreferences` arrives built from the element's own attributes. Electron
+ * already takes Node, sandbox and context isolation from the embedding window,
+ * but it honours `disablewebsecurity` and `preload` as written, so any script in
+ * a chat window could pick them. No guest gets either: the same-origin policy
+ * stays on everywhere, and the only guest preload is the one this app installs.
+ */
 export function applyPreviewGuestAttachPrefs(
   webPreferences: PreviewGuestAttachPrefs,
   partition: string | undefined,
   preloadPath: string,
   resolveSession?: (partition: string) => Session
 ): void {
+  webPreferences.webSecurity = true
+
   if (!isPreviewPartition(partition)) {
+    delete webPreferences.preload
+
     return
   }
 
   webPreferences.preload = preloadPath
   webPreferences.backgroundThrottling = true
+  // Runs the preload in iframes too, still isolated and without Node: preview-guest-gesture.ts needs
+  // to know which frame the user pressed in.
+  webPreferences.nodeIntegrationInSubFrames = true
 
   // Remember the resolved preview jar so the activity gate recognizes this
   // guest's own (possibly non-default) session later.

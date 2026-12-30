@@ -559,12 +559,16 @@ async def _unowned(runner, source, items):
     decided: the store cannot prove the reset yet, so this raises a transient refusal and the caller rewinds."""
     from gateway.session_authorities import active_authority
     from gateway.session_automation import _heartbeat_lock, route_wake_identity
-    from gateway.session_local_recovery import restore_completion_route
+    from gateway.session_local_recovery import local_owner_source, restore_completion_route
     authority = active_authority(runner)
     if authority is None:
         return list(items), False
+    source = local_owner_source(authority, source)
     key = runner._session_key_for_source(source)
-    restore_completion_route(runner, key)  # as ``admit_route_wake`` reads the route
+    # Preserve the first receipt refusal so deliver_wake can pace or drop the subscription.
+    refused = restore_completion_route(runner, key)
+    if refused is not None:
+        raise refused
     identities = [route_wake_identity(runner, source, 'kanban-wake', item[0]) for item in items]
     routes = runner.session_store
 
@@ -1142,18 +1146,26 @@ async def _compaction_threshold(runner, hs, source, session_key, context_length)
     threshold = getattr(compressor, 'threshold_tokens', None)
     if type(threshold) is int and threshold > 0:
         return threshold
-    from types import SimpleNamespace
-    from agent.agent_init import _compressor_max_tokens
-    from agent.context_compressor import ContextCompressor, resolve_model_threshold
+    from agent.compaction.context_compressor import ContextCompressor, resolve_model_threshold
+    from agent.compaction.output_reservation import route_output_reservation
+    from run_agent import AIAgent
+
     data = hs.data if isinstance(hs.data, dict) else {}
-    _model, runtime = await asyncio.to_thread(runner._resolve_session_agent_runtime, source=source,
-                                              session_key=session_key, user_config=data or None)
-    max_tokens = _compressor_max_tokens(SimpleNamespace(max_tokens=runtime.get('max_tokens'), provider=hs.provider,
-                                                        model=hs.model, base_url=hs.base_url or ''))
+    model, runtime = await asyncio.to_thread(runner._resolve_session_agent_runtime, source=source,
+                                             session_key=session_key, user_config=data or None, record_notice=False)
+    # Price the same route as a real request without initializing a client, session, or toolset.
+    route = AIAgent.__new__(AIAgent)
+    route.model = model
+    route.provider = runtime.get('provider') or hs.provider or ''
+    route.base_url = runtime.get('base_url') or hs.base_url or ''
+    route.api_mode = runtime.get('api_mode') or 'chat_completions'
+    route.max_tokens = runtime.get('max_tokens')
+    route.request_overrides = dict(runtime.get('request_overrides') or {})
+    max_tokens = route_output_reservation(route)
     compression = data.get('compression')
     cfg = compression if isinstance(compression, dict) else {}
-    base = resolve_model_threshold(hs.model, cfg.get('model_thresholds'), float(cfg.get('threshold', 0.50)),
-                                   hs.provider or '')
+    base = resolve_model_threshold(model, cfg.get('model_thresholds'), float(cfg.get('threshold', 0.50)),
+                                   route.provider)
     percent = ContextCompressor._effective_threshold_percent(context_length, base)
     threshold = ContextCompressor._compute_threshold_tokens(context_length, percent, max_tokens)
     cap = cfg.get('threshold_tokens')

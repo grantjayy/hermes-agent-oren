@@ -235,6 +235,11 @@ def test_explicit_scratch_keeps_workers_isolated_with_pooling_enabled(repo, tmp_
     root, _ = repo
     home = tmp_path.resolve() / "runner-home"
     env = load().isolated_env(home)
+    # The nested runner borrows the outer pytest worker's slot.
+    from scripts.run_tests.slots import WORKER_SLOT_ENV
+
+    if slot := os.environ.get(WORKER_SLOT_ENV):
+        env[WORKER_SLOT_ENV] = slot
     scratch = Path(env["TMPDIR"])
     sentinel = scratch / "sentinel"
     sentinel.write_text("preserve")
