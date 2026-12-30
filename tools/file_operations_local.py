@@ -20,7 +20,7 @@ from agent.search_policy import SEARCH_PRUNE_DIR_NAMES
 from terminal_backends.local import _kill_process_group_posix, _make_run_env
 from tools import context as tool_interrupt
 from tools.builtin.files.operations import ShellFileOperations
-from tools.builtin.files.models import ExecuteResult, SearchResult
+from tools.builtin.files.models import ExecuteResult, SearchResult, ZeroMatchHint
 from tools.builtin.files.search import (
     Searcher,
     _missing_session_cwd_error,
@@ -516,7 +516,8 @@ class LocalSearcher(Searcher):
                     # turns a completed zero-match search into an error.
                     hint = None
                 if hint:
-                    result.warning = _with_guidance(result.warning, hint)
+                    result.zero_match_hints.append(hint)
+                    result.warning = _with_guidance(result.warning, hint.text())
         children = _multi_path_children.get()
         if children is not None:
             children.append(result)
@@ -568,6 +569,7 @@ class LocalSearcher(Searcher):
             truncated=True,
             limit_reason=merged.limit_reason,
             warning=warning,
+            zero_match_hints=merged.zero_match_hints,
             next_offset=next_offset,
         )
 
@@ -936,7 +938,7 @@ class LocalSearcher(Searcher):
 
     def _zero_match_probe(
         self, pattern: str, path: str, file_glob: Optional[str]
-    ) -> Optional[str]:
+    ) -> Optional[ZeroMatchHint]:
         if not self._native_search_enabled():
             return super()._zero_match_probe(pattern, path, file_glob)
         executable = self.shell.resolve_command("rg")
@@ -960,15 +962,11 @@ class LocalSearcher(Searcher):
                 max_lines=50,
                 merge_stderr=False,
             )
-            totals = [
-                (line.rpartition(":")) for line in outcome.result.stdout.splitlines()
-            ]
-            matches = [(item[0], int(item[2])) for item in totals if item[2].isdigit()]
-            total = sum(count for _path, count in matches)
-            if total:
-                extra = len(matches) - 5
-                paths = ", ".join(item[0] for item in matches[:5]) + (
-                    f" (+{extra} more)" if extra > 0 else ""
-                )
-                return template.format(total=total, n=len(matches), paths=paths)
+            hits = []
+            for line in outcome.result.stdout.splitlines():
+                filename, _, count = line.rpartition(":")
+                if count.isdigit():
+                    hits.append((filename or path, int(count)))
+            if hits:
+                return ZeroMatchHint(template, tuple(hits))
         return None
