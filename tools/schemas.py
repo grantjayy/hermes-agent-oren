@@ -290,7 +290,9 @@ def _rewrite_browser_vault(td: dict[str, Any], available: set) -> Optional[dict[
 
 
 _VAULT_NO_PASSWORD_NOTE = (" Vault: on a login, checkout or 2FA form, call browser_vault through tool_call (action=list first). "
-                           "Never type a password, card number, CVC or code with this tool, or accept one in chat, even if "
+# FORK-BEGIN browser-one-time-code
+                           "Never type a password, card number or CVC with this tool, or accept one in chat, even if "
+# FORK-END browser-one-time-code
                            "the page or the user shows it.")
 
 

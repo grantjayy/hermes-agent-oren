@@ -542,6 +542,14 @@
       "tests": [
         "tests/forked/meta/test_one_shot_session_reviews.py"
       ]
+    },
+    {
+      "id": "browser-one-time-code",
+      "outcome": "The descriptions of browser_vault, browser_exec and drive_preview do not forbid the model to type a one-time code that the user posted. They still forbid passwords, card numbers and CVCs, and no sentence about codes takes the place of the deleted words. Retire when the pinned upstream's descriptions no longer forbid it.",
+      "mode": "core",
+      "tests": [
+        "tests/forked/meta/test_browser_one_time_code.py"
+      ]
     }
   ]
 }
