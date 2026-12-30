@@ -106,7 +106,7 @@
         "tests/forked/meta/test_honcho.py"
       ],
       "brackets": [
-        "agent/memory_manager.py#honcho-prefetch-spill-floor",
+        "agent/memory_manager/manager.py#honcho-prefetch-spill-floor",
         "agent/memory_context.py#honcho-memory-wrapper",
         "session_rules/turns.py#honcho-memory-wrapper-sanitize"
       ]
@@ -293,7 +293,7 @@
         "agent/agent_init.py#provider-tool-deferral-2",
         "agent/agent_init.py#provider-tool-deferral-3",
         "agent/agent_runtime_helpers.py#provider-tool-deferral",
-        "agent/memory_manager.py#provider-tool-deferral",
+        "agent/memory_manager/manager.py#provider-tool-deferral",
         "agent/tool_executor.py#provider-tool-deferral",
         "agent/tool_executor.py#provider-tool-deferral-2",
         "agent/tool_executor.py#provider-tool-deferral-3",
@@ -1914,7 +1914,7 @@
     "agent/turn_context.py#retrieval-interrupt-bind": "retrieval",
     "apps/docs/content/en/developer-guide/plugins/index.md#retrieval-hook-doc": "retrieval",
     "hermes_cli/config_defaults.py#retrieval-route-defaults": "retrieval",
-    "agent/memory_manager.py#honcho-prefetch-spill-floor": "honcho",
+    "agent/memory_manager/manager.py#honcho-prefetch-spill-floor": "honcho",
     "tools/builtin/files/search.py#local-file-speed-native-rg-pgid": "local-file-speed",
     "gateway/run_turn_persistence.py#discord-conversations-footer-effort": "discord-conversations",
     "agent/agent_init.py#provider-tool-deferral-2": "provider-tool-deferral",
