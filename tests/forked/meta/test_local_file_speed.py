@@ -566,8 +566,8 @@ def _exercise_default_budget_wide_rows_page_without_skipping(
     wide = tmp_path / "bundle.js"
     lines = [f"needle-{index:02d} " + "y" * 1900 for index in range(1, 61)]
     wide.write_text("\n".join(lines) + "\n", encoding="utf-8")
-    # The parser clamps delivered match content to 500 characters (upstream).
-    expected = [line[:500] for line in lines]
+    # Upstream reserves the last three columns of a cut preview for its ellipsis.
+    expected = [line[:497] + "..." for line in lines]
     pages = _walk_pages(
         {"pattern": "needle", "path": str(tmp_path), "limit": 50},
         "local-file-speed-test",
@@ -815,10 +815,10 @@ def test_read_block_filter_keeps_continuation_exact_linux(
 
 def _wide_rows(root: Path, name: str, count: int, tag: str) -> list[str]:
     """Rows near ripgrep's 2000-column preview bound; returns the contents the
-    parser delivers (clamped to 500 characters)."""
+    parser delivers (500 characters including the truncation marker)."""
     lines = [f"{tag}-{index:02d} " + "w" * 1900 for index in range(count)]
     (root / name).write_text("\n".join(lines) + "\n", encoding="utf-8")
-    return [line[:500] for line in lines]
+    return [line[:497] + "..." for line in lines]
 
 
 def _assert_pages_continue_exactly(
