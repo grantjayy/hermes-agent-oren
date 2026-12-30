@@ -1602,6 +1602,7 @@
     }
   },
   "replacements": {
+    "agent/memory_manager/manager.py#honcho-prefetch-spill-floor": "            spill_config = get_spill_config(default_max_chars=_RECALL_SPILL_CHARS)\n            if not (isinstance(memory, dict) and memory.get(\"prefetch_spill_enabled\", False) is True):\n                # Off by default, but keep a ceiling so a runaway provider can't overflow the context.\n                spill_config[\"max_chars\"] = max(spill_config[\"max_chars\"] * 10, 100_000)\n            self._prefetch.spill_config = spill_config\n",
     "tools/context.py#code-mode-bridge-parallel-context-run": "        return ctx.run(_inner)\n",
     "tools/context.py#code-mode-bridge-parallel-context-def": "def propagate_context_to_thread(target: Callable) -> Callable:\n",
     "tools/code_kernel.py#code-mode-bridge-turn-end-context": "        self._run = propagate_context_to_thread(self._invoke)\n",

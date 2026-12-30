@@ -423,19 +423,14 @@ class MemoryManager:
             # Recall is provider-ranked: keep it whole unless this profile opts in.
             # Snapshot both gates at registration, never re-read them mid-conversation.
             memory = load_config().get("memory", {})
-            spill_config = get_spill_config(default_max_chars=_RECALL_SPILL_CHARS)
-            if not (isinstance(memory, dict) and memory.get("prefetch_spill_enabled", False) is True):
-                # Off by default, but keep a ceiling so a runaway provider can't overflow the context.
-                spill_config["max_chars"] = max(spill_config["max_chars"] * 10, 100_000)
-            self._prefetch.spill_config = spill_config
-            self._has_external = True
 # FORK-BEGIN honcho-prefetch-spill-floor
-            # The external recall provider accounts for 18,000 characters before the
-            # receipt reaches the prompt. A larger generic hook default must not raise
-            # this lane's bound. An explicit hook cap or the native recall opt-in still wins.
-            if not (isinstance(memory, dict) and memory.get("prefetch_spill_enabled") is True):
-                self._external_prefetch_spill_config = get_spill_config(default_max_chars=18_000)
+            native_spill = isinstance(memory, dict) and memory.get("prefetch_spill_enabled") is True
+            # Recall's accounted ceiling is independent of generic hook output. Explicit hook caps still apply.
+            self._prefetch.spill_config = get_spill_config(
+                default_max_chars=_RECALL_SPILL_CHARS if native_spill else 18_000,
+            )
 # FORK-END honcho-prefetch-spill-floor
+            self._has_external = True
 
         self._providers.append(provider)
 
