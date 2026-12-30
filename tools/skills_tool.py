@@ -41,6 +41,7 @@ from tools.skills_tool_dedup import dedup_skill_view, reset_skill_view_dedup
 from tools.skills_tool_narrow import narrowed_skill_files
 # FORK-END skill-lookup-one-scan-import
 from tools.gateway_skills import list_gateway_skills, resolve_gateway_skill_view
+from tools.skill_manager_guards import background_review_digest
 from tools.skill_provenance import is_background_review
 from hermes_cli.profile_env import load_env_file
 from utils.path_safety import validate_within_dir
@@ -1339,6 +1340,7 @@ def skill_view(
         if error is not None:
             return error
         try:  # read once — reused for platform check and main content
+            read_digest = background_review_digest(skill_md)
             content = _read_skill_text(skill_md)
         except Exception as e:
             return _fail(f"Failed to read skill '{name}': {e}")
@@ -1408,7 +1410,7 @@ def skill_view(
             **readiness_extras}
         if deps_note:
             result["deps_note"] = deps_note
-        _mark_background_review_read(skill_md)
+        _mark_background_review_read(skill_md, read_digest)
         if frontmatter.get("compatibility"):  # agentskills.io optional fields
             result["compatibility"] = frontmatter["compatibility"]
         if isinstance(metadata, dict):

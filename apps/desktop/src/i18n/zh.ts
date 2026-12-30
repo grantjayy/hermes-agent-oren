@@ -524,6 +524,7 @@ export const zhOverrides = {
       'view.findInPage': '页面内查找',
       'view.findNext': '查找下一个',
       'view.findPrevious': '查找上一个',
+      'view.editPreview': '编辑预览中的文件',
       'appearance.toggleMode': '切换浅色/深色',
       'profile.default': '切换到默认配置',
       'profile.switch.1': '切换到配置 1',
@@ -4738,6 +4739,8 @@ export const zhOverrides = {
     saveScopeChanged: '请切换回原来的连接和配置文件以保存此草稿。',
     diskChangedTitle: '文件已在磁盘上更改',
     diskChangedBody: '此文件自打开以来已更改。用你的版本覆盖，还是放弃你的编辑并重新加载？',
+    diskChangedKeepBoth: '你编辑时，Hermes 或其他程序更改了此文件。双方改动的位置不同，因此可以都保留。',
+    keepBoth: '两者都保留',
     overwrite: '覆盖',
     discardReload: '放弃并重新加载',
     console: {
@@ -5249,7 +5252,12 @@ export const zhOverrides = {
         cronjob: { done: 'Cron 任务', pending: '正在安排 Cron 任务', pendingAction: '正在安排' },
         edit_file: { done: '已编辑文件', pending: '正在编辑文件', pendingAction: '正在编辑' },
         execute_code: { done: '已运行代码', pending: '正在编写脚本', pendingAction: '正在编写脚本' },
-        image_generate: { done: '已生成图片', pending: '正在生成图片', pendingAction: '正在生成' },
+        image_generate: {
+          done: '已生成图片',
+          failed: '未能生成图片',
+          pending: '正在生成图片',
+          pendingAction: '正在生成'
+        },
         list_files: { done: '已列出文件', pending: '正在列出文件', pendingAction: '正在列出' },
         memory: { done: '已保存到记忆', pending: '正在保存到记忆', pendingAction: '正在保存' },
         patch: { done: '已修补文件', pending: '正在修补文件', pendingAction: '正在修补' },
