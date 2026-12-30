@@ -1,11 +1,13 @@
 # FORK-FILE compaction-reply-budget
 """Compaction must not undo itself by putting the previous reply's tool rounds back.
 
-The cases come from the open upstream proposal and run the real compaction commit against a real
-store with a stub engine. The fixtures belong to the upstream test of the same guard.
+The cases run the real compaction commit against a real store with a stub engine.
 """
 
+import itertools
+import os
 from types import SimpleNamespace
+from unittest.mock import MagicMock, patch
 
 import pytest
 
@@ -13,19 +15,102 @@ from agent.compaction.transcript_anchors import _ensure_compressed_keeps_last_as
 from agent.model_metadata import estimate_messages_tokens_rough as cost
 from agent.model_metadata import estimate_request_tokens_rough
 from persistence.conversation.messages import ConversationRequest, TranscriptView
-from tests.agent.test_compression_last_assistant_anchor import (
-    FOLLOWER,
-    REPLY,
-    SUMMARY,
-    _assert_no_same_role_adjacency,
-    _compress,
-    _count_reply,
-    _seed,
-    _tool_chain,
-)
 from tests.fixtures.storage_read import conversation
-from tests.fixtures.storage_seed import seed_messages
+from tests.fixtures.storage_seed import seed_messages, seed_session
+from tests.gateway.fixtures.storage_handles import storage_handle
 
+
+# Trailing whitespace on purpose: a conforming engine may hand the row back stripped.
+REPLY = "x" * 200 + " just-delivered verdict report the user is still reading.  "
+
+SUMMARY = "[Recent Summary (d0, node 490)]\n\nEarlier turns summarized."
+FOLLOWER = "Thanks, one more question."
+
+
+def _assert_no_same_role_adjacency(messages):
+    """Strict alternation, tool rows included: a tool-call assistant is an assistant row
+    too, so never assistant;assistant (or user;user / tool;tool) anywhere in the view."""
+    roles = [m.get("role") for m in messages]
+    assert not any(a == b for a, b in itertools.pairwise(roles)), f"same-role adjacency in {roles}"
+
+
+def _count_reply(messages):
+    return sum(
+        1 for m in messages
+        if m.get("role") == "assistant" and (m.get("content") or "").strip() == REPLY.strip()
+    )
+
+def _tool_chain(*call_ids):
+    """Content-less tool-call assistants + their ``tool`` results, one round per id."""
+    rows = []
+    for call_id in call_ids:
+        calls = [{"id": call_id, "type": "function", "function": {"name": "f", "arguments": "{}"}}]
+        rows += [
+            {"role": "assistant", "content": None, "tool_calls": calls},
+            {"role": "tool", "content": "ok", "tool_call_id": call_id},
+        ]
+    return rows
+
+
+def _seed(tmp_path, tail_rows, fold, follower):
+    """A real store with the persisted history, a stub engine returning ``fold``, and the
+    live list ending on the just-typed ``follower`` turn (unpersisted, like production)."""
+    db = storage_handle(tmp_path)
+    session_id = "E2E_118900_REPLY"
+    seed_session(db, session_id, "cli")
+    rows = [
+        ("user", "Audit the auth module."),
+        ("assistant", "Short ack."),
+        ("user", "Go deeper, full report."),
+    ]
+    for i in range(6):
+        rows += [("user", f"bulk q {i} " + "q" * 80), ("assistant", f"bulk a {i} " + "a" * 80)]
+    for row in [*rows, *tail_rows, ("assistant", REPLY)]:
+        seed_messages(db, session_id, row if isinstance(row, dict) else {"role": row[0], "content": row[1]})
+    # Production live dicts carry _row_id + timestamp (session flush stamps both).
+    messages = [
+        *conversation(db, session_id, ConversationRequest(include_row_ids=True)),
+        {"role": "user", "content": follower},
+    ]
+    assert isinstance(messages[-2].get("_row_id"), int) and messages[-2].get("timestamp") is not None
+
+    with patch.dict(os.environ, {"OPENROUTER_API_KEY": "test-key"}):
+        from run_agent import AIAgent
+
+        agent = AIAgent(
+            api_key="test-key",
+            base_url="https://openrouter.ai/api/v1",
+            model="test/model",
+            platform="telegram",
+            quiet_mode=True,
+            persistence=db,
+            session_id=session_id,
+            skip_context_files=True,
+            skip_memory=True,
+        )
+    engine = MagicMock()
+    engine.compress.return_value = fold
+    engine.compression_count = 1
+    engine.last_prompt_tokens = 0
+    engine.last_completion_tokens = 0
+    engine._last_summary_error = None
+    engine._last_compress_aborted = False
+    engine._last_summary_auth_failure = False
+    engine._last_aux_model_failure_model = None
+    engine._last_aux_model_failure_error = None
+    agent.context_compressor = engine
+    return db, session_id, messages, agent
+
+
+def _compress(agent, messages):
+    from agent.compaction.conversation_compression import CompressionCommitFence
+
+    agent._persist_user_message_idx = len(messages) - 1
+    out_messages, _ = agent._compress_context(
+        messages, "sys", approx_tokens=120_000,
+        commit_fence=CompressionCommitFence(),
+    )
+    return out_messages
 
 @pytest.mark.parametrize("kept_final", [False, True])
 def test_mid_turn_replay_keeps_archived_tool_round_in_display_only(tmp_path, kept_final):
