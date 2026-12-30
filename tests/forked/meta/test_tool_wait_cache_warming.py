@@ -357,13 +357,128 @@ def test_a_moving_card_on_any_board_counts(tmp_path, monkeypatch, status, waits)
     conn = kanban_db_connect.connect(board="side-board")
     try:
         card = kanban_db.create_task(conn, title="review", assignee="worker")
-        kanban_db_notify.add_notify_sub(conn, task_id=card, platform="local", chat_id="local-abc")
+        kanban_db_notify.add_notify_sub(conn, task_id=card, platform="local", chat_id="local-abc", chat_type="dm",
+                                        delivery_mode="wake")
         conn.execute("UPDATE tasks SET status = ? WHERE id = ?", (status, card))
         conn.commit()
     finally:
         conn.close()
     assert own_work.awaits_own_work(_agent(None)) is waits
     assert not own_work.awaits_own_work(_agent(None, _gateway_session_key="agent:main:local:dm:local-abcd"))
+
+
+@pytest.mark.parametrize("origin, waits", [("", True), ("api-session", False)])
+def test_a_delegation_counts_only_when_its_result_starts_a_turn(monkeypatch, origin, waits):
+    from agent.subagents import background
+
+    monkeypatch.setattr(background, "list_async_delegations", lambda: [
+        {"session_key": KEY, "status": "running", "origin_session_id": origin}])
+    assert own_work.awaits_own_work(_agent(None)) is waits
+
+
+@pytest.mark.parametrize("key, sub", [
+    (KEY, {"platform": "local", "chat_id": "local-abc", "chat_type": "dm"}),
+    ("agent:ops:slack:group:T1:C1:U1", {"platform": "slack", "chat_id": "C1", "chat_type": "group", "user_id": "U1",
+                                       "notifier_profile": "ops", "delivery_metadata": {"scope_id": "T1"}}),
+    ("agent:main:discord:thread:9:9", {"platform": "discord", "chat_id": "9", "thread_id": "9", "chat_type": "thread",
+                                       "notifier_profile": "default"}),
+])
+def test_a_card_counts_for_the_one_session_its_wake_reaches(key, sub):
+    assert own_work._wakes(sub, key)
+    for other in (key + "0", key.replace("agent:", "agent:other-", 1)):
+        assert not own_work._wakes(sub, other), other
+
+
+def test_a_card_that_only_posts_a_notice_does_not_count(tmp_path, monkeypatch):
+    from hermes_cli import kanban_db, kanban_db_connect, kanban_db_notify
+
+    monkeypatch.setenv("HERMES_KANBAN_HOME", str(tmp_path))
+    monkeypatch.delenv("HERMES_KANBAN_DB", raising=False)
+    monkeypatch.delenv("HERMES_KANBAN_BOARD", raising=False)
+    conn = kanban_db_connect.connect()
+    try:
+        card = kanban_db.create_task(conn, title="review", assignee="worker")
+        kanban_db_notify.add_notify_sub(conn, task_id=card, platform="local", chat_id="local-abc", chat_type="dm",
+                                        delivery_mode="notify")
+        conn.execute("UPDATE tasks SET status = 'running' WHERE id = ?", (card,))
+        conn.commit()
+    finally:
+        conn.close()
+    assert not own_work.awaits_own_work(_agent(None))
+
+
+def test_a_wait_that_finds_the_cache_gone_never_pays_for_a_second_rewrite(work):
+    client = _Client(read=0, write=PREFIX)
+    warmer = _turn_ends(_agent(client, platform="oneshot"))
+    assert warmer.waits_on_own_work
+    _timer_fires(warmer)
+    assert warmer._run is None and not warmer.waits_on_own_work
+    assert len(client.calls) == 1
+
+
+def test_a_wait_on_an_ordinary_route_does_not_retry_a_miss(work, monkeypatch):
+    from tests.agent.prompt_cache_lifecycle import test_budget_and_caps as ordinary
+
+    monkeypatch.setattr(warmer_module.threading, "Timer", ordinary._InertTimer)
+    monkeypatch.setattr(warmer_module.PromptCacheWarmer, "_pricing", lambda self: ordinary._OPUS)
+    client = ordinary._Client()
+    client.messages = SimpleNamespace(create=lambda **kw: client.calls.append(kw) or SimpleNamespace(
+        usage=ordinary._Usage(50, 1, 0, 119_950), content=[], stop_reason="max_tokens"))
+    agent = ordinary._chat(client=client, platform="oneshot", _gateway_session_key=KEY)
+    warmer = pcw.get_prompt_cache_warmer(agent)
+    assert ordinary._respond(agent) is None
+    warmer.end_turn()
+    ordinary._fire(warmer)
+    assert warmer._run is None
+    assert len(client.calls) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("reason, archived, ended", [
+    ("ws_orphan_reap", False, False), ("ws_orphan_reap", True, True), ("cli_close", False, True)])
+async def test_a_session_without_a_viewer_is_not_ended_during_the_wait(tmp_path, monkeypatch, reason, archived, ended):
+    """Unless its user closed it, or archived it: then its results are notes and wake nothing."""
+    from gateway import session_viewer_close
+    from tests.fixtures.storage_read import session_row
+    from tests.gateway import test_local_session_orphan_end as orphan
+    from tests.waiting import async_wait_until
+
+    armed = orphan._capture_timers(monkeypatch)
+    authority, finalized = await orphan._owner(tmp_path, monkeypatch)
+    sid = orphan._create(authority).session_id
+    warmer = SimpleNamespace(waits_on_own_work=True)
+    authority.runner._cached_agent_for = lambda route: SimpleNamespace(_prompt_cache_warmer=warmer)
+    if archived:
+        authority.persistence.state_meta.set("last-archive:" + sid, str(time.time_ns()))
+    authority.pending_closes[sid] = session_viewer_close._PendingClose(reason)
+    await session_viewer_close.settle_viewer_close(authority, sid)
+    if not ended:
+        assert session_row(authority.persistence, sid)["ended_at"] is None and finalized == []
+        warmer.waits_on_own_work = False
+        armed[-1][1]()
+    await async_wait_until(lambda: finalized == [reason])
+    assert session_row(authority.persistence, sid)["ended_at"] is not None
+
+
+@pytest.mark.asyncio
+async def test_a_viewer_back_while_the_archive_state_is_read_keeps_the_session_open(tmp_path, monkeypatch):
+    from gateway import session_completion_notes, session_viewer_close
+    from tests.fixtures.storage_read import session_row
+    from tests.gateway import test_local_session_orphan_end as orphan
+
+    orphan._capture_timers(monkeypatch)
+    authority, finalized = await orphan._owner(tmp_path, monkeypatch)
+    sid = orphan._create(authority).session_id
+    warmer = SimpleNamespace(waits_on_own_work=True)
+    authority.runner._cached_agent_for = lambda route: SimpleNamespace(_prompt_cache_warmer=warmer)
+    authority.pending_closes[sid] = session_viewer_close._PendingClose("ws_orphan_reap")
+
+    def viewer_returns_meanwhile(authority, session_id):
+        authority.pending_closes.pop(session_id)  # what an attach does
+        return True
+    monkeypatch.setattr(session_completion_notes, "archive_notes", viewer_returns_meanwhile)
+    await session_viewer_close.settle_viewer_close(authority, sid)
+    assert session_row(authority.persistence, sid)["ended_at"] is None and finalized == []
 
 
 def test_a_broken_source_never_reaches_the_turn():

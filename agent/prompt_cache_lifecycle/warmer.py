@@ -435,6 +435,23 @@ class PromptCacheWarmer:
         if run is None or not run.idle_ok:
             self.cancel("agent run settled")
 
+# FORK-BEGIN tool-wait-cache-warming-wait-end
+    @property
+    def waits_on_own_work(self) -> bool:
+        """Kept warm now for work that will wake the session (at most :data:`WAIT_SECONDS`): its owner should not
+        release the agent meanwhile."""
+        run = self._run
+        return run is not None and run.waiting and time.time() < run.wait_until
+
+    def _end_wait(self, run: _Run, reason: str) -> None:
+        """No keep-alive goes out for this wait any more. After a wait on its own work, a chat a person types
+        into goes on to step 2/3; a tool wait only stops."""
+        if run.idle_ok and run.wait_until:
+            self._end_budget(run, reason, due_at=run.next_warm_at)
+        else:
+            self._stop_if_current(run, reason)
+
+# FORK-END tool-wait-cache-warming-wait-end
     def cancel(self, reason: str = "inactive") -> None:
         self._stop(reason, lifecycle=True)
 
@@ -653,7 +670,7 @@ class PromptCacheWarmer:
         if run.wait_until:
             run.waiting = time.time() < run.wait_until and awaits_own_work(self.agent)
             if not run.waiting and (not run.idle_ok or run.tool_warms >= WARM_BUDGET):
-                self._stop_if_current(run, "the work this session waited on is over, or took too long")
+                self._end_wait(run, "the work this session waited on is over, or took too long")
                 return
 # FORK-END tool-wait-cache-warming-still-waiting
         # Pricing may be slow (a pricing fetch); it decides nothing until admission rechecks.
@@ -688,14 +705,14 @@ class PromptCacheWarmer:
             self._stop_if_current(run, miss)
             return
 # FORK-BEGIN tool-wait-cache-warming-miss
-        if miss is not None and runtime_marked_route(self.agent):
+        if miss is not None and (run.waiting or runtime_marked_route(self.agent)):
             # The rewrite is paid and stays on this wait's account: no retry could still save it. The next tool
             # wait starts afresh, unless two waits in a row found the cache gone, whatever part of it survived.
             if self._miss_ends_warming(run, message) or self._miss_streak[1] >= REAL_MISSES_TO_STOP:
                 self._disable_warming(run)
             with self._lock:
                 run.budget.last_warm_usd = 0.0
-            self._stop_if_current(run, miss)
+            self._end_wait(run, miss)
             return
 # FORK-END tool-wait-cache-warming-miss
         if miss is not None and self._miss_ends_warming(run, message):
