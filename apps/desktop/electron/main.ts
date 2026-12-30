@@ -360,6 +360,7 @@ import { snapHudBounds } from './hud-snap'
 import { createHudSnapShortcut } from './hud-snap-shortcut'
 import { buildHudWindowUrl } from './hud-url'
 import { linuxOzoneBackend, resolveHudWindowing } from './hud-windowing'
+import { fetchImageUrl } from './image-fetch'
 import { assertLocalBackendAllowed, INSTALL_STAMP, installShape, isLightVariant } from './install-stamp'
 import type { InstallStamp } from './install-stamp'
 import { createKeepAwakeController } from './keep-awake-controller'
@@ -494,6 +495,7 @@ import { onPreviewWatchOwnerDestroyed, sendPreviewFileChangedToOwner } from './p
 import { previewGuestInputAction } from './preview-guest-escape'
 import { registerPreviewGuestIpc } from './preview-guest-ipc'
 import { commandFocusedGuest } from './preview-guest-offscreen'
+import { focusedAppWindow, installPreviewGuestPopups } from './preview-guest-popups'
 import { applyPreviewGuestAttachPrefs } from './preview-guest-throttle'
 import { PreviewReachRegistry } from './preview-reach'
 import { registerPreviewSignins, runSigninExport } from './preview-signins'
@@ -3343,7 +3345,7 @@ async function createPackagedUpdateStrategy(): Promise<UpdaterStrategy | null> {
       return storeMod.createStoreStrategy({
         python: payload.storePython, module: 'hermes_cli.windows_store_update',
         pythonPath: payloadPythonPath(payload), env: process.env, channel: resolveUpdaterChannelFromStamp(),
-        windowHandle: () => (BrowserWindow.getFocusedWindow() ?? mainWindow)?.getNativeWindowHandle() ?? null,
+        windowHandle: () => (focusedAppWindow() ?? mainWindow)?.getNativeWindowHandle() ?? null,
         appVersion: app.getVersion(), teardown: handoff.teardown, restore: handoff.restore,
         emitProgress: emitUpdateProgress, quit: () => app.quit(),
         registerPendingRelaunch: (fromVersion: string): Promise<RelaunchRegistration> =>
@@ -4122,7 +4124,7 @@ async function releaseBackendLock(updateRoot: string, tag: string): Promise<{ un
 const unsavedEditsWindow = () => revealUnsavedWindow(BrowserWindow.getAllWindows(), activeWorkByWebContents)
 
 const declinedRestartForUnsavedEdits = (action: UnsavedEditsAction = 'update') =>
-  confirmUpdateDiscardsUnsaved(activeWorkByWebContents.values(), BrowserWindow.getFocusedWindow() ?? unsavedEditsWindow(), dialog, action)
+  confirmUpdateDiscardsUnsaved(activeWorkByWebContents.values(), focusedAppWindow() ?? unsavedEditsWindow(), dialog, action)
 
 // applyUpdates — hand off to the installer's --update flow, then exit.
 //
@@ -5168,31 +5170,11 @@ async function resourceBufferFromUrl(rawUrl) {
     return { buffer, mimeType: mimeTypeForPath(resolvedPath) }
   }
 
-  const parsed = new URL(rawUrl)
-  const client = parsed.protocol === 'https:' ? https : http
+  if (/^https?:/i.test(rawUrl)) {
+    return fetchImageUrl(rawUrl)
+  }
 
-  return new Promise((resolve, reject) => {
-    const req = client.get(parsed, res => {
-      if ((res.statusCode || 500) >= 400) {
-        reject(new Error(`Failed to fetch ${rawUrl}: ${res.statusCode}`))
-        res.resume()
-
-        return
-      }
-
-      const chunks: Buffer[] = []
-      res.on('error', reject)
-      res.on('data', chunk => chunks.push(chunk))
-      res.on('end', () => {
-        resolve({
-          buffer: Buffer.concat(chunks),
-          mimeType: res.headers['content-type'] || 'application/octet-stream'
-        })
-      })
-    })
-
-    req.on('error', reject)
-  })
+  throw new Error('Unsupported image URL: ' + rawUrl)
 }
 
 async function saveImageFromUrl(rawUrl) {
@@ -10940,13 +10922,8 @@ function installPreviewGuestEscapeHatch() {
  * partition, so the partition is the ownership key: any future webview that does not opt into that partition
  * gets no preload at all, not even one it names itself; web security stays on for every guest.
  *
- * The preload (preview-guest-preload-entry.ts) never opens anything itself.
- * It forwards a clicked `_blank` anchor to the host renderer via
- * `sendToHost`, and the pane admits the scheme and routes the URL through the
- * audited `hermes:openExternal` channel. Popup requests themselves stay
- * denied-by-omission: the webview has no `allowpopups`, and the
- * `setWindowOpenHandler` contract (GHSA-9f4c-93c8-jc8g) stays side-effect
- * free.
+ * What a guest page may open (tabs, sign-in popups) and the click that has to be behind it live in
+ * preview-guest-popups.ts (GHSA-9f4c-93c8-jc8g).
  */
 function installPreviewGuestPreload() {
   app.on('web-contents-created', (_event, contents) => {
@@ -10959,6 +10936,9 @@ function installPreviewGuestPreload() {
         installPreviewFileScope(session.fromPartition(p))
       )
     })
+    contents.on('did-attach-webview', (_attachEvent, guest) =>
+      installPreviewGuestPopups(guest, contents, { log: rememberLog, openExternal: openExternalUrl })
+    )
   })
 }
 
@@ -11205,7 +11185,7 @@ const instanceWindows = new Set<any>()
 // exactly on top of its source. Falls back to the persisted primary geometry
 // when there's no live source window (e.g. all windows closed on macOS). The
 // pure cascade math lives in session-windows.ts (instanceWindowBounds).
-function nextInstanceBounds(source: BrowserWindow | null = BrowserWindow.getFocusedWindow() || mainWindow) {
+function nextInstanceBounds(source: BrowserWindow | null = focusedAppWindow() || mainWindow) {
   const displays = screen.getAllDisplays()
 
   const fallback = computeWindowOptions(
@@ -11225,7 +11205,7 @@ function nextInstanceBounds(source: BrowserWindow | null = BrowserWindow.getFocu
 // joins the requested pooled backend through its own connection/profile route.
 function createInstanceWindow(
   options?: DesktopProfileRoute,
-  source: BrowserWindow | null = BrowserWindow.getFocusedWindow() || mainWindow
+  source: BrowserWindow | null = focusedAppWindow() || mainWindow
 ) {
   const route = resolveDesktopWindowLaunch(
     options,
@@ -16708,7 +16688,7 @@ function heldQuitForActiveWork(event: Electron.Event): boolean {
 
   // A hidden aux window must never parent the quit prompt: the dialog would
   // be invisible and the held quit unanswerable (#116376 §E).
-  const parent = BrowserWindow.getFocusedWindow() ?? BrowserWindow.getAllWindows().find(window => window.isVisible()) ?? unsavedEditsWindow()
+  const parent = focusedAppWindow() ?? BrowserWindow.getAllWindows().find(window => window.isVisible()) ?? unsavedEditsWindow()
 
   if (!prompt || !parent || parent.isDestroyed()) {
     return false

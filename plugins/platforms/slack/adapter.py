@@ -52,10 +52,9 @@ from gateway.platforms.base_log_safety import safe_url_for_log
 # FORK-BEGIN slack-outside-channel-reply-formatting-import
 from gateway.platforms.helpers import (
     MessageDeduplicator, authorization_ready, clarify_text_with_choices, inline_document_text,
-    skipped_attachment_notice, capped_attachment_notice, fence_step, split_table_line_breaks)
+    skipped_attachment_notice, capped_attachment_notice, fence_step, split_table_line_breaks, tag_safe_display_name)
 # FORK-END slack-outside-channel-reply-formatting-import
-from plugins.platforms.slack.adapter_config_readers import (
-    _extra_or_env_channel_set_getter, _extra_or_env_flag_getter)
+from plugins.platforms.slack.adapter_config_readers import _extra_or_env_channel_set_getter, _extra_or_env_flag_getter
 from gateway.platforms.base import (
     gateway_trust_env, BasePlatformAdapter, ExecApprovalPrompt, approval_expired_text, approval_kind_scope, ea_t,
     SendResult, SUPPORTED_DOCUMENT_TYPES, SUPPORTED_VIDEO_TYPES, _TEXT_INJECT_EXTENSIONS,
@@ -78,13 +77,13 @@ try:  # sibling modules; support both package and flat plugin-dir import
     from .adapter_image_batch import collect_image_uploads
     from .file_urls import is_slack_file_url, is_slack_signin_redirect
     from .adapter_authorship import (
-        USER_MENTION_RE, attachment_label, inert_special_labels, not_senders_file, splice_mentions, unfurl_part)
+        USER_MENTION_RE, attachment_label, inert_special_labels, not_senders_file, splice_mentions, strip_own_mention, unfurl_part)
     from .adapter_forwarded import (
         append_forwards, files_with_forwarded, is_forward, own_bot_ids, shared_message_sections,
         slack_file_marker as _slack_file_marker)
 except ImportError:  # pragma: no cover - plugin loaded outside package context
     from adapter_authorship import (  # type: ignore
-        USER_MENTION_RE, attachment_label, inert_special_labels, not_senders_file, splice_mentions, unfurl_part)
+        USER_MENTION_RE, attachment_label, inert_special_labels, not_senders_file, splice_mentions, strip_own_mention, unfurl_part)
     from adapter_forwarded import (  # type: ignore
         append_forwards, files_with_forwarded, is_forward, own_bot_ids, shared_message_sections,
         slack_file_marker as _slack_file_marker)
@@ -4651,7 +4650,7 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
         bot_uid: str, thread_ts: Optional[str], team_id: str) -> tuple[str, str, str, bool]:
         """Strip our mention, re-probe for a command hidden behind it, remember the thread.
         Returns updated ``(text, original_text, command_probe_text, is_command_text)``."""
-        text = text.replace(f"<@{bot_uid}>", "").strip()
+        text = strip_own_mention(text, bot_uid).strip()
         # Re-probe commands on the canonical text (block-augmented text would leak quoted text
         # into arguments): handles ``@bot !cmd`` / ``@bot /cmd``.
         mention_stripped = original_text.replace(f"<@{bot_uid}>", "").strip()
@@ -6119,7 +6118,7 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
             if is_authorized is False:
                 trust_tag = "[unverified] "
         name = await self._resolve_user_name(display_user, chat_id=channel_id, team_id=team_id)
-        safe_name = neutralize_untrusted_inline_text(name)
+        safe_name = tag_safe_display_name(name) or display_user  # no "[assistant]" / "[thread parent]" in a name
         safe_text = neutralize_untrusted_inline_text(msg_text, max_chars=0)  # untruncated
         return f"{prefix}{trust_tag}{safe_name}: {safe_text}"
 

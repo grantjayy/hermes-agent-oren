@@ -35,7 +35,7 @@ from tools.connectors.effects import ApprovalSnapshot, approvals_checked, enforc
 from tools.context import CallIds
 from tools.registry import registry, tool_error
 from tools.results import DEFAULT_RESULT_SIZE_CHARS, _sanitize_tool_error
-from tools.toolsets import _select_tool_names
+from tools.toolsets import CLIENT_SURFACE_TOOLSETS, _select_tool_names
 from tools.user_device.dispatch import device_dispatch
 
 
@@ -362,7 +362,7 @@ def _down_mcp_servers(enabled_toolsets: Optional[list[str]],
 def _dispatch_bridge_tool(function_name: str, function_args: dict[str, Any],
 # FORK-BEGIN provider-tool-deferral
                           enabled_toolsets: Optional[list[str]], disabled_toolsets: Optional[list[str]],
-                          ids: Optional[CallIds] = None,
+                          ids: Optional[CallIds] = None, direct: Optional[list[str]] = None,
                           extra_tool_defs: Optional[list[dict[str, Any]]] = None):
 # FORK-END provider-tool-deferral
     """Handle a Tool Search bridge call (tool_search / tool_describe / tool_call).
@@ -384,6 +384,10 @@ def _dispatch_bridge_tool(function_name: str, function_args: dict[str, Any],
                                             quiet_mode=True, skip_tool_search_assembly=True) or []
     except Exception:
         current_defs = []
+    if direct is not None:
+        # A Desktop tool waiting for compaction (agent.tool_snapshot.joined_surface_names) is not loaded.
+        waiting = _select_tool_names([*CLIENT_SURFACE_TOOLSETS], None, True) - {*direct, *ts.scoped_deferrable_names(current_defs)}
+        current_defs = [td for td in current_defs if td["function"]["name"] not in waiting]
 # FORK-BEGIN provider-tool-deferral-2
     if function_name in {ts.TOOL_SEARCH_NAME, ts.TOOL_DESCRIBE_NAME}:
         current_defs.extend(list(extra_tool_defs or []))
@@ -752,7 +756,8 @@ def handle_function_call(
         _emit_on_tool_start_hook(function_name=function_name, function_args=function_args, ids=ids,
                                  middleware_trace=trace)
 # FORK-BEGIN provider-tool-deferral-4
-    bridged = _dispatch_bridge_tool(function_name, function_args, enabled_toolsets, disabled_toolsets, ids, extra_tool_defs)
+    bridged = _dispatch_bridge_tool(function_name, function_args, enabled_toolsets, disabled_toolsets, ids,
+                                    enabled_tools, extra_tool_defs)
 # FORK-END provider-tool-deferral-4
     if bridged is not None:
         result, underlying = bridged
