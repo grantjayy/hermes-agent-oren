@@ -416,9 +416,28 @@ def test_a_wait_that_finds_the_cache_gone_never_pays_for_a_second_rewrite(work):
     assert len(client.calls) == 1
 
 
+def test_a_wait_on_an_ordinary_route_does_not_retry_a_miss(work, monkeypatch):
+    from tests.agent.prompt_cache_lifecycle import test_budget_and_caps as ordinary
+
+    monkeypatch.setattr(warmer_module.threading, "Timer", ordinary._InertTimer)
+    monkeypatch.setattr(warmer_module.PromptCacheWarmer, "_pricing", lambda self: ordinary._OPUS)
+    client = ordinary._Client()
+    client.messages = SimpleNamespace(create=lambda **kw: client.calls.append(kw) or SimpleNamespace(
+        usage=ordinary._Usage(50, 1, 0, 119_950), content=[], stop_reason="max_tokens"))
+    agent = ordinary._chat(client=client, platform="oneshot", _gateway_session_key=KEY)
+    warmer = pcw.get_prompt_cache_warmer(agent)
+    assert ordinary._respond(agent) is None
+    warmer.end_turn()
+    ordinary._fire(warmer)
+    assert warmer._run is None
+    assert len(client.calls) == 1
+
+
 @pytest.mark.asyncio
-@pytest.mark.parametrize("reason, ended", [("ws_orphan_reap", False), ("cli_close", True)])
-async def test_a_session_without_a_viewer_is_not_ended_during_the_wait(tmp_path, monkeypatch, reason, ended):
+@pytest.mark.parametrize("reason, archived, ended", [
+    ("ws_orphan_reap", False, False), ("ws_orphan_reap", True, True), ("cli_close", False, True)])
+async def test_a_session_without_a_viewer_is_not_ended_during_the_wait(tmp_path, monkeypatch, reason, archived, ended):
+    """Unless its user closed it, or archived it: then its results are notes and wake nothing."""
     from gateway import session_viewer_close
     from tests.fixtures.storage_read import session_row
     from tests.gateway import test_local_session_orphan_end as orphan
@@ -429,6 +448,8 @@ async def test_a_session_without_a_viewer_is_not_ended_during_the_wait(tmp_path,
     sid = orphan._create(authority).session_id
     warmer = SimpleNamespace(waits_on_own_work=True)
     authority.runner._cached_agent_for = lambda route: SimpleNamespace(_prompt_cache_warmer=warmer)
+    if archived:
+        authority.persistence.state_meta.set("last-archive:" + sid, str(time.time_ns()))
     authority.pending_closes[sid] = session_viewer_close._PendingClose(reason)
     await session_viewer_close.settle_viewer_close(authority, sid)
     if not ended:
@@ -437,6 +458,27 @@ async def test_a_session_without_a_viewer_is_not_ended_during_the_wait(tmp_path,
         armed[-1][1]()
     await async_wait_until(lambda: finalized == [reason])
     assert session_row(authority.persistence, sid)["ended_at"] is not None
+
+
+@pytest.mark.asyncio
+async def test_a_viewer_back_while_the_archive_state_is_read_keeps_the_session_open(tmp_path, monkeypatch):
+    from gateway import session_completion_notes, session_viewer_close
+    from tests.fixtures.storage_read import session_row
+    from tests.gateway import test_local_session_orphan_end as orphan
+
+    orphan._capture_timers(monkeypatch)
+    authority, finalized = await orphan._owner(tmp_path, monkeypatch)
+    sid = orphan._create(authority).session_id
+    warmer = SimpleNamespace(waits_on_own_work=True)
+    authority.runner._cached_agent_for = lambda route: SimpleNamespace(_prompt_cache_warmer=warmer)
+    authority.pending_closes[sid] = session_viewer_close._PendingClose("ws_orphan_reap")
+
+    def viewer_returns_meanwhile(authority, session_id):
+        authority.pending_closes.pop(session_id)  # what an attach does
+        return True
+    monkeypatch.setattr(session_completion_notes, "archive_notes", viewer_returns_meanwhile)
+    await session_viewer_close.settle_viewer_close(authority, sid)
+    assert session_row(authority.persistence, sid)["ended_at"] is None and finalized == []
 
 
 def test_a_broken_source_never_reaches_the_turn():

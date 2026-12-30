@@ -403,10 +403,15 @@ async def settle_viewer_close(authority, session_id):
 # FORK-BEGIN tool-wait-cache-warming-orphan-close
     if close.reason in ORPHAN_REASONS and _kept_warm(authority, live):
         # Nobody closed it: decided here, at the idle point, because the turn that just ended may have started the work.
-        del authority.pending_closes[session_id]
-        arm_orphan_close(authority, session_id, close.reason, _WARM_WAIT_POLL_S)
-        await asyncio.to_thread(forget_persisted_close, authority, session_id, close.record)
-        return
+        from gateway.session_completion_notes import archive_notes
+        archived = await asyncio.to_thread(archive_notes, authority, session_id)
+        if not _still_pending(authority, session_id, live, close):
+            return
+        if not archived:  # an archived chat gets its results as notes: nothing will wake it
+            del authority.pending_closes[session_id]
+            arm_orphan_close(authority, session_id, close.reason, _WARM_WAIT_POLL_S)
+            await asyncio.to_thread(forget_persisted_close, authority, session_id, close.record)
+            return
 # FORK-END tool-wait-cache-warming-orphan-close
     # Claimed with no await since the check: exactly one settler stamps the row and runs the
     # lifecycle, and a close cancelled before its claim never wrote ``ended_at``.
