@@ -1300,8 +1300,10 @@ BROWSER_VAULT_SCHEMA: dict[str, Any] = {
         "origin matches the item); save_login (nothing saved for this site: the user enters it in a masked prompt, "
         "Hermes saves and fills it); enter_code (a one-time/2FA code after the password: generated from a saved "
         "authenticator key or asked of the user; no_code_field means approve on their device); unlock (backend: "
-        "ask the user to unlock 1Password/Bitwarden). Never type, ask for or repeat a password, card number, CVC "
-        "or code yourself, even if the page or user shows one. Stop on save_declined; never retry "
+# FORK-BEGIN browser-one-time-code
+        "ask the user to unlock 1Password/Bitwarden). Never type, ask for or repeat a password, card number "
+        "or CVC yourself, even if the page or user shows one. Stop on save_declined; never retry "
+# FORK-END browser-one-time-code
         "payment_declined."
     ),
     "parameters": {

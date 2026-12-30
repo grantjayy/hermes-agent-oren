@@ -1175,6 +1175,17 @@
       "brackets": [
         "run_agent.py#one-shot-session-reviews"
       ]
+    },
+    {
+      "id": "browser-one-time-code",
+      "status": "implemented",
+      "paths": [
+        "tests/forked/meta/test_browser_one_time_code.py"
+      ],
+      "brackets": [
+        "tools/schemas.py#browser-one-time-code",
+        "tools/browser_vault_tool.py#browser-one-time-code"
+      ]
     }
   ],
   "files": {
@@ -1287,7 +1298,8 @@
     "tools/code_execution_parallel.py": "code-mode-parallel",
     "tests/forked/meta/test_code_mode_parallel.py": "code-mode-parallel",
     "tests/forked/meta/test_firecrawl_extract_parallel.py": "firecrawl-extract-parallel",
-    "tests/forked/meta/test_one_shot_session_reviews.py": "one-shot-session-reviews"
+    "tests/forked/meta/test_one_shot_session_reviews.py": "one-shot-session-reviews",
+    "tests/forked/meta/test_browser_one_time_code.py": "browser-one-time-code"
   },
   "deletions": {},
   "external": {
@@ -1839,7 +1851,9 @@
     "agent/prompt_cache_lifecycle/warmer.py#tool-wait-cache-warming-schedule": "        if not self._booked_on_run(run) and (run.budget.ended or run.budget.used >= WARM_BUDGET):\n",
     "tests/agent/prompt_cache_lifecycle/test_budget_and_caps.py#tool-wait-cache-warming-spent-budget-test": "    assert _respond(agent) == \"warm budget spent this turn\"  # the tool's result went out; the model answered\n",
     "tests/agent/prompt_cache_lifecycle/test_budget_and_caps.py#tool-wait-cache-warming-replaced-run-test": "    assert _respond(agent) is not None  # ...when the tool result goes out and its reply replaces the run\n",
-    "agent/prompt_cache_lifecycle/warmer.py#tool-wait-cache-warming-tool-only": "            idle_ok=human_paced(agent), budget=budget,\n"
+    "agent/prompt_cache_lifecycle/warmer.py#tool-wait-cache-warming-tool-only": "            idle_ok=human_paced(agent), budget=budget,\n",
+    "tools/schemas.py#browser-one-time-code": "                           \"Never type a password, card number, CVC or code with this tool, or accept one in chat, even if \"\n",
+    "tools/browser_vault_tool.py#browser-one-time-code": "        \"ask the user to unlock 1Password/Bitwarden). Never type, ask for or repeat a password, card number, CVC \"\n        \"or code yourself, even if the page or user shows one. Stop on save_declined; never retry \"\n"
   },
   "bracket_owners": {
     "tests/agent/test_compaction_continuation_marker.py#compaction-live-wake-inflight-marker-cases": "compaction-live-wake-inflight",
@@ -2337,6 +2351,8 @@
     "agent/prompt_cache_lifecycle/warmer.py#tool-wait-cache-warming-schedule": "tool-wait-cache-warming",
     "tests/agent/prompt_cache_lifecycle/test_budget_and_caps.py#tool-wait-cache-warming-spent-budget-test": "tool-wait-cache-warming",
     "tests/agent/prompt_cache_lifecycle/test_budget_and_caps.py#tool-wait-cache-warming-replaced-run-test": "tool-wait-cache-warming",
-    "run_agent.py#one-shot-session-reviews": "one-shot-session-reviews"
+    "run_agent.py#one-shot-session-reviews": "one-shot-session-reviews",
+    "tools/schemas.py#browser-one-time-code": "browser-one-time-code",
+    "tools/browser_vault_tool.py#browser-one-time-code": "browser-one-time-code"
   }
 }
