@@ -297,6 +297,31 @@ def test_words_with_a_masked_secret_stay_out_of_the_thinking_too():
     assert _drawn(project_history_commentary([{**row, 'display_kind': 'hidden'}])[0]) == []
 
 
+@pytest.mark.parametrize('text, drawn', [
+    (ANSWER, ANSWER), (f'{ANSWER}\n\n{SILENT}', ANSWER), (f'{SILENT}\n{ANSWER}', ANSWER), (f'**{SILENT}**', ''),
+])
+@pytest.mark.parametrize('phase', [None, 'commentary'])
+@pytest.mark.parametrize('joined', [False, True])
+def test_the_text_beside_a_question_shows_without_a_marker(joined, phase, text, drawn, home):
+    """With interim messages off, text beside a ``clarify`` call goes out before the question, also in a held turn."""
+    message = {'role': 'assistant', 'content': '' if phase else text, 'tool_calls': [
+        {'id': 'call', 'type': 'function', 'function': {'name': 'clarify', 'arguments': '{}'}}]}
+    if phase:
+        message['codex_message_items'] = [{'type': 'message', 'role': 'assistant', 'phase': phase,
+                                           'content': [{'type': 'output_text', 'text': text}]}]
+    with FakeLLMServer([]) as server:
+        write_hermes_home(home, server.base_url)
+        with open_persistence(profile_scope(home=home)) as store:
+            agent = _agent(server, store)
+            shown = _watch(agent)
+            agent.clarify_context_callback, agent.interim_assistant_callback = agent.interim_assistant_callback, None
+            agent._hold_silence_reply, agent._current_turn_id = True, 'fixture-turn'
+            if joined:
+                lift_silence_hold(agent)
+            agent._emit_interim_assistant_message(message)
+            assert _words(shown) == drawn
+
+
 @pytest.mark.parametrize('joined', [False, True])
 def test_a_reply_that_reuses_a_shown_message_says_so(joined, home):
     """A turn can end on the line written beside its last housekeeping tool. A viewer that already has the line must

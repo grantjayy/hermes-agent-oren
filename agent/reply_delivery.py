@@ -31,6 +31,12 @@ def awaits_verdict(agent: Any, *texts: Any, working: bool) -> bool:
     return any(is_intentional_silence_response(part) for text in words for part in (text, *text.splitlines()))
 
 
+def without_marker_lines(text: str) -> str:
+    """``text`` without its lines that are only a silence marker."""
+    from gateway.response_filters import is_intentional_silence_response
+    return "\n".join(line for line in text.splitlines() if not is_intentional_silence_response(line)).strip()
+
+
 def show_joined_message(agent: Any, text: str, *, working: bool) -> None:
     """Send a whole message of a joined turn on the reply stream, where an ordinary turn has already streamed it.
 

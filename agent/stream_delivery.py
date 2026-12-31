@@ -303,8 +303,11 @@ class StreamDeliveryMixin:
         if getattr(self, "_hold_stream", False):
             return
 # FORK-BEGIN joined-background-turn-interim
-        from agent.reply_delivery import awaits_verdict
-        if awaits_verdict(self, visible, working=working) and not asks_clarify:
+        from agent.reply_delivery import awaits_verdict, without_marker_lines
+        held = awaits_verdict(self, visible, working=working)
+        if held and asks_clarify:
+            visible = without_marker_lines(visible)  # the question needs this text now, not the marker in it
+        if held and not (asks_clarify and visible):
 # FORK-END joined-background-turn-interim
             return
         cb = getattr(self, "interim_assistant_callback", None)
