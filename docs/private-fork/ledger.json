@@ -1199,6 +1199,7 @@
         "agent/history_commentary.py#joined-background-turn-history-policy",
         "agent/history_commentary.py#joined-background-turn-history-row",
         "agent/turn_finalizer.py#joined-background-turn",
+        "agent/history_commentary.py#joined-background-turn-masked-commentary",
         "agent/history_commentary.py#joined-background-turn-hidden-reasoning"
       ]
     }
@@ -1638,6 +1639,7 @@
   "replacements": {
     "agent/history_commentary.py#joined-background-turn-commentary-marker": "            part for text in raw if (part := visible_commentary(text))\n",
     "agent/turn_finalizer.py#joined-background-turn": "        if msg.get(\"role\") == \"assistant\" and msg.get(\"reasoning\"):\n            return msg[\"reasoning\"]\n",
+    "agent/history_commentary.py#joined-background-turn-masked-commentary": "    for text in sorted(set(commentary), key=len, reverse=True):\n",
     "agent/history_commentary.py#joined-background-turn-hidden-reasoning": "    if message.get(\"role\") != \"assistant\" or message.get(\"display_kind\") == \"hidden\":\n        return message\n",
     "agent/history_commentary.py#joined-background-turn-history-row": "            _project_one(message, enabled=enabled)\n",
     "agent/session_persistence.py#joined-background-turn": "        if (getattr(agent, \"_hold_silence_reply\", False) is True and not is_history\n                and msg.get(\"role\") == \"assistant\" and msg.get(\"display_kind\") is None):\n",
@@ -1900,6 +1902,7 @@
     "agent/history_commentary.py#joined-background-turn-history-policy": "joined-background-turn",
     "agent/history_commentary.py#joined-background-turn-history-row": "joined-background-turn",
     "agent/turn_finalizer.py#joined-background-turn": "joined-background-turn",
+    "agent/history_commentary.py#joined-background-turn-masked-commentary": "joined-background-turn",
     "agent/history_commentary.py#joined-background-turn-hidden-reasoning": "joined-background-turn",
     "tests/gateway/test_local_chat_delivery.py#completion-wake-batches-recovered-chat-test": "completion-wake-batches",
     "tests/agent/compaction/test_compaction_d6c_properties/test_trajectory_and_transcript_properties.py#compaction-live-wake-inflight-marker-cases": "compaction-live-wake-inflight",

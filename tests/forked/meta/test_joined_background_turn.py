@@ -284,6 +284,19 @@ def test_a_hidden_row_keeps_its_words_out_of_the_thinking():
     assert shown['reasoning'] == row['reasoning'] and 'display_commentary' not in shown
 
 
+def test_words_with_a_masked_secret_stay_out_of_the_thinking_too():
+    """Hermes masks a secret in the stored reasoning, not in the provider's own item."""
+    from agent.reasoning_summaries import redact_reasoning_fields
+    from agent.turn_finalizer import _last_turn_reasoning
+    words = f'The token is sk-{"a1b2c3d4" * 5}.\n{SILENT}'
+    row = {'role': 'assistant', 'content': '', 'reasoning': words, 'codex_message_items': [
+        {'type': 'message', 'role': 'assistant', 'phase': 'commentary', 'content': [{'type': 'output_text', 'text': words}]}]}
+    redact_reasoning_fields(row)
+    assert row['reasoning'] != words and SILENT in row['reasoning']
+    assert _last_turn_reasoning([row]) is None
+    assert _drawn(project_history_commentary([{**row, 'display_kind': 'hidden'}])[0]) == []
+
+
 @pytest.mark.parametrize('joined', [False, True])
 def test_a_reply_that_reuses_a_shown_message_says_so(joined, home):
     """A turn can end on the line written beside its last housekeeping tool. A viewer that already has the line must

@@ -95,7 +95,12 @@ def _without_flattened_commentary(reasoning: str, commentary: list[str]) -> str:
     wrong one. Surrounding reasoning is retained in its original line style.
     """
     remaining = reasoning
-    for text in sorted(set(commentary), key=len, reverse=True):
+# FORK-BEGIN joined-background-turn-masked-commentary
+    # The stored reasoning is masked and the provider's items are not, so words with a secret differ in the two.
+    from agent.reasoning_summaries import _redact_reasoning_text
+    segments = {text if text in reasoning else _redact_reasoning_text(text) for text in commentary}
+    for text in sorted(segments, key=len, reverse=True):
+# FORK-END joined-background-turn-masked-commentary
         search_from = 0
         while (at := remaining.find(text, search_from)) >= 0:
             end = at + len(text)
