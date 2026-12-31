@@ -22,8 +22,9 @@ from gateway.session import AsyncSessionStore, SessionSource, SessionStore
 from gateway.session_results import execution_result
 from gateway.turn_context import TurnContext
 from persistence.conversation.messages import ConversationRequest, NewMessage, TranscriptView
-from session_rules.turns import SUMMARY_PREFIX, _SUMMARY_END_MARKER
-from tests.fixtures.storage_read import conversation, transcript_rows
+from session_rules.summary_markers import _MERGED_PRIOR_CONTEXT_HEADER, _MERGED_SUMMARY_DELIMITER, _SUMMARY_END_MARKER
+from session_rules.turns import SUMMARY_PREFIX
+from tests.fixtures.storage_read import conversation, session_row, transcript_rows
 from tests.fixtures.storage_seed import seed_messages
 from persistence_assembly import close_stores_under
 from tests.gateway.test_local_viewer_events_submit import _gateway_runner, _RecordingAgent
@@ -64,11 +65,11 @@ def _gateway_result(platform, refusal):
         execution_result.reset(token)
 
 
-def _after_refusal(tmp_path, platform, refused_turn, *, compactions=(), later=()):
+def _after_refusal(tmp_path, platform, refused_turn, *, compactions=(), later=(), seen=None):
     """Store EARLIER and *refused_turn*, refuse it, and return ``(model rows, refused rows on screen)``.
 
     Each of *compactions* replaces the active rows while the turn runs, as ``(new rows, rows kept from the end)``.
-    Each of *later* is a further turn, refused as well."""
+    Each of *later* is a further turn, refused as well. *seen* takes the model rows and the stored count."""
 
     async def run():
         store = SessionStore(tmp_path / "sessions", GatewayConfig())
@@ -110,7 +111,10 @@ def _after_refusal(tmp_path, platform, refused_turn, *, compactions=(), later=()
         await refuse(refused_turn, compactions)
         for turn in later:
             await refuse(turn)
-        model = [m["content"] for m in conversation(db, sid) if m["role"] != "session_meta"]
+        rows = [m for m in conversation(db, sid) if m["role"] != "session_meta"]
+        model = [m["content"] for m in rows]
+        if seen is not None:
+            seen.update(rows=rows, counted=session_row(db, sid)["message_count"])
         shown = [m["content"] for m in conversation(db, sid, ConversationRequest(view=TranscriptView.DISPLAY))
                  if m.get("display_kind") == "content_refused"]
         close_stores_under(db.scope.profile_dir)
@@ -180,13 +184,36 @@ def test_the_built_in_summary_stays_behind_the_first_messages_it_keeps(tmp_path,
     assert shown == []
 
 
-def test_a_message_joined_to_the_built_in_summary_goes_with_the_turn(tmp_path):
-    joined = {**BUILT_IN_SUMMARY, "content": BUILT_IN_SUMMARY["content"] + "\n\nthe long ask"}
-    refused = [{"role": "user", "content": "the long ask"}, *TOOL_ROUND, *TOOL_ROUND,
-               {"role": "user", "content": "also this"}]
-    model, shown = _after_refusal(tmp_path, Platform.LOCAL, refused, compactions=[([joined], 3)])
-    assert model == [BUILT_IN_SUMMARY["content"]]
+@pytest.mark.parametrize("later", [[], [{"role": "user", "content": "also this"}]], ids=["", "steered"])
+@pytest.mark.parametrize("first, row", [
+    ([], {}),
+    ([], {"display_kind": "internal_notification"}),
+    (DONE_ASK, {"role": "assistant"}),
+], ids=["ask", "notification", "assistant-row"])
+def test_what_shares_the_built_in_summary_row_goes_with_the_turn(tmp_path, first, row, later):
+    """The compressor puts the running request behind its summary when no row of its own would alternate."""
+    shared = {**BUILT_IN_SUMMARY, **row, "display_metadata": {"data_use": ["no_training"]},
+              "content": BUILT_IN_SUMMARY["content"] + "\n\n[STILL IN PROGRESS]\nthe long ask"}
+    refused = [{"role": "user", "content": "the long ask"}, *TOOL_ROUND, *TOOL_ROUND, *later]
+    seen = {}
+    model, shown = _after_refusal(tmp_path, Platform.LOCAL, refused, seen=seen,
+                                  compactions=[([*first, shared], 2 + len(later))])
+    assert model == [*(m["content"] for m in first), BUILT_IN_SUMMARY["content"]]
     assert shown == []
+    # A connector's rule on who may process its results still binds the summary of them.
+    assert seen["rows"][-1]["data_use"] == ["no_training"]
+    assert seen["counted"] == len(model)
+
+
+def test_a_reply_that_shares_the_built_in_summary_row_takes_its_tool_calls_along(tmp_path):
+    shared = {**BUILT_IN_SUMMARY, "role": "assistant", "tool_calls": TOOL_ROUND[0]["tool_calls"],
+              "content": f"{_MERGED_PRIOR_CONTEXT_HEADER}\nworking\n\n{_MERGED_SUMMARY_DELIMITER}\n\n"
+                         + BUILT_IN_SUMMARY["content"]}
+    refused = [{"role": "user", "content": "the long ask"}, *TOOL_ROUND, *TOOL_ROUND]
+    seen = {}
+    model, _shown = _after_refusal(tmp_path, Platform.LOCAL, refused, compactions=[([*DONE_ASK, shared], 1)], seen=seen)
+    assert model == [*(m["content"] for m in DONE_ASK), BUILT_IN_SUMMARY["content"]]
+    assert not seen["rows"][-1].get("tool_calls")
 
 
 def test_a_turn_that_still_has_its_first_row_goes_whole_after_a_compaction(tmp_path):

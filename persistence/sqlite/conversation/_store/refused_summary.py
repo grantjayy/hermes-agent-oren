@@ -5,8 +5,12 @@
 from __future__ import annotations
 from typing import Optional
 from persistence.sqlite._holder import StoreHolder
-from persistence.sqlite.conversation._store.messages import _decode_content, _decode_display_metadata
+from persistence.sqlite.conversation._store.messages import (
+    _active_transcript_counts, _decode_content, _decode_display_metadata, _insert_message_rows,
+)
+from persistence.sqlite.conversation._store.messages_sql import _SET_COUNTERS_SQL
 from persistence.sqlite.conversation._store.mutation_transcript import rewind_in_transaction
+from persistence.sqlite.conversation._store.rules import DATA_USE
 
 
 def cut_after_summary(holder: StoreHolder, session_id: str, boundary_row_id: Optional[int]) -> bool:
@@ -20,10 +24,11 @@ def cut_after_summary(holder: StoreHolder, session_id: str, boundary_row_id: Opt
         summary = _summary_holding(conn, session_id, boundary_row_id)
         if summary is None:
             return False
-        if _carries_live_text(summary):
-            # The built-in compressor put a message of this turn behind the summary in one row: keep the summary half.
-            rewind_in_transaction(holder, conn, session_id, summary["id"], preserve_compaction_handoff=True)
+        if (alone := _summary_alone(summary)) is not None:
+            rewind_in_transaction(holder, conn, session_id, summary["id"], any_role=True)
             conn.execute("UPDATE messages SET compacted = 1 WHERE id = ?", (summary["id"],))  # stays on screen
+            _insert_message_rows(holder, conn, session_id, [alone])
+            conn.execute(f"{_SET_COUNTERS_SQL} WHERE id = ?", (*_active_transcript_counts(conn, session_id), session_id))
             return True
         tail = conn.execute(
             "SELECT MIN(id) FROM messages WHERE session_id = ? AND active = 1 AND id > ?",
@@ -35,11 +40,22 @@ def cut_after_summary(holder: StoreHolder, session_id: str, boundary_row_id: Opt
     return bool(holder._execute_write(_do))
 
 
-def _carries_live_text(summary) -> bool:
-    from session_rules.turns import user_originated_turn_view
-    return bool(summary["_compressed_summary"]) and user_originated_turn_view({
-        "role": summary["role"], "content": _decode_content(summary["content"]), "display_kind": summary["display_kind"],
-        "display_metadata": _decode_display_metadata(summary["display_metadata"])}) is not None
+def _summary_alone(row):
+    """The built-in summary *row* without what the compressor merged into it, else None when it holds nothing more.
+
+    To keep roles alternating, the compressor can put a message, a reply with tool calls or the running request into
+    the summary's row, whatever that row's role or kind. All of it belongs to the turn that goes. The restriction on
+    who may process the summarized text stays with the summary."""
+    from session_rules.turns import _handoff_only_content
+    if not row["_compressed_summary"]:
+        return None
+    content = _decode_content(row["content"])
+    summary = _handoff_only_content(content)
+    if summary == content and not row["tool_calls"]:
+        return None
+    restriction = (_decode_display_metadata(row["display_metadata"]) or {}).get(DATA_USE)
+    return {"role": row["role"], "content": summary, "_compressed_summary": True, "display_kind": "hidden",
+            "timestamp": row["timestamp"], "display_metadata": {DATA_USE: restriction} if restriction else None}
 
 
 def _summary_holding(conn, session_id: str, row_id: int):
@@ -55,7 +71,8 @@ def _summary_holding(conn, session_id: str, row_id: int):
     if folded is None or folded["active"] or not folded["compacted"]:
         return None
     head = conn.execute(
-        "SELECT id, role, content, display_kind, display_metadata, message_uid, _compressed_summary FROM messages "
+        "SELECT id, role, content, tool_calls, timestamp, display_kind, display_metadata, message_uid, "
+        "_compressed_summary FROM messages "
         "WHERE session_id = ? AND active = 1 AND role NOT IN ('session_meta', 'system') "
         "ORDER BY _compressed_summary DESC, CASE WHEN _compressed_summary THEN -id ELSE id END LIMIT 1",
         (session_id,)).fetchone()
