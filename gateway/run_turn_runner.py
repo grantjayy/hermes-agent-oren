@@ -1850,6 +1850,10 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
             "interrupted": result.get("interrupted", False), "interrupt_message": result.get("interrupt_message"),
             "error": result.get("error"),
             **{key: result[key] for key in ("silence_turn_id",) if key in result},
+# FORK-BEGIN refused-turn-boundary
+            # The stored row that started a refused turn: without it the cleanup guesses the newest user turn.
+            **{key: result[key] for key in ("refused_turn_boundary_row_id",) if key in result},
+# FORK-END refused-turn-boundary
             **{key: result[key] for key in _FAILURE_DESCRIPTOR_KEYS if key in result},
             "compression_exhausted": result.get("compression_exhausted", False),
             "compression_deferred": result.get("compression_deferred", False),
