@@ -95,7 +95,12 @@ def _without_flattened_commentary(reasoning: str, commentary: list[str]) -> str:
     wrong one. Surrounding reasoning is retained in its original line style.
     """
     remaining = reasoning
-    for text in sorted(set(commentary), key=len, reverse=True):
+# FORK-BEGIN joined-background-turn-masked-commentary
+    # The stored reasoning is masked and the provider's items are not, so words with a secret differ in the two.
+    from agent.reasoning_summaries import _redact_reasoning_text
+    segments = {text if text in reasoning else _redact_reasoning_text(text) for text in commentary}
+    for text in sorted(segments, key=len, reverse=True):
+# FORK-END joined-background-turn-masked-commentary
         search_from = 0
         while (at := remaining.find(text, search_from)) >= 0:
             end = at + len(text)
@@ -116,9 +121,53 @@ def _without_flattened_commentary(reasoning: str, commentary: list[str]) -> str:
     return remaining
 
 
-def _project_one(message: dict, *, enabled: bool) -> dict:
-    if message.get("role") != "assistant" or message.get("display_kind") == "hidden":
+# FORK-BEGIN joined-background-turn
+# display_metadata flag on a row that showed at once because a person had joined its background turn.
+SHOWN_IN_JOINED_TURN = "shown_in_joined_turn"
+_AUTOMATION_TURN_KEYS = (SHOWN_IN_JOINED_TURN, "pending_silence_turn", "settled_silence_turn")
+
+
+def _without_marker(text: str) -> str:
+    """``text`` as live delivery sends it: no closing silence marker line, and nothing for a bare marker."""
+    from gateway.response_filters import is_intentional_silence_response, strip_trailing_silence_marker
+
+    return "" if is_intentional_silence_response(text) else strip_trailing_silence_marker(text)
+
+
+def private_reasoning(message: dict, reasoning: Any) -> Any:
+    """``reasoning`` of ``message`` without the public words that Codex repeats in it."""
+    return _without_flattened_commentary(reasoning, commentary_items(message)) if isinstance(reasoning, str) else reasoning
+
+
+def _without_silence_marker(message: Any) -> Any:
+    """Display copy of an assistant row without the marker its stored text keeps for the model.
+
+    A bare marker stays where a person asked for it: only a row of an automation turn loses it."""
+    if (not isinstance(message, dict) or message.get("role") != "assistant"
+            or message.get("display_kind") == "hidden"):
         return message
+    text = message.get("display_content", message.get("content", message.get("text")))
+    if "display_content" not in message and (text is None or isinstance(text, str) and not text.strip()):
+        text = "\n".join(_final_items(message))  # Desktop draws these where the row has no text
+    if not isinstance(text, str) or (shown := _without_marker(text)) == text:
+        return message
+    metadata = message.get("display_metadata") or {}
+    if not shown and not any(metadata.get(key) for key in _AUTOMATION_TURN_KEYS):
+        return message
+    return {**message, "display_content": shown, **({} if "content" in message else {"text": shown})}
+
+
+# FORK-END joined-background-turn
+def _project_one(message: dict, *, enabled: bool) -> dict:
+# FORK-BEGIN joined-background-turn-hidden-reasoning
+    if message.get("role") != "assistant":
+        return message
+    if message.get("display_kind") == "hidden":
+        # Desktop draws the stored reasoning of a hidden row too, and Codex repeats the row's public words there.
+        reasoning = message.get("reasoning") or message.get("reasoning_content") or message.get("reasoning_details")
+        private = private_reasoning(message, reasoning)
+        return message if private == reasoning else {**message, "display_reasoning": private}
+# FORK-END joined-background-turn-hidden-reasoning
     raw = commentary_items(message)
     if not raw:
         return message
@@ -127,7 +176,9 @@ def _project_one(message: dict, *, enabled: bool) -> dict:
     projected["display_commentary"] = []
     if enabled and not (message.get("display_metadata") or {}).get(COMMENTARY_WITHHELD):
         projected["display_commentary"] = [
-            part for text in raw if (part := visible_commentary(text))
+# FORK-BEGIN joined-background-turn-commentary-marker
+            part for text in raw if (part := _without_marker(visible_commentary(text)))
+# FORK-END joined-background-turn-commentary-marker
         ]
     reasoning = (
         message.get("reasoning")
@@ -158,6 +209,10 @@ def _project_one(message: dict, *, enabled: bool) -> dict:
 
 def project_history_commentary(messages: list[dict], *, home: Any = None) -> list[dict]:
     """Project a batch inside the owning profile's config and redaction scope."""
+# FORK-BEGIN joined-background-turn-history-marker
+    messages = [_without_silence_marker(message) for message in messages]
+    joined = False
+# FORK-END joined-background-turn-history-marker
     if not any(
         isinstance(message, dict) and message.get("codex_message_items")
         for message in messages
@@ -173,10 +228,17 @@ def project_history_commentary(messages: list[dict], *, home: Any = None) -> lis
             ) and is_truthy_value(
                 display.get("interim_assistant_messages"), default=True
             )
+# FORK-BEGIN joined-background-turn-history-policy
+            # What a joined turn has shown stays shown where interim messages are off, like its live text.
+            joined = is_truthy_value(display.get("show_commentary"), default=True)
+# FORK-END joined-background-turn-history-policy
         except Exception:
             enabled = False  # unreadable policy must not publish raw provider items
         return [
-            _project_one(message, enabled=enabled)
+# FORK-BEGIN joined-background-turn-history-row
+            _project_one(message, enabled=enabled or (
+                joined and bool((message.get("display_metadata") or {}).get(SHOWN_IN_JOINED_TURN))))
+# FORK-END joined-background-turn-history-row
             if isinstance(message, dict)
             else message
             for message in messages
