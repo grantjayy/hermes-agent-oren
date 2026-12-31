@@ -163,11 +163,30 @@ def test_a_steer_after_the_compaction_does_not_become_the_cut(tmp_path):
     assert model == [NEWER]
 
 
-def test_the_built_in_summary_stays_behind_the_first_messages_it_keeps(tmp_path):
-    refused = [{"role": "user", "content": "the long ask"}, *TOOL_ROUND, *TOOL_ROUND]
-    first = [{"role": "user", "content": "hello"}, {"role": "assistant", "content": "hi"}]
-    model, _shown = _after_refusal(tmp_path, Platform.LOCAL, refused, compactions=[([*first, BUILT_IN_SUMMARY], 2)])
-    assert model == ["hello", "hi", BUILT_IN_SUMMARY["content"]]
+HELLO = [{"role": "user", "content": "hello"}, {"role": "assistant", "content": "hi"}]
+DONE_ASK = [*HELLO, {"role": "user", "content": "an earlier ask"}]
+
+
+@pytest.mark.parametrize("last", [{"role": "user", "content": "also this"},
+                                  {"role": "user", "content": "[card two done]", "display_kind": "process_complete"}])
+@pytest.mark.parametrize("first, summary", [
+    (HELLO, BUILT_IN_SUMMARY),
+    (DONE_ASK, {**BUILT_IN_SUMMARY, "role": "assistant"}),  # its role alternates with the row before it
+], ids=["user-row", "assistant-row"])
+def test_the_built_in_summary_stays_behind_the_first_messages_it_keeps(tmp_path, first, summary, last):
+    refused = [{"role": "user", "content": "the long ask"}, *TOOL_ROUND, *TOOL_ROUND, last, *TOOL_ROUND]
+    model, shown = _after_refusal(tmp_path, Platform.LOCAL, refused, compactions=[([*first, summary], 5)])
+    assert model == [*(m["content"] for m in first), summary["content"]]
+    assert shown == []
+
+
+def test_a_message_joined_to_the_built_in_summary_goes_with_the_turn(tmp_path):
+    joined = {**BUILT_IN_SUMMARY, "content": BUILT_IN_SUMMARY["content"] + "\n\nthe long ask"}
+    refused = [{"role": "user", "content": "the long ask"}, *TOOL_ROUND, *TOOL_ROUND,
+               {"role": "user", "content": "also this"}]
+    model, shown = _after_refusal(tmp_path, Platform.LOCAL, refused, compactions=[([joined], 3)])
+    assert model == [BUILT_IN_SUMMARY["content"]]
+    assert shown == []
 
 
 def test_a_turn_that_still_has_its_first_row_goes_whole_after_a_compaction(tmp_path):
