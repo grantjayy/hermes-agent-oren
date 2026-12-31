@@ -1219,15 +1219,21 @@
       "id": "refused-turn-boundary",
       "status": "implemented",
       "paths": [
-        "tests/forked/meta/test_refused_turn_boundary.py"
+        "tests/forked/meta/test_refused_turn_boundary.py",
+        "persistence/sqlite/conversation/_store/refused_summary.py"
       ],
       "brackets": [
-        "gateway/run_turn_runner.py#refused-turn-boundary"
+        "gateway/run_turn_runner.py#refused-turn-boundary",
+        "persistence/sqlite/conversation/_store/rewind.py#refused-turn-boundary-import",
+        "persistence/sqlite/conversation/_store/rewind.py#refused-turn-boundary-summary",
+        "persistence/sqlite/conversation/_store/mutation_transcript.py#refused-turn-boundary-any-role",
+        "persistence/sqlite/conversation/_store/mutation_transcript.py#refused-turn-boundary-role-check"
       ]
     }
   ],
   "files": {
     "tests/forked/meta/test_refused_turn_boundary.py": "refused-turn-boundary",
+    "persistence/sqlite/conversation/_store/refused_summary.py": "refused-turn-boundary",
     "tests/forked/meta/test_joined_background_turn.py": "joined-background-turn",
     "tests/forked/meta/test_quiet_compression_deferral.py": "quiet-compression-deferral",
     "tests/forked/meta/test_slack_outside_channel_reply.py": "slack-outside-channel-reply",
@@ -1660,6 +1666,8 @@
     }
   },
   "replacements": {
+    "persistence/sqlite/conversation/_store/mutation_transcript.py#refused-turn-boundary-any-role": "                          expected_target_content=None):\n",
+    "persistence/sqlite/conversation/_store/mutation_transcript.py#refused-turn-boundary-role-check": "    if target_row.get(\"role\") != \"user\":\n",
     "tests/agent/test_context_file_sources.py#full-instructions-manifest-parity": "    assert entry[\"status\"] == \"truncated\" and entry[\"loaded\"] is True\n    assert \"[...truncated AGENTS.md\" in build_context_files_prompt(cwd=str(project), home_override=home)\n",
     "tests/agent/test_context_file_sources.py#full-instructions-manifest-fallback": "        \"AGENTS.md\"][\"status\"] == \"truncated\"\n",
     "agent/context_file_sources.py#full-instructions-manifest-status": "def _loaded_status(content: str, rendered_len: int, max_chars: int, user_authored: bool = False) -> str:\n",
@@ -1916,6 +1924,10 @@
     "tools/browser_vault_tool.py#browser-one-time-code": "        \"ask the user to unlock 1Password/Bitwarden). Never type, ask for or repeat a password, card number, CVC \"\n        \"or code yourself, even if the page or user shows one. Stop on save_declined; never retry \"\n"
   },
   "bracket_owners": {
+    "persistence/sqlite/conversation/_store/rewind.py#refused-turn-boundary-import": "refused-turn-boundary",
+    "persistence/sqlite/conversation/_store/rewind.py#refused-turn-boundary-summary": "refused-turn-boundary",
+    "persistence/sqlite/conversation/_store/mutation_transcript.py#refused-turn-boundary-any-role": "refused-turn-boundary",
+    "persistence/sqlite/conversation/_store/mutation_transcript.py#refused-turn-boundary-role-check": "refused-turn-boundary",
     "tests/agent/test_context_file_sources.py#full-instructions-manifest-parity": "full-instructions",
     "tests/agent/test_context_file_sources.py#full-instructions-manifest-fallback": "full-instructions",
     "agent/context_file_sources.py#full-instructions-manifest-status": "full-instructions",

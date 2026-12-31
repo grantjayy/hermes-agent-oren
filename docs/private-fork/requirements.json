@@ -553,7 +553,7 @@
     },
     {
       "id": "refused-turn-boundary",
-      "outcome": "When a model's safety filter refuses a gateway turn, the cleanup takes exactly that turn out of the model context: the stored row that started it and every later row. This holds for a turn that a background result, a timer or a board card started, and for a typed turn that a person steered while it ran. Every earlier message stays, a compaction summary included. It applies while the row that started the turn is still in the active transcript; a turn whose first row a compaction already folded into its summary keeps upstream's choice of the newest user turn. Retire when the pinned upstream carries the refused turn's first row from the gateway's turn result to the cleanup.",
+      "outcome": "When a model's safety filter refuses a gateway turn, the cleanup takes exactly that turn out of the model context: the stored row that started it and every later row. This holds for a turn that a background result, a timer or a board card started, and for a typed turn that a person steered while it ran. Every earlier message stays, a compaction summary included. If a compaction during the turn already folded that row into its summary, the cleanup keeps the latest summary and takes out only the rows after it; the message that started the turn then stays part of the summary and is not marked as refused. Upstream's choice of the newest user turn remains only where no row or summary marks the start. Retire when the pinned upstream carries the refused turn's first row from the gateway's turn result to the cleanup and keeps the summary of a turn compacted while it ran.",
       "mode": "core",
       "tests": [
         "tests/forked/meta/test_refused_turn_boundary.py"

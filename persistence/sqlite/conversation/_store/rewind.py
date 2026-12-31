@@ -11,6 +11,9 @@ from persistence.sqlite.conversation._store.messages import (
     get_messages_as_conversation, rewind_to_message,
 )
 from persistence.sqlite.conversation._store.mutation_transcript import rewind_in_transaction
+# FORK-BEGIN refused-turn-boundary-import
+from persistence.sqlite.conversation._store.refused_summary import cut_after_summary
+# FORK-END refused-turn-boundary-import
 
 
 _HISTORY_CHANGED = "session history changed before the rewind could be persisted"
@@ -66,6 +69,10 @@ def retain_refused_turn_for_display(
     tagged ``content_refused`` with *notice* in its display metadata; ``active`` stays 0. Targets
     ``boundary_row_id`` when it is an active user row, else the newest user turn. Returns True when a turn
     was retained, False when there was nothing to retain."""
+# FORK-BEGIN refused-turn-boundary-summary
+    if cut_after_summary(holder, session_id, boundary_row_id):
+        return True
+# FORK-END refused-turn-boundary-summary
     plan = _plan_refused_retention(holder, session_id, boundary_row_id)
     if plan is None:
         return False
