@@ -11,7 +11,9 @@ from persistence.sqlite.conversation._store.uid_carry import link_legacy_display
 
 def rewind_in_transaction(holder, conn, session_id, target_message_id, *,
                           preserve_compaction_handoff=False, expected_active_ids=None,
-                          expected_target_content=None):
+# FORK-BEGIN refused-turn-boundary-any-role
+                          expected_target_content=None, any_role=False):
+# FORK-END refused-turn-boundary-any-role
     _check_transcript_write_guards(holder,
         conn, session_id, None, reject_active_turn_lease=True, reject_active_compression_lock=True)
     if expected_active_ids is not None:
@@ -23,7 +25,9 @@ def rewind_in_transaction(holder, conn, session_id, target_message_id, *,
     if row is None:
         raise ValueError(f"message {target_message_id} not found in session {session_id}")
     target_row = dict(row)
-    if target_row.get("role") != "user":
+# FORK-BEGIN refused-turn-boundary-role-check
+    if target_row.get("role") != "user" and not any_role:
+# FORK-END refused-turn-boundary-role-check
         raise ValueError(
             f"rewind target must be a 'user' message (got role={target_row.get('role')!r}, id={target_message_id})")
     replacement_message_id = replacement = None
