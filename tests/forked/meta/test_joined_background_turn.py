@@ -39,6 +39,7 @@ BEFORE = 'Checking the finished job.'
 ANSWER = 'Fair point, rewriting those lines.'
 DONE = 'The new lines are in.'
 CLOSED = f'{DONE}\n\n{SILENT}'
+OPENED = f'{SILENT}\n{DONE}'
 PERSON = 'Those lines are lazy.'
 
 
@@ -220,7 +221,7 @@ def test_codex_progress_counts_as_words(words, home):
 
 @pytest.mark.parametrize('interim', ['true', 'false'])
 @pytest.mark.parametrize('final', [DONE, SILENT])
-@pytest.mark.parametrize('words', [ANSWER, SILENT, CLOSED])
+@pytest.mark.parametrize('words', [ANSWER, SILENT, CLOSED, OPENED])
 @pytest.mark.parametrize('phase', ['commentary', 'final_answer'])
 def test_a_reopened_codex_turn_shows_its_progress_and_no_marker(phase, words, final, interim, home, monkeypatch):
     steps, midway = [], []
@@ -265,6 +266,9 @@ def test_a_reopened_codex_turn_shows_its_progress_and_no_marker(phase, words, fi
     ({}, SILENT, SILENT),  # a person may have asked for just this word
     ({}, f'The word {SILENT} means nothing to report.', f'The word {SILENT} means nothing to report.'),
     ({'settled_silence_turn': 'turn'}, f'**{SILENT}**', ''),
+    ({'settled_silence_turn': 'turn'}, OPENED, DONE),
+    ({'shown_in_joined_turn': True}, f'{ANSWER}\n\n**{SILENT}**\n\n{DONE}', f'{ANSWER}\n\n\n{DONE}'),
+    ({}, OPENED, OPENED),  # outside an automation turn only a closing line is a marker
 ])
 def test_history_draws_a_stored_marker_as_live_delivery_did(metadata, text, drawn):
     row = {'role': 'assistant', 'content': text, 'display_metadata': metadata}
@@ -368,7 +372,7 @@ def test_joining_one_turn_does_not_open_the_next(home):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize('interim', ['true', 'false'])
-@pytest.mark.parametrize('final', [DONE, SILENT, CLOSED, f'**{SILENT}**', f'\u200b{SILENT}'])
+@pytest.mark.parametrize('final', [DONE, SILENT, CLOSED, OPENED, f'{SILENT}\n{SILENT}', f'**{SILENT}**', f'\u200b{SILENT}'])
 @pytest.mark.parametrize('verb', ['alone', 'steer', 'redirect'])
 async def test_open_and_new_windows_show_the_turn_once_a_person_joined_it(verb, final, interim, tmp_path, monkeypatch):
     monkeypatch.setenv('HERMES_HOME', str(tmp_path))
@@ -443,7 +447,7 @@ async def test_open_and_new_windows_show_the_turn_once_a_person_joined_it(verb, 
             assert midway['stored'] == ([ANSWER] if joined else []), midway
 
             complete = next(f['payload'] for f in frames if f['type'] == 'message.complete')
-            reply = DONE if final in (DONE, CLOSED) else ''  # the verdict drops a closing marker line
+            reply = DONE if DONE in final else ''  # a marker line around the words is dropped
             assert complete['text'] == reply
             assert SILENT not in live_text() and live_text().count(ANSWER) == joined, live_text()
             shown = [ANSWER] if joined else []

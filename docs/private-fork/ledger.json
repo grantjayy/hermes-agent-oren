@@ -1184,6 +1184,7 @@
       ],
       "brackets": [
         "agent/reply_delivery.py#joined-background-turn",
+        "agent/reply_delivery.py#joined-background-turn-result",
         "agent/session_persistence.py#joined-background-turn",
         "agent/stream_delivery.py#joined-background-turn-param",
         "agent/stream_delivery.py#joined-background-turn-interim",
@@ -1887,6 +1888,7 @@
   },
   "bracket_owners": {
     "agent/reply_delivery.py#joined-background-turn": "joined-background-turn",
+    "agent/reply_delivery.py#joined-background-turn-result": "joined-background-turn",
     "agent/session_persistence.py#joined-background-turn": "joined-background-turn",
     "agent/stream_delivery.py#joined-background-turn-param": "joined-background-turn",
     "agent/stream_delivery.py#joined-background-turn-interim": "joined-background-turn",
