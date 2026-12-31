@@ -34,7 +34,9 @@ def awaits_verdict(agent: Any, *texts: Any, working: bool) -> bool:
 def without_marker_lines(text: str) -> str:
     """``text`` without its lines that are only a silence marker."""
     from gateway.response_filters import is_intentional_silence_response
-    return "\n".join(line for line in text.splitlines() if not is_intentional_silence_response(line)).strip()
+    lines = text.splitlines()
+    kept = [line for line in lines if not is_intentional_silence_response(line)]
+    return text if len(kept) == len(lines) else "\n".join(kept).strip()
 
 
 def show_joined_message(agent: Any, text: str, *, working: bool) -> None:
@@ -60,4 +62,10 @@ def export_pending_reply(agent: Any, result: Any) -> None:
     """Export the hold's turn identity even when resume rewrote the user boundary."""
     if getattr(agent, '_hold_silence_reply', False) is True and isinstance(result, dict):
         result['silence_turn_id'] = agent._current_turn_id
+# FORK-BEGIN joined-background-turn-result
+        # A viewer gets the reply from here. Only marker lines: one stays, so that the verdict is still silence.
+        for key in ('final_response', 'pre_transform_response'):
+            if isinstance(text := result.get(key), str) and (shown := without_marker_lines(text)) != text:
+                result[key] = shown or text.strip().splitlines()[0]
+# FORK-END joined-background-turn-result
         result.setdefault('session_id', agent.session_id)

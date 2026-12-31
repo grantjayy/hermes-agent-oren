@@ -127,11 +127,15 @@ SHOWN_IN_JOINED_TURN = "shown_in_joined_turn"
 _AUTOMATION_TURN_KEYS = (SHOWN_IN_JOINED_TURN, "pending_silence_turn", "settled_silence_turn")
 
 
-def _without_marker(text: str) -> str:
-    """``text`` as live delivery sends it: no closing silence marker line, and nothing for a bare marker."""
-    from gateway.response_filters import is_intentional_silence_response, strip_trailing_silence_marker
+def _without_marker(message: dict, text: str) -> str:
+    """``text`` of ``message`` as live delivery sends it: no silence marker line in an automation turn, and none that
+    closes any other reply. A bare marker stays there, because a person may have asked for it."""
+    from agent.reply_delivery import without_marker_lines
+    from gateway.response_filters import strip_trailing_silence_marker
 
-    return "" if is_intentional_silence_response(text) else strip_trailing_silence_marker(text)
+    metadata = message.get("display_metadata") or {}
+    automation = any(metadata.get(key) for key in _AUTOMATION_TURN_KEYS)
+    return (without_marker_lines if automation else strip_trailing_silence_marker)(text)
 
 
 def private_reasoning(message: dict, reasoning: Any) -> Any:
@@ -140,19 +144,14 @@ def private_reasoning(message: dict, reasoning: Any) -> Any:
 
 
 def _without_silence_marker(message: Any) -> Any:
-    """Display copy of an assistant row without the marker its stored text keeps for the model.
-
-    A bare marker stays where a person asked for it: only a row of an automation turn loses it."""
+    """Display copy of an assistant row without the marker its stored text keeps for the model."""
     if (not isinstance(message, dict) or message.get("role") != "assistant"
             or message.get("display_kind") == "hidden"):
         return message
     text = message.get("display_content", message.get("content", message.get("text")))
     if "display_content" not in message and (text is None or isinstance(text, str) and not text.strip()):
         text = "\n".join(_final_items(message))  # Desktop draws these where the row has no text
-    if not isinstance(text, str) or (shown := _without_marker(text)) == text:
-        return message
-    metadata = message.get("display_metadata") or {}
-    if not shown and not any(metadata.get(key) for key in _AUTOMATION_TURN_KEYS):
+    if not isinstance(text, str) or (shown := _without_marker(message, text)) == text:
         return message
     return {**message, "display_content": shown, **({} if "content" in message else {"text": shown})}
 
@@ -177,7 +176,7 @@ def _project_one(message: dict, *, enabled: bool) -> dict:
     if enabled and not (message.get("display_metadata") or {}).get(COMMENTARY_WITHHELD):
         projected["display_commentary"] = [
 # FORK-BEGIN joined-background-turn-commentary-marker
-            part for text in raw if (part := _without_marker(visible_commentary(text)))
+            part for text in raw if (part := _without_marker(message, visible_commentary(text)))
 # FORK-END joined-background-turn-commentary-marker
         ]
     reasoning = (
