@@ -293,14 +293,19 @@ class StreamDeliveryMixin:
             self._delivered_interim_texts.add(normalized)
 
     def _deliver_interim(self, visible: str, *, already_streamed: bool, record: list[str],
-                         asks_clarify: bool = False) -> None:
+# FORK-BEGIN joined-background-turn-param
+                         asks_clarify: bool = False, working: bool = False) -> None:
+# FORK-END joined-background-turn-param
         """Hand ``visible`` to ``interim_assistant_callback`` and mark ``record`` delivered; swallows callback errors.
         Commentary is model text ``transform_llm_output`` never sees, so a held turn drops it. With interim
         messages off, prose in the same message as a ``clarify`` call still goes to
         ``clarify_context_callback``: it is what the user is asked to decide on."""
         if getattr(self, "_hold_stream", False):
             return
-        if getattr(self, "_hold_silence_reply", False) is True and not asks_clarify:
+# FORK-BEGIN joined-background-turn-interim
+        from agent.reply_delivery import awaits_verdict
+        if awaits_verdict(self, visible, working=working) and not asks_clarify:
+# FORK-END joined-background-turn-interim
             return
         cb = getattr(self, "interim_assistant_callback", None)
         if cb is None and asks_clarify:
@@ -324,7 +329,9 @@ class StreamDeliveryMixin:
         visible = self._visible_commentary(text)
         if not visible or visible == "(empty)" or self._interim_text_was_delivered(visible):
             return
-        self._deliver_interim(visible, already_streamed=False, record=[visible])
+# FORK-BEGIN joined-background-turn-commentary
+        self._deliver_interim(visible, already_streamed=False, record=[visible], working=True)
+# FORK-END joined-background-turn-commentary
         note_first_output(self, "commentary")
 
     def _emit_interim_assistant_message(self, assistant_msg: dict[str, Any]) -> None:
@@ -354,11 +361,17 @@ class StreamDeliveryMixin:
         )
         if not visible or visible == "(empty)" or self._interim_text_was_delivered(visible):
             return
+# FORK-BEGIN joined-background-turn-message
+        from agent.reply_delivery import show_joined_message
+        show_joined_message(self, visible, working=bool(assistant_msg.get("tool_calls")))
+# FORK-END joined-background-turn-message
         already_streamed = self._interim_content_fully_streamed(visible)
         self._enqueue_stream_hook("on_interim_message", text=visible, already_streamed=already_streamed)
         self._deliver_interim(visible, already_streamed=already_streamed,
                               record=[visible] if clarify_content else undelivered_parts or [visible],
-                              asks_clarify=asks_clarify)
+# FORK-BEGIN joined-background-turn-tool-message
+                              asks_clarify=asks_clarify, working=bool(assistant_msg.get("tool_calls")))
+# FORK-END joined-background-turn-tool-message
 
     def _ensure_stream_writer_state(self) -> None:
         """Lazily create the single-writer guard fields (#65991).

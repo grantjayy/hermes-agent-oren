@@ -429,6 +429,10 @@ def begin_iteration(
         # correction rows follow, the tail is no longer a tool result and an insert would bury it.
         _deliver_pending_steer_at_tool_tail(agent, messages)
         _apply_active_turn_redirect(agent, messages, _redirect_text)
+# FORK-BEGIN joined-background-turn
+        from agent.reply_delivery import lift_silence_hold
+        lift_silence_hold(agent)
+# FORK-END joined-background-turn
         if isinstance(original_user_message, str):
             original_user_message = (
                 f"{original_user_message}\n\n" f"User correction during the turn: {_redirect_text}"

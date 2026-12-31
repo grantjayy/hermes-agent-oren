@@ -453,8 +453,13 @@ def _last_turn_reasoning(messages) -> Optional[Any]:
     for msg in reversed(messages):
         if msg.get("role") == "user":
             return None  # turn boundary — don't cross into prior turns
-        if msg.get("role") == "assistant" and msg.get("reasoning"):
-            return msg["reasoning"]
+# FORK-BEGIN joined-background-turn
+        if msg.get("role") == "assistant" and (reasoning := msg.get("reasoning")):
+            # Codex repeats a message's public words here; a client draws this as the turn's thinking.
+            from agent.history_commentary import private_reasoning
+            if reasoning := private_reasoning(msg, reasoning):
+                return reasoning
+# FORK-END joined-background-turn
     return None
 
 

@@ -358,8 +358,17 @@ def _db_flush_collect(agent, messages: list[dict], conversation_history: Optiona
         # would store the others twice. Left unmarked: its ``_row_id`` does not name every row it stands for.
         if not replay_history and holds_only_durable_turns(msg):
             continue
-        if (getattr(agent, "_hold_silence_reply", False) is True and not is_history
-                and msg.get("role") == "assistant" and msg.get("display_kind") is None):
+# FORK-BEGIN joined-background-turn
+        from agent.history_commentary import SHOWN_IN_JOINED_TURN
+        from agent.reply_delivery import awaits_verdict
+        turn_reply = (getattr(agent, "_hold_silence_reply", False) is True and not is_history
+                      and msg.get("role") == "assistant" and msg.get("display_kind") is None)
+        held = turn_reply and awaits_verdict(agent, msg.get("content"), agent._extract_codex_interim_visible_text(msg),
+                                             working=bool(msg.get("tool_calls")))
+        if turn_reply and not held:
+            msg["display_metadata"] = {**(msg.get("display_metadata") or {}), SHOWN_IN_JOINED_TURN: True}
+        if held:
+# FORK-END joined-background-turn
             # Own blank tool tails too: their later content-only CAS repair cannot
             # change presentation metadata. Never claim a redactor's hidden row.
             from agent.reply_delivery import reply_admission

@@ -178,6 +178,10 @@ def spoken_steer_row(agent: Any, steer_text: str) -> dict[str, Any]:
     if spoken_mode(mode for _, mode in parts):
         row["display_metadata"] = {VOICE_ASIDE_DISPLAY_METADATA_KEY: True}
     stage_steer_row(agent, steer_text, row)  # a ticketed one is sent only once a request carries it
+# FORK-BEGIN joined-background-turn
+    from agent.reply_delivery import lift_silence_hold
+    lift_silence_hold(agent)  # what the model writes next answers a person
+# FORK-END joined-background-turn
     return row
 
 

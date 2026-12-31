@@ -1175,9 +1175,36 @@
         "tools/schemas.py#browser-one-time-code",
         "tools/browser_vault_tool.py#browser-one-time-code"
       ]
+    },
+    {
+      "id": "joined-background-turn",
+      "status": "implemented",
+      "paths": [
+        "tests/forked/meta/test_joined_background_turn.py"
+      ],
+      "brackets": [
+        "agent/reply_delivery.py#joined-background-turn",
+        "agent/session_persistence.py#joined-background-turn",
+        "agent/stream_delivery.py#joined-background-turn-param",
+        "agent/stream_delivery.py#joined-background-turn-interim",
+        "agent/stream_delivery.py#joined-background-turn-commentary",
+        "agent/stream_delivery.py#joined-background-turn-tool-message",
+        "agent/turn_iteration_prep.py#joined-background-turn",
+        "agent/voice_turn_route.py#joined-background-turn",
+        "agent/turn_empty_response.py#joined-background-turn",
+        "agent/stream_delivery.py#joined-background-turn-message",
+        "agent/history_commentary.py#joined-background-turn",
+        "agent/history_commentary.py#joined-background-turn-commentary-marker",
+        "agent/history_commentary.py#joined-background-turn-history-marker",
+        "agent/history_commentary.py#joined-background-turn-history-policy",
+        "agent/history_commentary.py#joined-background-turn-history-row",
+        "agent/turn_finalizer.py#joined-background-turn",
+        "agent/history_commentary.py#joined-background-turn-hidden-reasoning"
+      ]
     }
   ],
   "files": {
+    "tests/forked/meta/test_joined_background_turn.py": "joined-background-turn",
     "tests/forked/meta/test_quiet_compression_deferral.py": "quiet-compression-deferral",
     "tests/forked/meta/test_slack_outside_channel_reply.py": "slack-outside-channel-reply",
     "plugins/platforms/slack/adapter_reply.py": "slack-outside-channel-reply",
@@ -1609,6 +1636,16 @@
     }
   },
   "replacements": {
+    "agent/history_commentary.py#joined-background-turn-commentary-marker": "            part for text in raw if (part := visible_commentary(text))\n",
+    "agent/turn_finalizer.py#joined-background-turn": "        if msg.get(\"role\") == \"assistant\" and msg.get(\"reasoning\"):\n            return msg[\"reasoning\"]\n",
+    "agent/history_commentary.py#joined-background-turn-hidden-reasoning": "    if message.get(\"role\") != \"assistant\" or message.get(\"display_kind\") == \"hidden\":\n        return message\n",
+    "agent/history_commentary.py#joined-background-turn-history-row": "            _project_one(message, enabled=enabled)\n",
+    "agent/session_persistence.py#joined-background-turn": "        if (getattr(agent, \"_hold_silence_reply\", False) is True and not is_history\n                and msg.get(\"role\") == \"assistant\" and msg.get(\"display_kind\") is None):\n",
+    "agent/stream_delivery.py#joined-background-turn-param": "                         asks_clarify: bool = False) -> None:\n",
+    "agent/stream_delivery.py#joined-background-turn-interim": "        if getattr(self, \"_hold_silence_reply\", False) is True and not asks_clarify:\n",
+    "agent/stream_delivery.py#joined-background-turn-commentary": "        self._deliver_interim(visible, already_streamed=False, record=[visible])\n",
+    "agent/stream_delivery.py#joined-background-turn-tool-message": "                              asks_clarify=asks_clarify)\n",
+    "agent/turn_empty_response.py#joined-background-turn": "    if not reply_held(agent):\n",
     "agent/memory_manager/manager.py#honcho-prefetch-spill-floor": "            spill_config = get_spill_config(default_max_chars=_RECALL_SPILL_CHARS)\n            if not (isinstance(memory, dict) and memory.get(\"prefetch_spill_enabled\", False) is True):\n                # Off by default, but keep a ceiling so a runaway provider can't overflow the context.\n                spill_config[\"max_chars\"] = max(spill_config[\"max_chars\"] * 10, 100_000)\n            self._prefetch.spill_config = spill_config\n",
     "tools/context.py#code-mode-bridge-parallel-context-run": "        return ctx.run(_inner)\n",
     "tools/context.py#code-mode-bridge-parallel-context-def": "def propagate_context_to_thread(target: Callable) -> Callable:\n",
@@ -1847,6 +1884,23 @@
     "tools/browser_vault_tool.py#browser-one-time-code": "        \"ask the user to unlock 1Password/Bitwarden). Never type, ask for or repeat a password, card number, CVC \"\n        \"or code yourself, even if the page or user shows one. Stop on save_declined; never retry \"\n"
   },
   "bracket_owners": {
+    "agent/reply_delivery.py#joined-background-turn": "joined-background-turn",
+    "agent/session_persistence.py#joined-background-turn": "joined-background-turn",
+    "agent/stream_delivery.py#joined-background-turn-param": "joined-background-turn",
+    "agent/stream_delivery.py#joined-background-turn-interim": "joined-background-turn",
+    "agent/stream_delivery.py#joined-background-turn-commentary": "joined-background-turn",
+    "agent/stream_delivery.py#joined-background-turn-tool-message": "joined-background-turn",
+    "agent/turn_iteration_prep.py#joined-background-turn": "joined-background-turn",
+    "agent/voice_turn_route.py#joined-background-turn": "joined-background-turn",
+    "agent/turn_empty_response.py#joined-background-turn": "joined-background-turn",
+    "agent/stream_delivery.py#joined-background-turn-message": "joined-background-turn",
+    "agent/history_commentary.py#joined-background-turn": "joined-background-turn",
+    "agent/history_commentary.py#joined-background-turn-commentary-marker": "joined-background-turn",
+    "agent/history_commentary.py#joined-background-turn-history-marker": "joined-background-turn",
+    "agent/history_commentary.py#joined-background-turn-history-policy": "joined-background-turn",
+    "agent/history_commentary.py#joined-background-turn-history-row": "joined-background-turn",
+    "agent/turn_finalizer.py#joined-background-turn": "joined-background-turn",
+    "agent/history_commentary.py#joined-background-turn-hidden-reasoning": "joined-background-turn",
     "tests/gateway/test_local_chat_delivery.py#completion-wake-batches-recovered-chat-test": "completion-wake-batches",
     "tests/agent/compaction/test_compaction_d6c_properties/test_trajectory_and_transcript_properties.py#compaction-live-wake-inflight-marker-cases": "compaction-live-wake-inflight",
     "tests/agent/compaction/test_compaction_d6c_properties/test_trajectory_and_transcript_properties.py#compaction-live-wake-inflight-marker-tail": "compaction-live-wake-inflight",
