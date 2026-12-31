@@ -1090,14 +1090,6 @@
       ]
     },
     {
-      "id": "compaction-reply-budget",
-      "status": "implemented",
-      "paths": [
-        "tests/forked/meta/test_compaction_reply_budget.py"
-      ],
-      "brackets": []
-    },
-    {
       "id": "x-search-parallel",
       "status": "implemented",
       "paths": [
@@ -1288,7 +1280,6 @@
     "tests/contracts/conversation/test_transcript_outline_contract.py": "messages-only-page",
     "agent/prompt_cache_lifecycle/own_work.py": "tool-wait-cache-warming",
     "tests/forked/meta/test_tool_wait_cache_warming.py": "tool-wait-cache-warming",
-    "tests/forked/meta/test_compaction_reply_budget.py": "compaction-reply-budget",
     "tests/forked/meta/test_x_search_parallel.py": "x-search-parallel",
     "tests/forked/meta/test_long_job_completion_wake.py": "long-job-completion-wake",
     "tests/forked/meta/test_mcp_idle_keeps_tools.py": "mcp-idle-keeps-tools",
