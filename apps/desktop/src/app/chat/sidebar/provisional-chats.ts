@@ -1,10 +1,8 @@
 import { useStore } from '@nanostores/react'
 import { atom } from 'nanostores'
-import { useMemo } from 'react'
+import { createElement, useMemo } from 'react'
 
 import { $workspaceIsPage } from '@/app/routes'
-import { findGroupOfPane } from '@/components/pane-shell/tree/model'
-import { $layoutTree, noteActiveTreeGroup, revealTreePane } from '@/components/pane-shell/tree/store'
 import type { SessionInfo } from '@/hermes'
 import { useI18n } from '@/i18n'
 import { runtimeTranslations } from '@/i18n/runtime'
@@ -13,6 +11,7 @@ import { useStoreSelector, useStoresSelector } from '@/lib/use-session-slice'
 import { confirm } from '@/store/confirm'
 import { $activeConnectionId } from '@/store/connections'
 import { $draftTabFolders, draftTabFolder, resolveFreshDraftCwd } from '@/store/fresh-draft-cwd'
+import { frontPane } from '@/store/fronted-chat'
 import { $newChatShown } from '@/store/launch-restore'
 import {
   $activeGatewayProfile,
@@ -37,8 +36,11 @@ import {
 } from '@/store/session'
 import { TILE_PANE_PREFIX } from '@/store/session-focus'
 import { $removedSessionIds } from '@/store/session-removal'
+import type { SessionOwnerScope } from '@/store/session-request-router'
+import { runtimeSessionOwner } from '@/store/session-runtime-owners'
 import { $sessionStates, $sessionTiles, type SessionTile } from '@/store/session-states'
 
+import { DeleteChatDescription } from './delete-chat-description'
 import { sessionRowKey } from './simplified-session-identity'
 
 /** A synthetic identity for the sessionless fresh draft the main tab shows. Real
@@ -183,6 +185,31 @@ export function mainDraftOwner(): MainDraft | null {
   const route = resolveNewChatOwnerRoute()
 
   return { ...ownerFromRoute(route, $newChatProfile.get() || $activeGatewayProfile.get()), cwd: resolveFreshDraftCwd() }
+}
+
+/** Everything `mainChatOwner` reads, for a listener. */
+export const mainChatOwnerStores = [
+  $activeSessionId,
+  $dismissedMainDraftKey,
+  $freshDraftKey,
+  $newChatConnectionId,
+  $newChatProfile,
+  $newChatRoute,
+  $newChatShown,
+  $selectedStoredSessionId,
+  $workspaceIsPage
+] as const
+
+/** Who answers the unsent chat on screen in main: the owner its row stands for, as the route Send uses. While
+ *  its first message creates the session, the session's own. Null when main shows no chat. */
+export function mainChatOwner(): SessionOwnerScope {
+  const draft = mainDraftOwner()
+
+  if (draft) {
+    return resolveNewChatOwnerRoute() ?? draft.profile
+  }
+
+  return $workspaceIsPage.get() ? null : (runtimeSessionOwner($activeSessionId.get()) ?? null)
 }
 
 /** Live store snapshot for non-React callers and tests. */
@@ -354,7 +381,7 @@ export function deleteProvisionalChat(
   void confirm({
     busyLabel: r.deleting,
     confirmLabel: t.common.delete,
-    description: r.deleteDesc(sessionTitle(row)),
+    description: createElement(DeleteChatDescription, { sessionId: row.id, text: r.deleteDesc(sessionTitle(row)) }),
     destructive: true,
     doneLabel: r.deleted,
     onConfirm: async () => {
@@ -368,23 +395,14 @@ export function deleteProvisionalChat(
  *  workspace for the fresh draft that has no session yet. */
 export function openProvisionalChat(id: string): void {
   if (id === NEW_SESSION_DRAFT_ID) {
-    revealTreePane('workspace')
-    noteActiveTreeGroup(null)
+    frontPane('workspace')
+
     return
   }
 
   const tile = $sessionTiles.get().find(entry => entry.storedSessionId === id)
 
-  if (!tile) {
-    return
-  }
-
-  const paneId = `${TILE_PANE_PREFIX}${tile.storedSessionId}`
-  revealTreePane(paneId)
-  const tree = $layoutTree.get()
-  const group = tree ? findGroupOfPane(tree, paneId) : null
-
-  if (group) {
-    noteActiveTreeGroup(group.id)
+  if (tile) {
+    frontPane(`${TILE_PANE_PREFIX}${tile.storedSessionId}`)
   }
 }

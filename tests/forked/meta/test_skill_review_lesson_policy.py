@@ -27,9 +27,10 @@ def test_no_review_prompt_demands_an_update_every_session():
         assert "without a correction, a deviation, or a new technique" in prompt, name
 
 
-def _automatic_review_prompt(review_memory: bool, review_skills: bool = True) -> str:
+def _automatic_review_prompt(review_memory: bool, review_skills: bool = True, *, short_chat: bool = False) -> str:
+    agent = SimpleNamespace(_user_turn_count=1, _memory_nudge_interval=2 if short_chat else 1)
     _target, prompt = review.spawn_background_review_thread(
-        SimpleNamespace(), [], review_memory=review_memory, review_skills=review_skills, task_cfg={})
+        agent, [], review_memory=review_memory, review_skills=review_skills, task_cfg={})
     return prompt
 
 
@@ -76,6 +77,16 @@ def test_each_automatic_review_names_its_own_no_op():
     assert combined.endswith(
         "Act only on qualifying lessons or grounded memory. If neither qualifies, say 'Nothing to save.' and stop.")
     assert "Use USER.md only for standing cross-cutting preferences no skill owns; never both." in combined
+
+
+def test_short_chat_review_keeps_skill_policy_and_only_adds_plain_facts():
+    prompt = _automatic_review_prompt(True, short_chat=True)
+    assert "A correction about one item is not itself a standing rule." in prompt
+    assert "Before saving, try the opposite request." in prompt
+    assert "Never write a log of the steps a run took" in prompt
+    assert "a plain fact that is not about how work is done" in prompt
+    assert "formats and conventions for doing work always go in a skill, never in memory." in prompt
+    assert prompt.endswith("If no new lesson qualifies, say 'Nothing to save.' and stop.")
 
 
 def test_memory_only_review_keeps_the_memory_prompt():
