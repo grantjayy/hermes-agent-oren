@@ -3,19 +3,23 @@
 
 from __future__ import annotations
 
+import base64
 from contextvars import ContextVar
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import StrEnum
 import fnmatch
 import os
+import re
 import posixpath
 import shutil
 import select
+import stat
 import subprocess
 import sys
 import time
 from typing import Callable, Optional, Sequence
 
+from agent.redaction.cut import CONTEXT_CHARS
 from agent.search_policy import SEARCH_PRUNE_DIR_NAMES
 from terminal_backends.local import _kill_process_group_posix, _make_run_env
 from tools import context as tool_interrupt
@@ -25,10 +29,16 @@ from tools.builtin.files.search import (
     Searcher,
     _missing_session_cwd_error,
     _FILE_ROW_MARK,
+    _FRAMED_ROW_RE,
     _MATCH_LINE_RE,
+    _MATCH_WINDOW_ROWS,
+    _PREVIEW_CHARS,
+    _RG_PLAIN,
     _PERMISSION_SEARCH_HINT,
     _OUTPUT_MODE_FLAGS,
+    PreviewMatch,
     _is_permission_only_error,
+    _match_window,
     _parse_search_context_line,
     _parse_search_output,
     _pattern_has_regex_newline,
@@ -55,6 +65,7 @@ class _LocalRgOutcome:
     # Records dropped before retention began, so a page can start at a nonzero
     # offset without spending the output budget on rows it will not deliver.
     skipped: int = 0
+    positions: dict[tuple[str, int], int] = field(default_factory=dict)
 
 
 @dataclass
@@ -115,9 +126,67 @@ def _content_entry(line: str, context: int) -> bool:
     payload = _payload_line(line)
     if not payload or payload == "--":
         return False
-    if _MATCH_LINE_RE.match(payload):
+    if _FRAMED_ROW_RE.match(payload) or _MATCH_LINE_RE.match(payload):
         return True
     return context > 0 and _parse_search_context_line(payload) is not None
+
+
+# rg prints at most two unsigned byte-position integers. Keep room for their
+# separators while assembling a record, then charge only the normalized row.
+_POSITION_PREFIX_BYTES = 2 * (len(str(2**64 - 1)) + 1)
+_POSITION_ROW = re.compile(rb"^([^\0]+)\0([0-9]+)(?::([0-9]+):([0-9]+):|-[0-9]+-)")
+
+
+def _normalize_position_row(record: bytes) -> tuple[bytes, tuple[tuple[str, int], int] | None]:
+    if not (row := _POSITION_ROW.match(record)):
+        return record, None
+    sep = row.end(2)
+    normalized = record[:sep + 1] + record[row.end():]
+    if row[3] is None:
+        return normalized, None
+    column = int(row[3])
+    # Preserve a head preview that already shows the match with room to spare.
+    if column <= (_PREVIEW_CHARS - 6) // 2:
+        return normalized, None
+    path = row[1].decode("utf-8", errors="replace")
+    return normalized, ((path, int(row[2])), int(row[4]) + column - 1)
+
+
+def _local_match_window(path: str, position: int, cwd: str) -> str:
+    """Read only the redaction window, never the whole matching line or a special file."""
+    try:
+        fd = os.open(os.path.join(cwd, path), os.O_RDONLY | os.O_NONBLOCK)
+        try:
+            if not stat.S_ISREG(os.fstat(fd).st_mode):
+                return ""
+            # rg's automatic BOM decoding reports offsets in the decoded stream, not raw bytes.
+            bom = os.pread(fd, 3, 0)
+            if bom.startswith((b"\xff\xfe", b"\xfe\xff")):
+                return ""
+            if bom == b"\xef\xbb\xbf":
+                position += len(bom)
+            start = max(0, position - CONTEXT_CHARS)
+            raw = os.pread(fd, 2 * CONTEXT_CHARS, start)
+        finally:
+            os.close(fd)
+    except OSError:
+        return ""  # The original result still describes the match if its file went away.
+    return f"{position - start}\n{base64.b64encode(raw).decode('ascii')}"
+
+
+def _window_local_matches(
+    result: SearchResult, positions: dict[tuple[str, int], int], cwd: str,
+) -> None:
+    rows = [row for row in result.matches if isinstance(row, PreviewMatch) and not row.is_context
+            and len(row.content) >= _PREVIEW_CHARS][:_MATCH_WINDOW_ROWS]
+    for row in rows:
+        if tool_interrupt.is_interrupted():
+            break
+        position = positions.get((row.path, row.line_number))
+        if position is not None:
+            if window := _match_window(_local_match_window(row.path, position, cwd),
+                                       (_PREVIEW_CHARS - 6) // 2, CONTEXT_CHARS):
+                row.content, row.dots, row.before, row.after = window
 
 
 def _listing_entry(line: str) -> bool:
@@ -323,6 +392,7 @@ class LocalSearcher(Searcher):
         is_record: Callable[[str], bool] = _listing_entry,
         row_mark: str = "",
         budget: Optional[int] = None,
+        positioned: bool = False,
     ) -> _LocalRgOutcome:
         stderr_mode = (subprocess.PIPE if row_mark else subprocess.STDOUT) if merge_stderr else subprocess.DEVNULL
         proc = subprocess.Popen(
@@ -343,13 +413,9 @@ class LocalSearcher(Searcher):
         # the leader exits and is reaped.
         owner = _ProcessGroupOwner(proc, proc.pid)
         output = bytearray()
-        # Retained output plus the record in flight never exceeds the output
-        # budget: bytes enter ``pending`` only after they are known to fit, so a
-        # record the budget cannot hold is refused before it is buffered, never
-        # sliced into a fabricated row.  That bound also applies to records ahead
-        # of the offset, which must be complete to classify: a single record wider
-        # than the whole budget (impossible for rg's --max-columns 2000 content
-        # under the default budget) ends the page with honest no-progress guidance.
+        # Retained output and diagnostics stay within the budget. One record in flight
+        # can also hold rg's fixed-width position fields, stripped before admission.
+        # A row wider than the remaining budget is never turned into a fictitious row.
         pending = bytearray()
         # A filename page that already holds directory rows passes the budget those rows left.
         budget = get_max_bytes() if budget is None else budget
@@ -361,6 +427,8 @@ class LocalSearcher(Searcher):
         pipes = [stdout] if stderr is None else [stdout, stderr]
         streams = pipes.copy()
         diagnostics = bytearray()
+        prefix_room = _POSITION_PREFIX_BYTES if positioned else 0
+        positions: dict[tuple[str, int], int] = {}
 
         def skips(record: bytes) -> bool:
             # Records ahead of the requested offset are classified exactly as the
@@ -373,11 +441,17 @@ class LocalSearcher(Searcher):
 
         def admit(record: bytes) -> Optional[_StopReason]:
             nonlocal skipped, max_lines
+            record, position = _normalize_position_row(record) if positioned else (record, None)
+            if len(diagnostics) + len(output) + len(record) > budget:
+                return _StopReason.BYTE_LIMIT
             if skips(record):
                 skipped += 1
                 return None
             if max_lines <= 0:
                 return _StopReason.ROW_LIMIT
+            if position is not None:
+                key, match_at = position
+                positions.setdefault(key, match_at)
             output.extend(record)
             max_lines -= 1
             return None
@@ -423,7 +497,7 @@ class LocalSearcher(Searcher):
                 while position < len(chunk):
                     newline = chunk.find(b"\n", position)
                     end = len(chunk) if newline < 0 else newline + 1
-                    if len(diagnostics) + len(output) + len(pending) + (end - position) > budget:
+                    if len(diagnostics) + len(output) + len(pending) + (end - position) > budget + prefix_room:
                         reason = _StopReason.BYTE_LIMIT
                         break
                     pending.extend(chunk[position:end])
@@ -451,6 +525,8 @@ class LocalSearcher(Searcher):
                 reason is _StopReason.TIMEOUT
                 and partial
                 and not row_mark  # a partial file name is not a valid path
+                # A timed-out NUL-framed match may end partway through a byte position or text.
+                and (not positioned or b"\0" not in partial)
                 and skipped >= skip_records
                 and max_lines > 0
             ):
@@ -470,6 +546,7 @@ class LocalSearcher(Searcher):
             ExecuteResult(text, exit_code),
             reason,
             skipped,
+            positions,
         )
 
     def _search_content(
@@ -598,10 +675,13 @@ class LocalSearcher(Searcher):
         executable = rg_executable or self.shell.resolve_command("rg")
         if not executable:
             return SearchResult(error="Content search requires ripgrep (rg).")
-        argv = [executable, "--line-number", "--no-heading", "--with-filename"]
-        if output_mode not in ("files_only", "count"):
-            argv.extend(("--max-columns", "2000", "--max-columns-preview"))
+        argv = [executable, *_RG_PLAIN.split(), "--line-number", "--no-heading", "--with-filename"]
+        content = output_mode not in _OUTPUT_MODE_FLAGS
         multiline = _pattern_has_regex_newline(pattern)
+        if content:
+            argv.extend(("--null", "--max-columns", "2000", "--max-columns-preview"))
+            if not multiline:
+                argv.extend(("--byte-offset", "--column"))
         if multiline:
             argv.append("--multiline")
         if context > 0:
@@ -627,6 +707,7 @@ class LocalSearcher(Searcher):
             skip_records=offset if paged else 0,
             is_record=_listing_entry if files_only else lambda line: _content_entry(line, context),
             row_mark=_FILE_ROW_MARK if files_only else "",
+            positioned=content and not multiline,
         )
         if outcome.reason is _StopReason.INTERRUPTED:
             return SearchResult(
@@ -647,6 +728,7 @@ class LocalSearcher(Searcher):
         )
         if parsed.error:
             return parsed
+        _window_local_matches(parsed, outcome.positions, cwd)
         return _bounded_page(
             parsed,
             outcome,

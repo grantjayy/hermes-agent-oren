@@ -2,14 +2,11 @@
 
 Read-only: enumerates the same candidates ``build_context_files_prompt`` loads (through
 ``agent.prompt_builder.discover_context_files`` — one discovery walk, so the listing cannot drift from the
-prompt) and reports, per file, its size and whether it was loaded, truncated over the context-file cap,
-shadowed by a higher-priority context type, blocked by the injection scan (or, for the user's own SOUL.md,
-flagged but loaded), empty/unreadable, skipped by the containment check, or suppressed by the install-tree guard. Nothing here builds a prompt or touches the truncation-warning ContextVar, so it
-is free of cache impact.
-
-Approximations (the manifest re-derives, it does not re-render): the truncation check sizes the raw
-``## label`` section, so a .hermes.md whose YAML frontmatter the builder strips can read a few chars larger
-here, and the AGENTS.md directory-chain cap (applied to the merged chain after per-file caps) is not modelled.
+# FORK-BEGIN full-instructions-manifest-doc
+prompt) and reports whether each complete file was loaded, shadowed, blocked by the injection scan
+(or flagged but loaded for the user's own SOUL.md), empty/unreadable, skipped by containment, or
+suppressed by the install-tree guard. The manifest does not build the prompt or change its cache.
+# FORK-END full-instructions-manifest-doc
 """
 
 from __future__ import annotations
@@ -50,12 +47,16 @@ def _empty_status(path: Path) -> str:
         return "unreadable"
 
 
-def _loaded_status(content: str, rendered_len: int, max_chars: int, user_authored: bool = False) -> str:
+# FORK-BEGIN full-instructions-manifest-status
+def _loaded_status(content: str, user_authored: bool = False) -> str:
+# FORK-END full-instructions-manifest-status
     """Same scan the builder runs (``_scan_context_content``): a hit replaces a project file with a BLOCKED
     marker; the user's own SOUL.md (*user_authored*) still loads and is reported as ``flagged``."""
     if _pb._scan_for_threats(content.lstrip("\ufeff"), scope="context"):
         return "flagged" if user_authored else "blocked"
-    return "truncated" if rendered_len > max_chars else "loaded"
+# FORK-BEGIN full-instructions-manifest-loaded
+    return "loaded"
+# FORK-END full-instructions-manifest-loaded
 
 
 def list_context_file_sources(
@@ -66,10 +67,13 @@ def list_context_file_sources(
 
     Same signature semantics as ``build_context_files_prompt`` (``cwd=None`` → launch dir, install-tree guard
     unless *allow_install_tree_fallback*). Keys: ``label``, ``path``, ``chars``, ``est_tokens``, ``loaded``
-    and ``status`` ∈ loaded / truncated / flagged / shadowed / blocked / empty / unreadable / skipped / suppressed.
+# FORK-BEGIN full-instructions-manifest-doc-status
+    and ``status`` ∈ loaded / flagged / shadowed / blocked / empty / unreadable / skipped / suppressed.
+# FORK-END full-instructions-manifest-doc-status
     """
     cwd_path = _pb._context_cwd_path(cwd)
-    max_chars = _pb._get_context_file_max_chars(context_length)
+# FORK-BEGIN full-instructions-manifest-cap
+# FORK-END full-instructions-manifest-cap
     suppressed = cwd_path is not None and _pb._project_context_suppressed(cwd, cwd_path, allow_install_tree_fallback)
     sources: list[dict[str, Any]] = []
     winner: Optional[str] = None
@@ -82,8 +86,9 @@ def list_context_file_sources(
             status = "suppressed"
         elif winner in (None, kind):
             winner = kind
-            # The builder caps the rendered ``## label`` section, not the raw file.
-            status = _loaded_status(content, len(f"## {label}\n\n{content}"), max_chars)
+# FORK-BEGIN full-instructions-manifest-project
+            status = _loaded_status(content)
+# FORK-END full-instructions-manifest-project
         else:
             status = "shadowed"
         sources.append(_entry(label, path, content, status))
@@ -93,8 +98,9 @@ def list_context_file_sources(
         soul_path = home / "SOUL.md"
         if _pb._exists_or_denied(soul_path):
             content = _pb._read_context_file(soul_path) or ""  # None only with a containment root
-            status = (_loaded_status(content, len(content), max_chars, user_authored=True) if content
-                      else _empty_status(soul_path))
+# FORK-BEGIN full-instructions-manifest-soul
+            status = (_loaded_status(content, user_authored=True) if content else _empty_status(soul_path))
+# FORK-END full-instructions-manifest-soul
             sources.append(_entry("SOUL.md", soul_path, content, status))
     return sources
 

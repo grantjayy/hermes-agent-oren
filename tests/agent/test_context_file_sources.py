@@ -66,8 +66,11 @@ def test_truncated_and_suppressed_statuses_follow_the_builder(project, monkeypat
     (project / "AGENTS.md").write_text("x" * 100)
     home = tmp_path_factory.mktemp("home")
     entry = _by_label(list_context_file_sources(cwd=str(project), home_override=home))["AGENTS.md"]
-    assert entry["status"] == "truncated" and entry["loaded"] is True
-    assert "[...truncated AGENTS.md" in build_context_files_prompt(cwd=str(project), home_override=home)
+# FORK-BEGIN full-instructions-manifest-parity
+    assert entry["status"] == "loaded" and entry["loaded"] is True
+    prompt = build_context_files_prompt(cwd=str(project), home_override=home)
+    assert "x" * 100 in prompt and "[...truncated AGENTS.md" not in prompt
+# FORK-END full-instructions-manifest-parity
 
     # Install-tree guard: a fallback cwd (cwd=None) inside the Hermes tree lists the file but never loads it.
     monkeypatch.setattr("agent.runtime_cwd._is_install_tree", lambda _p: True)
@@ -76,7 +79,9 @@ def test_truncated_and_suppressed_statuses_follow_the_builder(project, monkeypat
     assert entry["status"] == "suppressed" and entry["loaded"] is False
     assert build_context_files_prompt(cwd=None, skip_soul=True) == ""
     assert _by_label(list_context_file_sources(cwd=None, allow_install_tree_fallback=True, home_override=home))[
-        "AGENTS.md"]["status"] == "truncated"
+# FORK-BEGIN full-instructions-manifest-fallback
+        "AGENTS.md"]["status"] == "loaded"
+# FORK-END full-instructions-manifest-fallback
 
     lines = render_context_file_lines(list_context_file_sources(cwd=None, home_override=home))
     assert lines[0] == "Context files" and "AGENTS.md" in lines[1] and "install tree" in lines[1]
