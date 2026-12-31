@@ -1203,9 +1203,20 @@
         "agent/history_commentary.py#joined-background-turn-masked-commentary",
         "agent/history_commentary.py#joined-background-turn-hidden-reasoning"
       ]
+    },
+    {
+      "id": "refused-turn-boundary",
+      "status": "implemented",
+      "paths": [
+        "tests/forked/meta/test_refused_turn_boundary.py"
+      ],
+      "brackets": [
+        "gateway/run_turn_runner.py#refused-turn-boundary"
+      ]
     }
   ],
   "files": {
+    "tests/forked/meta/test_refused_turn_boundary.py": "refused-turn-boundary",
     "tests/forked/meta/test_joined_background_turn.py": "joined-background-turn",
     "tests/forked/meta/test_quiet_compression_deferral.py": "quiet-compression-deferral",
     "tests/forked/meta/test_slack_outside_channel_reply.py": "slack-outside-channel-reply",
