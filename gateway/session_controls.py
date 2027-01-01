@@ -526,8 +526,13 @@ class AuthorityConnection:
                 'code': 4001, 'message': 'invalid_params', 'data': {'reason': 'invalid_params'}}}
         from gateway.drain_control import ws_method_refused_while_draining
         from tui_gateway.connection_capabilities import owner_draining
-        with owner_draining(bool(getattr(getattr(self.authority, 'runner', None), '_draining', False))):
-            return await self._dispatch_checked(request, rid, method, params)
+        from gateway.early_attach import client_request
+        token = client_request.set(True)
+        try:
+            with owner_draining(bool(getattr(getattr(self.authority, 'runner', None), '_draining', False))):
+                return await self._dispatch_checked(request, rid, method, params)
+        finally:
+            client_request.reset(token)
 
     async def _dispatch_checked(self, request, rid, method, params):
         from gateway.drain_control import ws_method_refused_while_draining
@@ -1075,12 +1080,15 @@ class AuthorityConnection:
         history, display = list(snapshot.history), {}
         if params.get('display_projection'):
             # A micro-compaction merge stays in ``messages`` (an undo target); its originals are what shows.
+            from cron.bot_chat_provenance import holds_old_reports
 # FORK-BEGIN quiet-client-events-resume
+            shown = [row for row in history if not model_only(row)]
             from gateway.internal_event_display import project_resume_history
-            shown = await project_resume_history(
-                self.authority, snapshot.handle.ref, [row for row in history if not model_only(row)])
-            display['display_messages'] = display_projection(shown, self.authority.profile_id)
+            shown = await project_resume_history(self.authority, snapshot.handle.ref, shown)
 # FORK-END quiet-client-events-resume
+            display['display_messages'] = (
+                await to_thread(display_projection, shown, self.authority.profile_id) if holds_old_reports(shown)
+                else display_projection(shown, self.authority.profile_id))
         transcript = await _resume_transcript(self.authority, ref, snapshot, history, omit)
         if params.get('source') == 'desktop' and not omit:
             # Desktop paints ``messages`` as it paints a REST history page, so they get that page's display

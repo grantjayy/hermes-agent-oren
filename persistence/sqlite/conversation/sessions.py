@@ -970,7 +970,7 @@ class SQLiteSessionRepository:
                 compact_rows=compact_rows, include_pinned=query.include_pinned, session_key=query.session_key,
                 include_hidden=query.include_hidden, include_subagents=query.include_subagents,
                 local_created_sources=_optional_list(query.local_created_sources), workspace_key=query.workspace_key,
-                include_preview=include_preview,
+                include_preview=include_preview, exclude_oneshot_runs=query.exclude_oneshot_runs,
             )
 # FORK-BEGIN quiet-client-events-list
             rows = shown_list_rows(holder, rows)
@@ -1073,7 +1073,7 @@ class SQLiteSessionRepository:
                 include_archived=query.include_archived, archived_only=query.archived_only,
                 exclude_children=query.exclude_children, exclude_sources=_listed(query.exclude_sources),
                 include_subagents=query.include_subagents, local_created_sources=_optional_list(query.local_created_sources),
-                include_hidden=query.include_hidden,
+                include_hidden=query.include_hidden, exclude_oneshot_runs=query.exclude_oneshot_runs,
             ))
 
     def count_at_least(self, minimum: int = 1) -> bool:
