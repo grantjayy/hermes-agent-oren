@@ -1230,6 +1230,18 @@
         "persistence/sqlite/conversation/_store/mutation_transcript.py#refused-turn-boundary-any-role",
         "persistence/sqlite/conversation/_store/mutation_transcript.py#refused-turn-boundary-role-check"
       ]
+    },
+    {
+      "id": "settled-display-copies",
+      "status": "implemented",
+      "paths": [
+        "tests/forked/meta/test_settled_display_copies.py"
+      ],
+      "brackets": [
+        "persistence/sqlite/conversation/_store/display_reconcile.py#settled-display-copies",
+        "persistence/sqlite/conversation/_store/display_reconcile.py#settled-display-copies-import",
+        "persistence/sqlite/conversation/_store/display_reconcile.py#settled-display-copies-rows"
+      ]
     }
   ],
   "files": {
@@ -1345,7 +1357,8 @@
     "tests/forked/meta/test_code_mode_parallel.py": "code-mode-parallel",
     "tests/forked/meta/test_firecrawl_extract_parallel.py": "firecrawl-extract-parallel",
     "tests/forked/meta/test_one_shot_session_reviews.py": "one-shot-session-reviews",
-    "tests/forked/meta/test_browser_one_time_code.py": "browser-one-time-code"
+    "tests/forked/meta/test_browser_one_time_code.py": "browser-one-time-code",
+    "tests/forked/meta/test_settled_display_copies.py": "settled-display-copies"
   },
   "deletions": {},
   "external": {
@@ -1923,7 +1936,8 @@
     "tests/agent/prompt_cache_lifecycle/test_budget_and_caps.py#tool-wait-cache-warming-replaced-run-test": "    assert _respond(agent) is not None  # ...when the tool result goes out and its reply replaces the run\n",
     "agent/prompt_cache_lifecycle/warmer.py#tool-wait-cache-warming-tool-only": "            idle_ok=human_paced(agent), budget=budget,\n",
     "tools/schemas.py#browser-one-time-code": "                           \"Never type a password, card number, CVC or code with this tool, or accept one in chat, even if \"\n",
-    "tools/browser_vault_tool.py#browser-one-time-code": "        \"ask the user to unlock 1Password/Bitwarden). Never type, ask for or repeat a password, card number, CVC \"\n        \"or code yourself, even if the page or user shows one. Stop on save_declined; never retry \"\n"
+    "tools/browser_vault_tool.py#browser-one-time-code": "        \"ask the user to unlock 1Password/Bitwarden). Never type, ask for or repeat a password, card number, CVC \"\n        \"or code yourself, even if the page or user shows one. Stop on save_declined; never retry \"\n",
+    "persistence/sqlite/conversation/_store/display_reconcile.py#settled-display-copies": "    # Off its own slot, or sharing a key or a uid with another shown row. Both scans walk an index and read at most a\n    # row's header, never its body.\n    shared = ids(\"SELECT m.id FROM (SELECT display_identity AS shared FROM messages \"\n                 f\"INDEXED BY {_IDENTITY_INDEX} WHERE session_id = ? AND display_identity IS NOT NULL AND {_VISIBLE_SQL} \"\n                 \"GROUP BY display_identity HAVING COUNT(*) > 1 OR MAX(display_order != id)) \"\n                 f\"CROSS JOIN messages m INDEXED BY {_IDENTITY_INDEX} ON m.session_id = ? \"\n                 \"AND m.display_identity = shared AND (m.active = 1 OR m.compacted = 1)\", session_id, session_id)\n    # Rows taken back do not count: the original of every message a compaction ever carried has its copy's uid.\n    copies = conn.execute(\n        \"SELECT json_group_array(json(copies)) FROM (SELECT json_group_array(m.id) AS copies FROM (\"\n        f\"SELECT message_uid AS shared FROM {uid_keys_source(conn)} \"\n        \"WHERE session_id = ? AND message_uid IS NOT NULL GROUP BY message_uid HAVING COUNT(*) > 1) \"\n        f\"CROSS JOIN {by_uid.format('m')} WHERE m.session_id = ? AND m.message_uid IS NOT NULL AND m.message_uid = shared \"\n        \"AND (m.active = 1 OR m.compacted = 1) GROUP BY shared HAVING COUNT(*) > 1)\", (session_id, session_id)).fetchone()[0]\n    shared.update(row_id for group in json.loads(copies) for row_id in group)\n"
   },
   "bracket_owners": {
     "persistence/sqlite/conversation/_store/rewind.py#refused-turn-boundary-import": "refused-turn-boundary",
@@ -2457,6 +2471,8 @@
     "tests/agent/prompt_cache_lifecycle/test_budget_and_caps.py#tool-wait-cache-warming-replaced-run-test": "tool-wait-cache-warming",
     "run_agent.py#one-shot-session-reviews": "one-shot-session-reviews",
     "tools/schemas.py#browser-one-time-code": "browser-one-time-code",
-    "tools/browser_vault_tool.py#browser-one-time-code": "browser-one-time-code"
+    "tools/browser_vault_tool.py#browser-one-time-code": "browser-one-time-code",
+    "persistence/sqlite/conversation/_store/display_reconcile.py#settled-display-copies-import": "settled-display-copies",
+    "persistence/sqlite/conversation/_store/display_reconcile.py#settled-display-copies-rows": "settled-display-copies"
   }
 }

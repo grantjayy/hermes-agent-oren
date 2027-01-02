@@ -20,6 +20,9 @@ from session_rules.turns import STEER_DISPLAY_KIND
 from persistence.sqlite.conversation._store.messages_sql import logger
 from persistence.sqlite.conversation._store.sql_common import _id_chunks, _placeholders
 from persistence.sqlite.conversation._store.uid_rows import uid_keys_source, uid_source
+# FORK-BEGIN settled-display-copies-import
+from persistence.sqlite.conversation._store.uid_rows import UID_ROWS_TABLE
+# FORK-END settled-display-copies-import
 
 _KEY_COLUMNS = ("id", "role", "content", "timestamp", "tool_call_id", "tool_calls", "tool_name", "api_content",
                 "display_kind", "display_metadata")
@@ -140,21 +143,9 @@ def _movable_ids(holder: Any, conn, session_id: str, check: DisplayCheck, by_uid
     rekeyed |= ids("SELECT id FROM messages INDEXED BY idx_messages_display_backfill WHERE session_id = ? "
                    f"AND (display_order IS NULL OR display_identity IS NULL) AND {_VISIBLE_SQL}", session_id)
     rekeyed.update(check.suspects)
-    # Off its own slot, or sharing a key or a uid with another shown row. Both scans walk an index and read at most a
-    # row's header, never its body.
-    shared = ids("SELECT m.id FROM (SELECT display_identity AS shared FROM messages "
-                 f"INDEXED BY {_IDENTITY_INDEX} WHERE session_id = ? AND display_identity IS NOT NULL AND {_VISIBLE_SQL} "
-                 "GROUP BY display_identity HAVING COUNT(*) > 1 OR MAX(display_order != id)) "
-                 f"CROSS JOIN messages m INDEXED BY {_IDENTITY_INDEX} ON m.session_id = ? "
-                 "AND m.display_identity = shared AND (m.active = 1 OR m.compacted = 1)", session_id, session_id)
-    # Rows taken back do not count: the original of every message a compaction ever carried has its copy's uid.
-    copies = conn.execute(
-        "SELECT json_group_array(json(copies)) FROM (SELECT json_group_array(m.id) AS copies FROM ("
-        f"SELECT message_uid AS shared FROM {uid_keys_source(conn)} "
-        "WHERE session_id = ? AND message_uid IS NOT NULL GROUP BY message_uid HAVING COUNT(*) > 1) "
-        f"CROSS JOIN {by_uid.format('m')} WHERE m.session_id = ? AND m.message_uid IS NOT NULL AND m.message_uid = shared "
-        "AND (m.active = 1 OR m.compacted = 1) GROUP BY shared HAVING COUNT(*) > 1)", (session_id, session_id)).fetchone()[0]
-    shared.update(row_id for group in json.loads(copies) for row_id in group)
+# FORK-BEGIN settled-display-copies
+    shared = _unsettled_ids(conn, session_id)
+# FORK-END settled-display-copies
     movable, pending = rekeyed | shared, rekeyed | shared
     # What those can fold onto: the first copy of a uid they carry, the owner of a slot they point at, and the
     # rows that already store the key they are about to get.
@@ -176,6 +167,45 @@ def _movable_ids(holder: Any, conn, session_id: str, check: DisplayCheck, by_uid
     return movable
 
 
+# FORK-BEGIN settled-display-copies-rows
+def _unsettled_ids(conn, session_id: str) -> set[int]:
+    """Shown rows off their own slot, or sharing a key or a uid with another shown row. Left out are the copies of one
+    message that already have its first copy's slot and key: a fold gives them the same again. Reads indexes only."""
+    def listed(columns: str, source: str, where: str) -> list[Any]:
+        return json.loads(conn.execute(f"SELECT json_group_array(json_array({columns})) FROM {source} "
+                                       f"WHERE session_id = ? AND {where}", (session_id,)).fetchone()[0])
+
+    # By rowid, which is what both uid sources hold. In a store converted from JSONL it can differ from the id.
+    shown = {rowid: (key, slot, row_id) for rowid, key, slot, row_id in listed(
+        "rowid, hex(display_identity), display_order, id", f"messages INDEXED BY {_IDENTITY_INDEX}",
+        "display_identity IS NOT NULL AND (active = 1 OR compacted = 1)")}
+    active = {rowid for rowid, in listed("rowid", "messages INDEXED BY idx_messages_session_active", "active = 1")}
+    source = uid_keys_source(conn)
+    by_key: dict[str, set[int]] = {}
+    by_uid: dict[str, set[int]] = {}
+    listed_once: set[int] = set()
+    listed_twice: set[int] = set()  # the side table can still name a uid that the row no longer has
+    for rowid, (key, _slot, _id) in shown.items():
+        by_key.setdefault(key, set()).add(rowid)
+    for rowid, uid in listed("id, message_uid" if source == UID_ROWS_TABLE else "rowid, message_uid", source,
+                             "message_uid IS NOT NULL"):
+        if rowid in shown:
+            by_uid.setdefault(uid, set()).add(rowid)
+            (listed_twice if rowid in listed_once else listed_once).add(rowid)
+    unsettled = {rowid for rowid, (key, slot, row_id) in shown.items() if slot != row_id or len(by_key[key]) > 1}
+    settled: set[int] = set()
+    for copies in (group for group in by_uid.values() if len(group) > 1):
+        key = shown[next(iter(copies))][0]
+        first = min(shown[rowid][2] for rowid in copies)
+        if (by_key[key] == copies and all(shown[rowid][1] == first for rowid in copies) and len(copies & active) < 2
+                and not copies & listed_twice):
+            settled |= copies
+        else:
+            unsettled |= copies
+    return {shown[rowid][2] for rowid in unsettled - settled}
+
+
+# FORK-END settled-display-copies-rows
 def _fold(holder: Any, conn, session_id: str, pages: Iterable[Iterable[Any]]) -> None:
     from persistence.sqlite.conversation._store.messages import (
         _display_dedupe_key, _display_identity, _fold_summary_carrier, _restated_uids,
