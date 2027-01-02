@@ -561,7 +561,7 @@
     },
     {
       "id": "settled-display-copies",
-      "outcome": "When a compaction saves a chat, the check of the shown order reads only messages whose slot or key can change. Two shown copies of one message that already have the first copy's slot and key, and share neither with another message, are not read again, so the save holds the store's writer no longer for a chat with many earlier compactions. Slots, keys and the shown history are the ones that a walk of the whole chat gives. Retire when the pinned upstream skips such settled copies, or no longer leaves a kept message's first copy shown.",
+      "outcome": "When a compaction saves a chat, the check of the shown order reads only messages whose slot or key can change, whether the session's owner or a managed worker saves it. Two shown copies of one message that already have the first copy's slot and key, and share neither with another message, are not read again; the check still goes through the chat's index entries. Slots, keys and the shown history are the ones that a walk of the whole chat gives. Retire when the pinned upstream skips such settled copies on both paths, or no longer leaves a kept message's first copy shown.",
       "mode": "core",
       "tests": [
         "tests/forked/meta/test_settled_display_copies.py"
