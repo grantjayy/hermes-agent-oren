@@ -3,7 +3,8 @@
 
 A context engine that does not mark the messages it kept leaves each first copy shown beside its new copy. Both
 already have the same slot and key, yet every later save read all these pairs again while it held the store's
-writer. The result must stay the one that a walk of the whole chat gives.
+writer. A managed worker's save walked the whole chat there. The result must stay the one that a walk of the whole
+chat gives.
 """
 import json
 
@@ -15,6 +16,7 @@ from persistence.sqlite.conversation._store.messages import (
     append_messages_batch, archive_and_compact, get_messages, get_messages_as_conversation,
 )
 from persistence.sqlite.conversation._store.sessions import create_session
+from tests.persistence_sqlite.workers._runtime_worker import worker_store
 
 SID = "chat"
 KEPT = 6
@@ -29,10 +31,20 @@ def _turn(number):
             {"role": "assistant", "content": f"answer {number}"}]
 
 
-def _compact(db, number):
+def _compact(db, number, save=None):
     """One compaction that keeps the last messages without marking them (``tail_count=0``)."""
     live = get_messages_as_conversation(db, SID, include_row_ids=True)
-    archive_and_compact(db, SID, [{"role": "user", "content": f"[summary {number}]"}, *live[-KEPT:]], tail_count=0)
+    messages = [{"role": "user", "content": f"[summary {number}]"}, *live[-KEPT:]]
+    (save or (lambda *args, **options: archive_and_compact(db, *args, **options)))(SID, messages, tail_count=0)
+
+
+def _worker_save(db, tmp_path):
+    from persistence.sqlite.authority._runtime_ends import begin_runtime_epoch
+    from persistence.sqlite.workers._executions import register_worker_execution
+
+    scope = dict(epoch=begin_runtime_epoch(db, instance_id="test"), execution_id="worker", session_id=SID, generation=0)
+    register_worker_execution(db, **scope, kind="compute", adoption_secret="private")
+    return worker_store(db, scope, tmp_path / "outbox").archive_and_compact
 
 
 @pytest.fixture(params=["uid index", "uid side table"])
@@ -67,22 +79,45 @@ def _pairs(conn):
         "GROUP BY message_uid HAVING COUNT(*) > 1 ORDER BY MIN(id)", (SID,))]
 
 
-def test_a_save_does_not_read_settled_copies_again(db, monkeypatch):
+def _walked(db, check):
+    """The places after a reconciliation with *check* (``None``: a walk of the whole chat), rolled back again."""
+    def walk(conn):
+        conn.execute("SAVEPOINT walk")
+        display_reconcile.reconcile_display_orders(db, conn, SID, check)
+        places = _places(conn)
+        conn.execute("ROLLBACK TO walk")
+        conn.execute("RELEASE walk")
+        return places
+    return db._execute_write(walk)
+
+
+@pytest.mark.parametrize("saver", ["owner", "managed worker"])
+def test_a_save_does_not_read_settled_copies_again(db, monkeypatch, tmp_path, saver):
+    save = _worker_save(db, tmp_path) if saver == "managed worker" else None
     read = []
-    rows_by_id = display_reconcile._rows_by_id
-    monkeypatch.setattr(display_reconcile, "_rows_by_id",
-                        lambda conn, ids: read.append(len(ids := list(ids))) or rows_by_id(conn, ids))
+
+    def counted(pages):
+        def reader(*args):
+            for page in pages(*args):
+                rows = list(page)
+                read.append(len(rows))
+                yield rows
+        return reader
+
+    for reader in ("_rows_by_id", "_all_rows"):
+        monkeypatch.setattr(display_reconcile, reader, counted(getattr(display_reconcile, reader)))
     per_save = []
     for number in range(8):
         append_messages_batch(db, SID, [m for turn in range(3) for m in _turn(f"{number}.{turn}")])
         read.clear()
-        _compact(db, number)
+        _compact(db, number, save)
         per_save.append(sum(read))
     assert len(db._execute_write(_pairs)) >= KEPT * 7, "the pairs are there"
     assert per_save[-1] == per_save[1], f"rows read per save: {per_save}"
 
     shown = [m["content"] for m in get_messages(db, SID, include_compacted=True) if m["role"] == "tool"]
     assert shown == [f"output {number}.{turn}" for number in range(8) for turn in range(3)]
+    assert _walked(db, None) == db._execute_write(_places)
 
 
 def _own_slot(conn, pair):
@@ -143,17 +178,7 @@ def test_the_result_is_the_one_of_a_full_walk(long_chat, damage):
     check = display_reconcile.check_display_keys(db, SID)
     assert check is not None
 
-    def both(conn):
-        results = []
-        for how in (None, check):
-            conn.execute("SAVEPOINT walk")
-            display_reconcile.reconcile_display_orders(db, conn, SID, how)
-            results.append(_places(conn))
-            conn.execute("ROLLBACK TO walk")
-            conn.execute("RELEASE walk")
-        return results
-
-    full, short = db._execute_write(both)
-    assert short == full
+    short = _walked(db, check)
+    assert short == _walked(db, None)
     if damage in (_own_slot, _foreign_key, _single_row_on_a_foreign_slot):
         assert short == before, "the damage is repaired"
