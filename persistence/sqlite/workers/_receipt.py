@@ -244,6 +244,11 @@ def mutate_worker_execution(holder, *, epoch, execution_id, session_id, generati
         **{name: (lambda holder, conn, sid, p, op=name: _worker_turn(holder, conn, sid, p, op))
            for name in ('turn.acquire', 'turn.renew')},
     }
+# FORK-BEGIN settled-display-copies-worker-receipt
+    if operation == 'compression.archive':
+        from ._compression import checked_archive
+        handlers[operation] = checked_archive(handlers[operation], holder, session_id)
+# FORK-END settled-display-copies-worker-receipt
     return apply_worker_receipt(holder, epoch=epoch, execution_id=execution_id, session_id=session_id,
                                 generation=generation, sequence=sequence, operation=operation,
                                 payload=payload, handlers=handlers)

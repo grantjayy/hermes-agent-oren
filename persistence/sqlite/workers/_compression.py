@@ -250,7 +250,18 @@ def publish_on_connection(holder, conn, **publication):
     _migrate_rotation_automation(holder, conn, child.parent_session_id, child.child_session_id)
 
 
-def worker_archive(holder, conn, sid, payload):
+# FORK-BEGIN settled-display-copies-worker
+def checked_archive(archive, holder, session_id):
+    """*archive* with the chat's stored display keys compared on a reader, before the receipt takes the writer (as the
+    owner's own compaction does). Without that check the save walks the whole chat."""
+    if archive is not worker_archive:
+        return archive
+    from ..conversation._store.display_reconcile import check_display_keys
+    return partial(worker_archive, display_check=check_display_keys(holder, session_id))
+
+
+def worker_archive(holder, conn, sid, payload, display_check=None):
+# FORK-END settled-display-copies-worker
     _fields(payload, ('messages', 'model_config_patch', 'watermark', 'lock_holder', 'tail_count'),
             optional=('carried_messages', 'covered_ids', 'unresolved_held', 'held_for_cas', 'system_prompt'))
     commit = {**payload, 'carried_messages': payload.get('carried_messages') or []}
@@ -266,7 +277,9 @@ def worker_archive(holder, conn, sid, payload):
     _optional(payload['lock_holder'], _text)  # None: a proactive prune archives without a lease, like the owner path
     _optional(payload['model_config_patch'], lambda patch: isinstance(patch, dict) and set(patch) <= SIDECAR_KEYS)
     _require(_is_count(payload['tail_count']))
-    value = archive_on_connection(holder, conn, sid, messages, **commit)
+# FORK-BEGIN settled-display-copies-worker-check
+    value = archive_on_connection(holder, conn, sid, messages, display_check=display_check, **commit)
+# FORK-END settled-display-copies-worker-check
     return {'value': value, 'annotations': row_annotations(messages)}
 
 
